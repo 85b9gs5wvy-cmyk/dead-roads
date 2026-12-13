@@ -24,7 +24,10 @@ export class GameState extends EventTarget {
   constructor() {
     super();
     this.maxHealth = 100;          // Phase 3: lowered by the active survivor's Trauma (CommunityManager)
-    this.resources = { food: 0, meds: 0, materials: 0, fuel: 0 };   // community stockpile (fuel: Phase 4)
+    this.resources = { food: 0, meds: 0, materials: 0, fuel: 0, ammo: 0 };   // community stockpile (fuel: P4, ammo: P5)
+    // Phase 5: dev / cheat toggles (session only, never saved)
+    this.cheats = { god: false, infStamina: false, ghost: false, infAmmo: false };
+    this.noiseMul = 1;             // Phase 5: heavy rain masks sound a little
     // Phase 3
     this.rucksack = null;          // { type, amount } while carrying a heavy rucksack
     this.weaponDurability = 100;   // crowbar condition, repaired by the Workshop
@@ -42,14 +45,14 @@ export class GameState extends EventTarget {
   }
 
   emitNoise(position, radius, opts = {}) {
-    const e = new NoiseEvent(position, radius, opts);
+    const e = new NoiseEvent(position, radius * this.noiseMul, opts);
     if (e.loudness >= this.noise) { this.noise = Math.min(1, e.loudness); this.noiseSource = e.source; }
     this.dispatchEvent(new CustomEvent('noise', { detail: e }));
     return e;
   }
 
   damage(amount, from = null) {
-    if (this.dead) return;
+    if (this.dead || this.cheats.god) return;   // Phase 5: God Mode
     this.health = Math.max(0, this.health - amount);
     this.lastDamage = performance.now() / 1000;
     this.dispatchEvent(new CustomEvent('damaged', { detail: { amount, from, health: this.health } }));

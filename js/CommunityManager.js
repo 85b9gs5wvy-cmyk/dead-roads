@@ -3,7 +3,8 @@
 //   Health cap  = 100 − Trauma   (Trauma builds from damage taken, heals at base / Infirmary)
 //   Stamina cap = base − Fatigue (Fatigue builds over time in the field + sprinting, recovers at base / Sleeping Area)
 //
-// Events: 'switched' (detail = survivor), 'kia' (detail = survivor), 'gameover'
+// Events: 'switched' (detail = survivor), 'kia' (detail = survivor), 'gameover', 'recruited' (detail = survivor)
+// Phase 6 statuses: 'active' (you) · 'base' (resting / on guard) · 'follower' (out with you) · 'kia'
 
 export const TRAITS = {
   Mechanic: { desc: 'Workshop repairs twice as fast · crowbar wears 50% slower · +10% melee damage', damage: 1.1, wear: 0.5, repair: 2 },
@@ -17,6 +18,7 @@ const ROSTER = [
   { id: 'jesse',  name: 'Jesse Cole',    trait: 'Runner',   bio: 'Cross-country coach. Still faster than most of them.' },
 ];
 
+export const MAX_COMMUNITY = 8;   // Phase 6: living members (radio recruits included)
 const CAP_FLOOR = 40;          // caps never drop below this
 const MAX_TRAUMA = 60, MAX_FATIGUE = 60;
 
@@ -77,6 +79,7 @@ export class CommunityManager extends EventTarget {
     }
     // everyone resting at base recovers
     for (const s of this.survivors) {
+      if (s.status === 'follower') { s.fatigue = Math.min(MAX_FATIGUE, s.fatigue + dt / 40); continue; }   // Phase 6: out in the field too
       if (s.status !== 'base') continue;
       const t = this.traitOf(s);
       s.fatigue = Math.max(0, s.fatigue - (dt / 12) * (1 + 0.75 * levels.sleeping));
@@ -94,6 +97,7 @@ export class CommunityManager extends EventTarget {
   canSwitch(i) {
     const s = this.survivors[i];
     if (!s || i === this.activeIndex || s.status === 'kia') return { ok: false, why: '' };
+    if (s.status === 'follower') return { ok: false, why: 'Send them home first' };
     if (this.game.rucksack) return { ok: false, why: 'Deposit your rucksack first' };
     return { ok: true };
   }
@@ -121,4 +125,24 @@ export class CommunityManager extends EventTarget {
   }
 
   addKill() { this.active.kills++; }
+
+  // ---- Phase 6 -------------------------------------------------------------------------
+  /** Radio recruit joins the community (rests at base). Returns the survivor, or null if there is no room. */
+  addSurvivor({ name, trait, bio }) {
+    if (this.living.length >= MAX_COMMUNITY) return null;
+    const s = { id: `r${Date.now().toString(36)}${Math.floor(Math.random() * 1e4)}`, name, trait: TRAITS[trait] ? trait : 'Runner', bio,
+      health: 100, stamina: 100, trauma: 0, fatigue: 10, status: 'base', kills: 0, diedDay: null, recruited: true };
+    this.survivors.push(s);
+    this.dispatchEvent(new CustomEvent('recruited', { detail: s }));
+    return s;
+  }
+
+  /** Permadeath for someone who is not the active survivor (a follower or a guard). */
+  markDead(s, day) {
+    if (!s || s.status === 'kia') return;
+    if (s === this.active) { this.markKIA(day); return; }
+    s.status = 'kia'; s.health = 0; s.diedDay = day;
+    this.dispatchEvent(new CustomEvent('kia', { detail: s }));
+    if (!this.living.length) this.dispatchEvent(new CustomEvent('gameover'));
+  }
 }

@@ -1,0 +1,523 @@
+// FollowerSystem.js – Phase 6: your community, in the flesh.
+//
+//   • Every living survivor you are not playing stands guard at the safehouse (porch / yard posts) using
+//     survivor.glb. Guards shoot zombies that come within ~13 m of their post and duck inside when hurt.
+//   • Enlist ONE survivor as a follower (Tab menu "Take along", or E while looking at a guard). A follower:
+//       – walks / runs after you, hops into the truck's passenger seat when you drive and climbs out with you
+//       – fights: pistol at range (own 12-round magazine, refilled from the Ammo stockpile), melee up close
+//       – carries a SECOND rucksack (ScavengeSystem.altCarrier) and drops it in the locker when you get home
+//       – takes real damage and can die for good (God Mode protects them too); patches up with Meds when hurt
+//   • Zombies see followers and guards as targets (ZombieManager.npcs).
+//
+// Also exports NpcActor – a small survivor.glb puppet (animation, steering, collision, tinting) that
+// RadioSystem reuses for stranded survivors and the wandering trader.
+import * as THREE from 'three';
+
+export const SURVIVOR_URL = './models/survivor.glb';
+
+// per-survivor clothing so people are recognisable at a glance (colours multiply the neutral textures)
+const LOOKS = {
+  marcus: { jacket: 0x9a6236, cap: 0x45512f, hair: 0x2b2017, skin: 0xc79a80, capOn: true },
+  lena:   { jacket: 0x557a95, cap: 0x333333, hair: 0x120d0b, skin: 0xd9b49c, capOn: false },
+  jesse:  { jacket: 0xa8382a, cap: 0x2c2c33, hair: 0x5a3b22, skin: 0xe0bba0, capOn: true },
+};
+const RECRUIT_LOOKS = [
+  { jacket: 0x6d7a4a, cap: 0x5c4630, hair: 0x3a2a1c, skin: 0xa8765a, capOn: true },
+  { jacket: 0x8b8b92, cap: 0x2a3550, hair: 0x7a6a55, skin: 0xe2c2aa, capOn: false },
+  { jacket: 0x3f4f6b, cap: 0x8a2c22, hair: 0x15100c, skin: 0x8a5e45, capOn: true },
+  { jacket: 0xb08a3c, cap: 0x2b2b2b, hair: 0x2a1d14, skin: 0xcfa58a, capOn: false },
+  { jacket: 0x7a3f5c, cap: 0x3c3c3c, hair: 0xa58a5c, skin: 0xe6c8b4, capOn: true },
+];
+export function lookFor(id = '') {
+  if (LOOKS[id]) return LOOKS[id];
+  let h = 0; for (const ch of String(id)) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return RECRUIT_LOOKS[h % RECRUIT_LOOKS.length];
+}
+
+// guard posts in safehouse-local space (porch faces local +Z)
+const POSTS = [[1.8, 0.56, 4.5], [5.4, 0, 7.8], [-6.2, 0, 7.0], [6.8, 0, -1.6], [-7.0, 0, -1.2], [1.0, 0, 10.2], [-3.2, 0, 10.0]];
+const ONCE = new Set(['Melee', 'Hit', 'Death']);
+const _v = new THREE.Vector3(), _w = new THREE.Vector3();
+
+// =====================================================================================
+export class NpcActor {
+  /**
+   * @param {{scene:THREE.Object3D, mixer:THREE.AnimationMixer, actions:object}} inst  from ModelLoader.load(SURVIVOR_URL)
+   * @param {object} o { scene, zombies, look, name }
+   */
+  constructor(inst, { scene, zombies, look = RECRUIT_LOOKS[0], name = '' }) {
+    Object.assign(this, { root: inst.scene, mixer: inst.mixer, actions: inst.actions, zombies, name });
+    this.pos = new THREE.Vector3(); this.yaw = 0; this.speed = 0; this.anim = null;
+    this.health = 100; this.dead = false; this.stuckT = 0; this.sideT = 0;
+    this.meshes = [];
+    this.root.traverse((o) => { if (o.isMesh) { this.meshes.push(o); o.castShadow = true; o.receiveShadow = true; } });
+    this.gun = this.root.getObjectByName('Gun');
+    this.pack = this.root.getObjectByName('Backpack');
+    this.capNode = this.root.getObjectByName('Cap');
+    this.head = this.root.getObjectByName('Head');
+    // what ZombieManager sees (plain object: no back-reference needed by zombies)
+    this.npc = { pos: this.pos, alive: true, hidden: false, riding: false, hurt: (amount, z) => this.onHurt?.(amount, z) };
+    this.onHurt = null;
+    this.applyLook(look);
+    if (this.pack) this.pack.visible = false;
+    scene.add(this.root);
+  }
+
+  applyLook(look) {
+    const tint = { Jacket: look.jacket, Cap: look.cap, Hair: look.hair, Skin: look.skin, Backpack: look.pack ?? 0xb8b09a };
+    const done = new Map();
+    for (const m of this.meshes) {
+      const name = m.material?.name; if (!(name in tint)) continue;
+      if (!done.has(name)) { const c = m.material.clone(); c.color = new THREE.Color(tint[name]); done.set(name, c); }
+      m.material = done.get(name);
+    }
+    if (this.capNode) this.capNode.visible = look.capOn !== false;
+  }
+
+  play(name, fade = 0.25, once = ONCE.has(name)) {
+    const next = this.actions?.[name]; if (!next) return;
+    if (this.anim === name && !once) return;
+    const prev = this.anim ? this.actions[this.anim] : null;
+    next.reset(); next.enabled = true; next.setEffectiveTimeScale(1); next.setEffectiveWeight(1);
+    if (once) { next.setLoop(THREE.LoopOnce, 1); next.clampWhenFinished = true; }
+    if (prev && prev !== next && fade > 0) { next.play(); prev.crossFadeTo(next, fade, false); }
+    else { if (prev && prev !== next) prev.stop(); next.play(); }
+    this.anim = name; this.animT = 0;
+  }
+
+  /** pick the locomotion clip for the current speed (unless a one-shot is playing) */
+  locomote(idle = 'Idle') {
+    if (this.busyT > 0 || this.dead) return;
+    const name = this.speed > 3.2 ? 'Run' : this.speed > 0.2 ? 'Walk' : idle;
+    this.play(name, 0.25, false);
+    const a = this.actions?.[this.anim];
+    if (a && name === 'Walk') a.setEffectiveTimeScale(THREE.MathUtils.clamp(this.speed / 1.35, 0.6, 1.8));
+    if (a && name === 'Run') a.setEffectiveTimeScale(THREE.MathUtils.clamp(this.speed / 4.6, 0.7, 1.4));
+  }
+
+  face(target, dt, rate = 6) {
+    const want = Math.atan2(target.x - this.pos.x, target.z - this.pos.z);
+    let d = want - this.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+    this.yaw += THREE.MathUtils.clamp(d, -rate * dt, rate * dt);
+    return Math.abs(d);
+  }
+
+  /** walk toward `target` at `speed` with obstacle push-out + simple unstick sidestep */
+  moveToward(target, speed, dt) {
+    if (this.sideT > 0) { this.sideT -= dt; this.yaw += this.sideDir * dt * 1.6; }
+    else this.face(target, dt, 7);
+    this.speed = speed;
+    const bx = this.pos.x, bz = this.pos.z;
+    this.pos.x += Math.sin(this.yaw) * speed * dt; this.pos.z += Math.cos(this.yaw) * speed * dt;
+    this.zombies.collide(this.pos);
+    const moved = Math.hypot(this.pos.x - bx, this.pos.z - bz);
+    if (speed > 0.5 && moved < speed * dt * 0.3) this.stuckT += dt; else this.stuckT = Math.max(0, this.stuckT - dt);
+    if (this.stuckT > 0.9) { this.stuckT = 0; this.sideT = 0.7; this.sideDir = Math.random() < 0.5 ? -1 : 1; }
+    this.place();
+  }
+
+  placeAt(p, yaw = this.yaw) { this.pos.set(p.x, p.y ?? 0, p.z); this.yaw = yaw; this.place(true); }
+
+  place(snap = false) {
+    const g = this.zombies.groundAt(this.pos.x, this.pos.z, snap ? this.pos.y + 0.2 : this.pos.y);
+    if (snap || g > this.pos.y) this.pos.y = g; else this.pos.y += (g - this.pos.y) * 0.5;   // step up at once, settle down smoothly
+    if (!this.riding) {
+      this.root.position.copy(this.pos);
+      this.root.rotation.set(0, this.yaw, 0);
+    }
+  }
+
+  /** world position of the muzzle (gun hand), for flashes */
+  muzzle(out) {
+    const h = this.gun ?? this.root;
+    return h.localToWorld(out.set(0, -0.2, 0.04));
+  }
+
+  setVisible(v) { this.root.visible = v; this.npc.hidden = !v; }
+
+  update(dt) {
+    this.mixer?.update(dt);
+    this.animT = (this.animT ?? 0) + dt;
+    if (this.busyT > 0) { this.busyT -= dt; if (this.busyT <= 0 && !this.dead) this.anim = null; }
+  }
+
+  dispose() { this.root.parent?.remove(this.root); this.mixer?.stopAllAction(); }
+}
+
+// =====================================================================================
+export class FollowerSystem extends EventTarget {
+  /**
+   * @param {object} o { scene, loader, community, zombies, controller, camera, game, hud, audio, particles, base, vehicle, house, dayNight }
+   * Events: 'changed' (enlisted / dismissed / died / deposited – a good moment to save), 'shot' (detail: position)
+   */
+  constructor(o) {
+    super();
+    Object.assign(this, o);
+    this.actors = new Map();          // survivor.id -> NpcActor
+    this.pending = new Set();
+    this.ruck = null;                 // the follower's (second) rucksack
+    this.mag = 12;
+    this._ePrev = false; this._ray = new THREE.Raycaster();
+    this.posts = POSTS.map(([x, y, z]) => (this.house ? this.house.localToWorld(new THREE.Vector3(x, y, z)) : new THREE.Vector3(x, y, z)));
+    this.flash = new THREE.PointLight(0xffc27a, 0, 9, 2); this.scene.add(this.flash);
+    this.#buildPanel();
+    // second rucksack hook for ScavengeSystem
+    const self = this;
+    this.carrier = {
+      get name() { return self.followerSurvivor?.name.split(' ').pop() ?? 'Your follower'; },
+      canTake: () => { const a = self.followerActor; return !!a && !a.dead && !self.ruck && a.pos.distanceTo(self.controller.position) < 14; },
+      take: (r) => { self.ruck = r; self.#packVisible(); self.dispatchEvent(new CustomEvent('changed')); },
+    };
+  }
+
+  // ------------------------------------------------------------------ queries
+  get followerSurvivor() { return this.community.survivors.find((s) => s.status === 'follower') ?? null; }
+  get followerActor() { const s = this.followerSurvivor; return s ? this.actors.get(s.id) ?? null : null; }
+  get npcs() { return [...this.actors.values()].map((a) => a.npc); }
+
+  canEnlist(s) {
+    if (!s || s.status !== 'base') return { ok: false, why: '' };
+    if (this.followerSurvivor) return { ok: false, why: 'You already have a follower' };
+    if (!this.base.atBase) return { ok: false, why: 'Go back to the safehouse to pick someone up' };
+    const a = this.actors.get(s.id); if (a && !a.root.visible) return { ok: false, why: `${s.name.split(' ')[0]} is resting inside — too hurt` };
+    return { ok: true };
+  }
+
+  enlist(s) {
+    if (!this.canEnlist(s).ok) return false;
+    s.status = 'follower';
+    this.mag = 12;
+    const a = this.actors.get(s.id); if (a) a.mode = 'follow';
+    this.hud.toast(`${s.name} is coming with you`);
+    this.audio?.ui();
+    this.dispatchEvent(new CustomEvent('changed'));
+    return true;
+  }
+
+  dismiss() {
+    const s = this.followerSurvivor; if (!s) return false;
+    s.status = 'base';
+    if (this.ruck) { this.game.addResource(this.ruck.type, this.ruck.amount); this.hud.toast(`${s.name.split(' ')[0]} takes the ${this.ruck.label} rucksack home (+${this.ruck.amount})`); this.ruck = null; }
+    else this.hud.toast(`${s.name} heads back to the safehouse`);
+    const a = this.actors.get(s.id);
+    if (a) {
+      this.#unride(a);
+      a.mode = 'guard';
+      if (a.pos.distanceTo(this.base.center) > 40) this.#toPost(a, s, true);   // far away: they make their own way home
+    }
+    this.#packVisible();
+    this.dispatchEvent(new CustomEvent('changed'));
+    return true;
+  }
+
+  // ------------------------------------------------------------------ vehicle hooks
+  onVehicleEnter() {
+    const a = this.followerActor; if (!a || a.dead) return;
+    if (a.pos.distanceTo(this.controller.position) > 40) { this.hud.toast(`${this.followerSurvivor.name.split(' ')[0]} is too far away to get in`); return; }
+    const truck = this.vehicle.root;
+    a.riding = true; a.npc.riding = true; a.mode = 'ride';
+    truck.add(a.root);
+    a.root.position.set(-0.3, -0.14, 0.42); a.root.rotation.set(0, Math.PI / 2, 0);
+    a.busyT = 0; a.play('Sit', 0.2, false);
+  }
+
+  onVehicleExit() {
+    const a = this.followerActor; if (!a || !a.riding) return;
+    this.#unride(a);
+    const p = this.vehicle.root.localToWorld(new THREE.Vector3(0.25, 0, 2.0));
+    this.zombies.collide(p);
+    a.placeAt(p, this.vehicle.yaw); a.mode = 'follow'; a.play('Idle', 0.2, false);
+  }
+
+  #unride(a) {
+    if (!a.riding) return;
+    a.riding = false; a.npc.riding = false;
+    this.scene.add(a.root);
+  }
+
+  // ------------------------------------------------------------------ actors
+  async #spawnActor(s) {
+    this.pending.add(s.id);
+    try {
+      const inst = await this.loader.load(SURVIVOR_URL);
+      if (!inst) return;
+      if (inst.mixer) this.loader.mixers?.delete(inst.mixer);   // ticked here (freezes with the world)
+      const a = new NpcActor(inst, { scene: this.scene, zombies: this.zombies, look: lookFor(s.id), name: s.name });
+      a.sid = s.id; a.mode = s.status === 'follower' ? 'follow' : 'guard';
+      a.onHurt = (amount, z) => this.#hurt(a, amount, z);
+      if (a.mode === 'follow') { a.placeAt(this.#behindPlayer(3)); a.yaw = this.controller.yaw + Math.PI; }
+      else this.#toPost(a, s, true);
+      a.play(a.mode === 'follow' ? 'Idle' : 'Guard', 0);
+      this.actors.set(s.id, a);
+      this.zombies.npcs.push(a.npc);
+    } catch (err) {
+      if (!this.failed) { console.warn('survivor.glb could not be loaded – survivors stay off-screen', err); this.hud.toast('models/survivor.glb missing — upload it to see your survivors'); }
+      this.failed = true;
+    } finally { this.pending.delete(s.id); }
+  }
+
+  #removeActor(id) {
+    const a = this.actors.get(id); if (!a) return;
+    a.dispose(); this.actors.delete(id);
+    const i = this.zombies.npcs.indexOf(a.npc); if (i >= 0) this.zombies.npcs.splice(i, 1);
+  }
+
+  /** keep one actor per living, non-active survivor */
+  #sync() {
+    const want = new Set();
+    for (const s of this.community.survivors) {
+      if (s.status === 'base' || s.status === 'follower') {
+        want.add(s.id);
+        if (!this.actors.has(s.id) && !this.pending.has(s.id) && !this.failed) this.#spawnActor(s);
+      }
+    }
+    for (const [id, a] of this.actors) {
+      if (want.has(id)) continue;
+      if (a.dead && a.deadT < 25) continue;          // corpse lingers a while
+      this.#removeActor(id);
+    }
+  }
+
+  #postOf(s) {
+    const guards = this.community.survivors.filter((x) => x.status === 'base');
+    return this.posts[Math.max(0, guards.indexOf(s)) % this.posts.length];
+  }
+
+  #toPost(a, s, snap = false) {
+    const p = this.#postOf(s);
+    if (snap) a.placeAt(_v.copy(p).setY(p.y + 0.3));
+    a.yaw = Math.atan2(p.x - this.base.center.x, p.z - this.base.center.z);   // look away from the house
+  }
+
+  #behindPlayer(dist = 2.2, side = 0.9) {
+    const c = this.controller, sin = Math.sin(c.yaw), cos = Math.cos(c.yaw);
+    // forward = (-sin, -cos), right = (cos, -sin)
+    return _w.set(c.position.x + sin * dist + cos * side, c.position.y, c.position.z + cos * dist - sin * side);
+  }
+
+  // ------------------------------------------------------------------ combat
+  #ammoLeft() { return this.game.cheats.infAmmo || this.mag > 0 || this.game.resources.ammo > 0; }
+
+  #shoot(a, z, accuracy, guard = false) {
+    if (!guard && !this.game.cheats.infAmmo) {
+      if (this.mag <= 0) {    // reload from the stockpile
+        const n = Math.min(12, this.game.resources.ammo); if (n <= 0) return false;
+        this.game.addResource('ammo', -n); this.mag = n; a.cd = 1.6; return true;
+      }
+      this.mag--;
+    }
+    a.muzzle(this.flash.position); this.flash.intensity = 30; this._flashT = 0.06;
+    const d = this.controller.position.distanceTo(a.pos);
+    this.audio?.gunshotAt(Math.min(1, d / 70));
+    this.game.emitNoise(a.pos, 55, { loudness: 0.9, source: 'npc' });
+    this.dispatchEvent(new CustomEvent('shot', { detail: a.pos }));
+    if (Math.random() < accuracy) {
+      const head = Math.random() < 0.2;
+      const point = _v.set(z.pos.x, z.pos.y + (head ? 1.6 : 1.2), z.pos.z);
+      const dir = _w.subVectors(point, a.pos).setY(0).normalize();
+      this.particles?.bloodBurst(point, dir, head ? 22 : 12);
+      this.zombies.damage(z, head ? 150 : 45, point, dir, head, a.npc);
+    }
+    return true;
+  }
+
+  #melee(a, z) {
+    a.play('Melee', 0.1); a.busyT = 0.7; a.cd = 1.05;
+    setTimeout(() => {
+      if (a.dead || z.state === 'Dead') return;
+      if (Math.hypot(z.pos.x - a.pos.x, z.pos.z - a.pos.z) > 2.2) return;
+      const dir = new THREE.Vector3(z.pos.x - a.pos.x, 0, z.pos.z - a.pos.z).normalize();
+      const point = new THREE.Vector3(z.pos.x, z.pos.y + 1.3, z.pos.z);
+      this.particles?.bloodBurst(point, dir, 10);
+      this.audio?.hitFlesh(false);
+      this.zombies.damage(z, 40, point, dir, false, a.npc);
+    }, 300);
+  }
+
+  /** returns true while engaging (so movement code holds position) */
+  #fight(a, dt, { range, accuracy, guard }) {
+    a.cd = Math.max(0, (a.cd ?? 0) - dt);
+    const t = this.zombies.nearestThreat(a.pos, range);
+    if (!t) { a.engaged = Math.max(0, (a.engaged ?? 0) - dt); return false; }
+    const z = t.zombie;
+    const hunting = z.state === 'Chase' || z.state === 'Attack' || (z.state === 'Investigate' && z.rush) || z.state === 'Scream';
+    if (!hunting && t.dist > 7) { a.engaged = Math.max(0, (a.engaged ?? 0) - dt); return false; }
+    a.engaged = 3;
+    a.speed = 0;
+    const off = a.face(z.pos, dt, 8);
+    if (t.dist < 1.9) { if (a.cd <= 0 && off < 0.5) this.#melee(a, z); else if (a.busyT <= 0) a.play('Aim', 0.15, false); return true; }
+    if (guard || this.#ammoLeft()) {
+      if (a.busyT <= 0) a.play('Aim', 0.15, false);
+      if (a.cd <= 0 && off < 0.25 && a.animT > 0.25) { if (this.#shoot(a, z, accuracy * (t.dist < 8 ? 1.15 : 1), guard)) a.cd = a.cd || (guard ? 1.15 : 0.62); }
+      return true;
+    }
+    // out of ammo: close in for melee
+    a.moveToward(z.pos, 3.0, dt); a.locomote();
+    return true;
+  }
+
+  #hurt(a, amount, z) {
+    if (a.dead || a.riding) return;
+    const s = this.community.survivors.find((x) => x.id === a.sid); if (!s) return;
+    if (this.game.cheats.god) return;                       // God Mode covers your people too
+    s.health = Math.max(0, s.health - amount * 0.8);
+    s.trauma = Math.min(60, s.trauma + amount * 0.3);
+    if (a.busyT <= 0) { a.play('Hit', 0.05); a.busyT = 0.35; }
+    this.particles?.bloodBurst(_v.set(a.pos.x, a.pos.y + 1.3, a.pos.z), _w.set(a.pos.x - z.pos.x, 0, a.pos.z - z.pos.z).normalize(), 10);
+    if (s.status === 'base') {                               // guards retreat indoors before it gets fatal
+      if (s.health < 30) { a.setVisible(false); this.hud.toast(`${s.name.split(' ')[0]} is hurt and falls back inside`, true); }
+      return;
+    }
+    if (s.health <= 0) return this.#die(a, s);
+    if (s.health < 35 && !a.warned) { a.warned = true; this.hud.toast(`${s.name.split(' ')[0]} is badly hurt!`, true); }
+  }
+
+  #die(a, s) {
+    a.dead = true; a.deadT = 0; a.npc.alive = false; a.speed = 0;
+    a.play('Death', 0.1); a.busyT = 99;
+    const lost = this.ruck; this.ruck = null;
+    this.community.markDead(s, this.dayNight?.day ?? 1);
+    this.audio?.stinger();
+    this.hud.banner(`${s.name} is dead`, [`${s.trait} · killed in action on day ${this.dayNight?.day ?? 1}`, lost ? `The ${lost.label} rucksack is lost with them` : 'Permadeath — they are gone for good']);
+    this.dispatchEvent(new CustomEvent('changed', { detail: 'died' }));
+  }
+
+  // ------------------------------------------------------------------ update
+  update(dt, { paused = false, driving = false } = {}) {
+    this.#sync();
+    if (this._flashT > 0) { this._flashT -= dt; if (this._flashT <= 0) this.flash.intensity = 0; }
+    if (paused) return;
+    const s = this.followerSurvivor;
+    for (const a of this.actors.values()) {
+      a.update(dt);
+      if (a.dead) { a.deadT += dt; continue; }
+      const sv = this.community.survivors.find((x) => x.id === a.sid);
+      if (!sv) continue;
+      if (sv.status === 'follower') this.#updateFollower(a, sv, dt, driving);
+      else this.#updateGuard(a, sv, dt);
+    }
+    this.#interact(driving);
+    this.#updatePanel(s);
+  }
+
+  #updateGuard(a, s, dt) {
+    if (a.mode !== 'guard') { a.mode = 'guard'; }
+    if (!a.root.visible) {                               // recovering inside
+      if (s.health >= 60) { a.setVisible(true); this.#toPost(a, s, true); }
+      return;
+    }
+    const post = this.#postOf(s);
+    if (this.#fight(a, dt, { range: 13, accuracy: 0.55, guard: true })) return;
+    const d = Math.hypot(post.x - a.pos.x, post.z - a.pos.z);
+    if (d > 0.5) {
+      if (d > 60) { this.#toPost(a, s, true); return; }
+      a.moveToward(post, d > 6 ? 3.6 : 1.4, dt); a.locomote('Guard');
+    } else {
+      a.speed = 0;
+      a.face(_v.set(post.x * 2 - this.base.center.x, 0, post.z * 2 - this.base.center.z), dt, 2);
+      a.locomote('Guard'); a.place();
+    }
+  }
+
+  #updateFollower(a, s, dt, driving) {
+    if (a.mode === 'ride') { a.locomote('Sit'); return; }
+    if (driving) {                                       // left behind on foot: wait where they are
+      if (!this.#fight(a, dt, { range: 14, accuracy: 0.7 })) { a.speed = 0; a.locomote('Guard'); }
+      return;
+    }
+    const p = this.controller.position;
+    const far = Math.hypot(p.x - a.pos.x, p.z - a.pos.z);
+    if (far > 50) {                                      // caught up off-screen
+      a.placeAt(this.#behindPlayer(7, 1.5)); a.yaw = this.controller.yaw + Math.PI;
+      return;
+    }
+    // patch up with Meds when hurt and things are quiet
+    if (s.health < 40 && (a.engaged ?? 0) <= 0 && this.game.resources.meds > 0) {
+      this.game.addResource('meds', -1); s.health = Math.min(100 - s.trauma, s.health + 35); a.warned = false;
+      this.hud.toast(`${s.name.split(' ')[0]} used Meds (+35)`);
+    }
+    if (this.#fight(a, dt, { range: 15, accuracy: 0.68 })) { a.place(); return; }
+    const target = this.#behindPlayer(2.2, 0.9);
+    const d = Math.hypot(target.x - a.pos.x, target.z - a.pos.z);
+    if (d > 1.0) {
+      const speed = d > 7 ? 5.0 : d > 3 ? 2.8 : 1.5;
+      a.moveToward(target, speed, dt);
+    } else {
+      a.speed = 0; a.face(_v.set(a.pos.x - Math.sin(this.controller.yaw), 0, a.pos.z - Math.cos(this.controller.yaw)), dt, 2.5); a.place();
+    }
+    a.locomote(this.dayNight?.night ? 'Guard' : 'Idle');
+    // home with a rucksack: drop it in the locker
+    if (this.ruck && Math.hypot(a.pos.x - this.base.center.x, a.pos.z - this.base.center.z) < this.base.radius) {
+      const r = this.ruck; this.ruck = null;
+      this.game.addResource(r.type, r.amount); this.audio?.rucksack(false);
+      this.hud.toast(`${s.name.split(' ')[0]} stored ${r.amount} ${r.label} in the locker`);
+      this.#packVisible();
+      this.dispatchEvent(new CustomEvent('changed', { detail: 'deposit' }));
+    }
+  }
+
+  #packVisible() {
+    const a = this.followerActor; if (a?.pack) a.pack.visible = !!this.ruck;
+  }
+
+  // ------------------------------------------------------------------ E on a survivor
+  #interact(driving) {
+    const c = this.controller, e = c.keys.has('KeyE'), pressed = e && !this._ePrev; this._ePrev = e;
+    if (driving || !c.enabled || this.game.dead) return;
+    const meshes = []; for (const a of this.actors.values()) if (!a.dead && !a.riding && a.root.visible) meshes.push(...a.meshes);
+    if (!meshes.length) return;
+    this.camera.getWorldPosition(_v); this.camera.getWorldDirection(_w);
+    this._ray.set(_v, _w); this._ray.far = 3.2;
+    const hit = this._ray.intersectObjects(meshes, false)[0]; if (!hit) return;
+    let actor = null; for (const a of this.actors.values()) if (a.meshes.includes(hit.object)) { actor = a; break; }
+    const s = actor && this.community.survivors.find((x) => x.id === actor.sid); if (!s) return;
+    const first = s.name.split(' ')[0];
+    if (s.status === 'follower') {
+      this.hud.prompt(`<kbd>E</kbd> — send ${first} home`, `${Math.ceil(s.health)} health · 9mm ${this.game.cheats.infAmmo ? '∞' : this.mag}${this.ruck ? ` · carrying ${this.ruck.label} ×${this.ruck.amount}` : ''}`, 'interact');
+      if (pressed) this.dismiss();
+      return;
+    }
+    const ok = this.canEnlist(s);
+    if (ok.ok) {
+      this.hud.prompt(`<kbd>E</kbd> — ask ${first} to come with you`, `${s.trait} · fights beside you and carries a second rucksack`, 'interact');
+      if (pressed) this.enlist(s);
+    } else this.hud.prompt(`${s.name} · on guard`, ok.why, null);
+  }
+
+  // ------------------------------------------------------------------ HUD panel
+  #buildPanel() {
+    const st = document.createElement('style');
+    st.textContent = `
+      .p6-fol { position: absolute; left: 22px; bottom: 150px; width: 230px; font-size: 10px; letter-spacing: .18em; text-transform: uppercase; color: rgba(233,225,210,.6); display: none; text-shadow: 0 1px 3px #000; }
+      .p6-fol.show { display: block; }
+      .p6-fol b { color: #e9e1d2; font-weight: 600; letter-spacing: .06em; }
+      .p6-fol .bar { height: 3px; background: rgba(255,255,255,.12); margin: 4px 0 3px; } .p6-fol .bar i { display: block; height: 100%; background: #6fae7b; }
+      .p6-fol.hurt .bar i { background: #c8432f; } .p6-fol .sub { letter-spacing: .1em; }
+      body.touch .p6-fol { left: 14px; bottom: auto; top: 136px; width: 170px; font-size: 9px; letter-spacing: .1em; }`;
+    document.head.appendChild(st);
+    this.panel = document.createElement('div'); this.panel.className = 'p6-fol';
+    this.panel.innerHTML = '<div>Follower · <b class="n"></b></div><div class="bar"><i></i></div><div class="sub"></div>';
+    (this.hud.root ?? document.body).appendChild(this.panel);
+    this.pEl = { n: this.panel.querySelector('.n'), bar: this.panel.querySelector('.bar i'), sub: this.panel.querySelector('.sub') };
+  }
+
+  #updatePanel(s) {
+    const a = s && this.actors.get(s.id);
+    this.panel.classList.toggle('show', !!a);
+    if (!a) return;
+    const name = s.name; if (this.pEl.n.textContent !== name) this.pEl.n.textContent = name;
+    this.pEl.bar.style.width = `${Math.max(0, s.health)}%`;
+    this.panel.classList.toggle('hurt', s.health < 35);
+    const sub = a.riding ? 'riding with you' : `9mm ${this.game.cheats.infAmmo ? '∞' : this.mag}${this.ruck ? ` · ${this.ruck.label} ×${this.ruck.amount}` : ' · free hands'}`;
+    if (this.pEl.sub.textContent !== sub) this.pEl.sub.textContent = sub;
+  }
+
+  // ------------------------------------------------------------------ save / load (plain JSON)
+  serialize() { return { ruck: this.ruck ? { ...this.ruck } : null, mag: this.mag }; }
+  restore(d) {
+    if (!d) return;
+    this.ruck = d.ruck ?? null; this.mag = d.mag ?? 12;
+    if (!this.followerSurvivor) this.ruck = null;
+    this.#packVisible();
+  }
+}

@@ -1,0 +1,313 @@
+// MapSystem.js – Phase 6 tactical map + waypoint.
+//
+//   M (PC) or the MAP button (touch) opens a top-down 2D canvas map of Route 9 and the valley. The world pauses.
+//   Live icons: you (arrow), the truck, your follower, Safehouse / Outpost / Gas Station, supply crates
+//   (full vs. looted), zombie hordes (3+ awake within ~10 m), Screamers, and radio events (SOS / trader).
+//   Click / tap the map: drop a waypoint (click it again to remove). The waypoint is a glowing light beam in
+//   the 3D world and a marker on the HUD compass strip at the top of the screen (with distance).
+//   North is down the road (−Z), which is "up" on the map.
+import * as THREE from 'three';
+
+const BOUNDS = { x0: -110, x1: 110, z0: -195, z1: 60 };   // metres shown on the map
+const CSS = `
+#p6map { position: fixed; inset: 0; z-index: 34; display: none; place-items: center; background: rgba(8,7,6,.72); font-family: "Segoe UI", system-ui, sans-serif; color: #e9e1d2; }
+#p6map.show { display: grid; }
+#p6map .frame { position: relative; background: #1a1712; border: 1px solid rgba(233,225,210,.2); box-shadow: 0 20px 60px rgba(0,0,0,.6); padding: 10px; }
+#p6map header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; padding: 0 2px 8px; font-size: 11px; letter-spacing: .3em; text-transform: uppercase; color: #c9a25c; }
+#p6map header small { color: rgba(233,225,210,.45); letter-spacing: .15em; font-size: 9px; }
+#p6map canvas { display: block; cursor: crosshair; touch-action: none; }
+#p6map .mbar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding-top: 8px; font-size: 10px; letter-spacing: .12em; color: rgba(233,225,210,.55); }
+#p6map button { cursor: pointer; padding: 7px 12px; background: rgba(233,225,210,.06); border: 1px solid rgba(233,225,210,.25); color: #e9e1d2;
+  font: 600 10px "Segoe UI", system-ui, sans-serif; letter-spacing: .14em; text-transform: uppercase; }
+#p6map button:hover { border-color: #c9a25c; }
+#p6map .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+#p6map .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
+#p6map canvas { margin: 0 auto; }
+@media (max-height: 560px) { #p6map .legend, #p6map header small { display: none; } #p6map header { padding-bottom: 4px; } #p6map .frame { padding: 6px; } #p6map .mbar { padding-top: 6px; } #p6map button { padding: 6px 10px; } }
+.p6-compass { position: absolute; left: 50%; top: 34px; transform: translateX(-50%); width: 340px; height: 26px; pointer-events: none; }
+.p6-compass canvas { width: 100%; height: 100%; display: block; }
+body.touch .p6-compass { top: 78px; width: 210px; height: 24px; }
+body.touch.driving .p6-compass { top: 10px; }
+`;
+
+const COL = { player: '#f2e6c8', truck: '#d9b26b', follower: '#78c98a', house: '#e3c98c', poi: '#c9a25c', crate: '#e8b04a', looted: '#6c665c',
+  horde: '#d2442f', screamer: '#b6ff7a', way: '#5fd3ff', sos: '#6fb6ff', trader: '#f0c35a' };
+
+export class MapSystem {
+  /**
+   * @param {object} o { scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts[], pois[{name,kind,x,z}],
+   *                     heightAt(x,z), onOpen(), onClose(), touch }
+   */
+  constructor(o) {
+    Object.assign(this, o);
+    this.radio = null;          // set later (RadioSystem) – adds event icons
+    this.waypoint = null;       // THREE.Vector3 | null
+    const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
+
+    // ---- overlay
+    const el = this.el = document.createElement('div'); el.id = 'p6map';
+    el.innerHTML = `<div class="frame">
+      <header><span>Route 9 · tactical map</span><small>${this.touch ? 'tap to set a waypoint' : 'click to set a waypoint · M to close'}</small></header>
+      <canvas></canvas>
+      <div class="mbar"><div class="legend">
+        <span><i style="background:${COL.crate}"></i>Supplies</span><span><i style="background:${COL.looted}"></i>Looted</span>
+        <span><i style="background:${COL.horde}"></i>Horde</span><span><i style="background:${COL.screamer}"></i>Screamer</span>
+        <span><i style="background:${COL.follower}"></i>Follower</span><span><i style="background:${COL.way}"></i>Waypoint</span></div>
+        <div style="display:flex;gap:6px"><button data-clear>Clear waypoint</button><button data-close>Close</button></div></div></div>`;
+    document.body.appendChild(el);
+    this.canvas = el.querySelector('canvas'); this.ctx = this.canvas.getContext('2d');
+    el.querySelector('[data-close]').addEventListener('click', (e) => { e.stopPropagation(); this.close(); });
+    el.querySelector('[data-clear]').addEventListener('click', (e) => { e.stopPropagation(); this.setWaypoint(null); this.#draw(); });
+    this.canvas.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); this.#click(e); });
+    this.canvas.addEventListener('contextmenu', (e) => { e.preventDefault(); this.setWaypoint(null); this.#draw(); });
+    el.addEventListener('pointerdown', (e) => { if (e.target === el) this.close(); });
+    window.addEventListener('keydown', (e) => {
+      if (e.code !== 'KeyM' || e.repeat) return;
+      if (this.isOpen) this.close(); else if (this.canOpen?.() !== false) this.open();
+    });
+    window.addEventListener('resize', () => { if (this.isOpen) this.#layout(); });
+
+    // ---- HUD compass strip
+    this.compass = document.createElement('div'); this.compass.className = 'p6-compass';
+    this.compass.innerHTML = '<canvas width="680" height="52"></canvas>';
+    (this.hud.root ?? document.body).appendChild(this.compass);
+    this.cctx = this.compass.querySelector('canvas').getContext('2d');
+
+    // ---- 3D beacon
+    this.beacon = this.#makeBeacon(); this.scene.add(this.beacon); this.beacon.visible = false;
+    this.base = null;   // pre-rendered terrain layer (built on first open)
+  }
+
+  get isOpen() { return this.el.classList.contains('show'); }
+  open() { if (this.isOpen) return; this.el.classList.add('show'); this.#layout(); this.#draw(); this.onOpen?.(); }
+  close() { if (!this.isOpen) return; this.el.classList.remove('show'); this.onClose?.(); }
+  toggle() { if (this.isOpen) this.close(); else this.open(); }
+
+  setWaypoint(p, { silent = false } = {}) {
+    this.waypoint = p ? new THREE.Vector3(p.x, this.heightAt(p.x, p.z), p.z) : null;
+    this.beacon.visible = !!p;
+    if (p) this.beacon.position.copy(this.waypoint);
+    if (!silent) this.hud.toast(p ? 'Waypoint set' : 'Waypoint cleared');
+  }
+
+  // ------------------------------------------------------------------ map layout + drawing
+  #layout() {
+    const W = BOUNDS.x1 - BOUNDS.x0, H = BOUNDS.z1 - BOUNDS.z0;
+    const compact = innerHeight < 560;
+    const maxH = compact ? innerHeight - 100 : innerHeight * 0.82 - 80, maxW = innerWidth * 0.94 - 24;
+    const scale = Math.max(0.6, Math.min(maxW / W, maxH / H));
+    const cw = Math.floor(W * scale), ch = Math.floor(H * scale), dpr = Math.min(2, devicePixelRatio || 1);
+    this.canvas.style.width = `${cw}px`; this.canvas.style.height = `${ch}px`;
+    this.canvas.width = Math.floor(cw * dpr); this.canvas.height = Math.floor(ch * dpr);
+    this.scale = scale * dpr; this.dpr = dpr;
+    if (!this.base || this.base.width !== this.canvas.width) this.base = this.#terrainLayer(this.canvas.width, this.canvas.height);
+  }
+
+  toMap(x, z) { return [(x - BOUNDS.x0) * this.scale, (z - BOUNDS.z0) * this.scale]; }
+  toWorld(px, py) { return { x: BOUNDS.x0 + px / this.scale, z: BOUNDS.z0 + py / this.scale }; }
+
+  /** hill-shaded terrain, contour lines, the road – drawn once */
+  #terrainLayer(w, h) {
+    const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+    const g = cv.getContext('2d');
+    const step = Math.max(2, Math.round(this.scale * 1.5));      // px per sample
+    const nx = Math.ceil(w / step) + 1, nz = Math.ceil(h / step) + 1;
+    const H = new Float32Array(nx * nz);
+    for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
+      const p = this.toWorld(i * step, j * step); H[j * nx + i] = this.heightAt(p.x, p.z);
+    }
+    const img = g.createImageData(w, h), d = img.data;
+    const mpp = step / this.scale;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const fi = x / step, fj = y / step, i = Math.min(nx - 2, fi | 0), j = Math.min(nz - 2, fj | 0), u = fi - i, v = fj - j;
+      const h00 = H[j * nx + i], h10 = H[j * nx + i + 1], h01 = H[(j + 1) * nx + i], h11 = H[(j + 1) * nx + i + 1];
+      const hh = (h00 * (1 - u) + h10 * u) * (1 - v) + (h01 * (1 - u) + h11 * u) * v;
+      const sx = ((h10 - h00) + (h11 - h01)) / (2 * mpp), sz = ((h01 - h00) + (h11 - h10)) / (2 * mpp);
+      const shade = THREE.MathUtils.clamp(0.78 - sx * 0.9 - sz * 0.6, 0.35, 1.15);
+      const contour = Math.abs(((hh + 100) % 2) - 1) > 0.93 ? 0.82 : 1;
+      const k = (y * w + x) * 4, wet = THREE.MathUtils.clamp(-hh * 1.5, 0, 0.4);
+      d[k] = (62 + hh * 2.2) * shade * contour * (1 - wet * 0.4); d[k + 1] = (66 + hh * 1.6) * shade * contour; d[k + 2] = (44 + wet * 30) * shade * contour; d[k + 3] = 255;
+    }
+    g.putImageData(img, 0, 0);
+    // road
+    const [rx0] = this.toMap(-3.6, 0), [rx1] = this.toMap(3.6, 0);
+    g.fillStyle = '#4a4741'; g.fillRect(rx0, 0, rx1 - rx0, h);
+    g.strokeStyle = 'rgba(214,196,140,.55)'; g.lineWidth = Math.max(1, this.scale * 0.15); g.setLineDash([this.scale * 3, this.scale * 4]);
+    g.beginPath(); g.moveTo((rx0 + rx1) / 2, 0); g.lineTo((rx0 + rx1) / 2, h); g.stroke(); g.setLineDash([]);
+    g.fillStyle = 'rgba(233,225,210,.35)'; g.font = `${Math.round(9 * this.dpr)}px "Segoe UI", sans-serif`;
+    g.save(); g.translate(rx1 + 4 * this.dpr, h * 0.12); g.rotate(Math.PI / 2); g.fillText('ROUTE 9', 0, 0); g.restore();
+    // grid
+    g.strokeStyle = 'rgba(233,225,210,.06)'; g.lineWidth = 1;
+    for (let x = Math.ceil(BOUNDS.x0 / 50) * 50; x <= BOUNDS.x1; x += 50) { const [px] = this.toMap(x, 0); g.beginPath(); g.moveTo(px, 0); g.lineTo(px, h); g.stroke(); }
+    for (let z = Math.ceil(BOUNDS.z0 / 50) * 50; z <= BOUNDS.z1; z += 50) { const [, pz] = this.toMap(0, z); g.beginPath(); g.moveTo(0, pz); g.lineTo(w, pz); g.stroke(); }
+    // north arrow + scale
+    const s = this.dpr; g.fillStyle = 'rgba(233,225,210,.55)'; g.font = `600 ${Math.round(10 * s)}px "Segoe UI", sans-serif`;
+    g.fillText('N ▲', 10 * s, 18 * s);
+    const L = 50 * this.scale; g.fillRect(10 * s, h - 14 * s, L, 2 * s); g.fillText('50 m', 14 * s + L, h - 10 * s);
+    return cv;
+  }
+
+  #draw() {
+    if (!this.base) return;
+    const g = this.ctx, s = this.dpr, W = this.canvas.width, H = this.canvas.height;
+    g.drawImage(this.base, 0, 0);
+    const label = (txt, x, y, col = 'rgba(233,225,210,.85)') => {
+      g.font = `600 ${Math.round(9.5 * s)}px "Segoe UI", sans-serif`; g.textAlign = 'center';
+      g.fillStyle = 'rgba(0,0,0,.55)'; g.fillText(txt, x + s, y + s); g.fillStyle = col; g.fillText(txt, x, y); g.textAlign = 'left';
+    };
+    const dot = (x, y, r, fill, stroke) => { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); if (fill) { g.fillStyle = fill; g.fill(); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = 1.5 * s; g.stroke(); } };
+
+    // points of interest
+    for (const p of this.pois) {
+      const [x, y] = this.toMap(p.x, p.z);
+      const claimed = p.kind === 'outpost' && this.outposts?.some((o) => o.claimed);
+      g.fillStyle = p.kind === 'home' ? COL.house : claimed ? '#78c98a' : COL.poi;
+      g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 1.5 * s;
+      const r = 6 * s;
+      if (p.kind === 'home') { g.beginPath(); g.moveTo(x, y - r * 1.2); g.lineTo(x + r, y - r * 0.2); g.lineTo(x + r, y + r); g.lineTo(x - r, y + r); g.lineTo(x - r, y - r * 0.2); g.closePath(); g.fill(); g.stroke(); }
+      else { g.fillRect(x - r, y - r * 0.8, r * 2, r * 1.6); g.strokeRect(x - r, y - r * 0.8, r * 2, r * 1.6); }
+      const crowded = (this.radio?.mapMarkers?.() ?? []).some((m) => Math.hypot(m.x - p.x, m.z - p.z) < 25);   // radio marker sits here: name goes above
+      label(p.name + (claimed ? ' ✓' : ''), x, crowded ? y - r * 1.3 - 5 * s : y + r + 12 * s);
+    }
+    // crates
+    for (const c of this.scavenge?.containers ?? []) {
+      const [x, y] = this.toMap(c.center.x, c.center.z);
+      if (c.searched && !c.rucksack) { dot(x, y, 2.6 * s, null, COL.looted); }
+      else { dot(x, y, 3.2 * s, c.premium ? '#ffd36b' : COL.crate, 'rgba(0,0,0,.6)'); if (c.rucksack) dot(x, y, 5.5 * s, null, COL.crate); }
+    }
+    // hordes + screamers (awake zombies only)
+    const awake = this.zombies.zombies.filter((z) => z.state !== 'Dead' && z.state !== 'Sleep' && !(z.pooled && !z.root.visible));
+    const used = new Set();
+    for (const z of awake) {
+      if (z.type === 'screamer') {
+        const [x, y] = this.toMap(z.pos.x, z.pos.z);
+        dot(x, y, 5 * s, COL.screamer, 'rgba(0,0,0,.7)'); g.fillStyle = '#10200a'; g.font = `800 ${Math.round(8 * s)}px sans-serif`; g.textAlign = 'center'; g.fillText('!', x, y + 3 * s); g.textAlign = 'left';
+        continue;
+      }
+      if (used.has(z)) continue;
+      const group = awake.filter((o) => o.type !== 'screamer' && !used.has(o) && Math.hypot(o.pos.x - z.pos.x, o.pos.z - z.pos.z) < 10);
+      if (group.length < 3) continue;
+      group.forEach((o) => used.add(o));
+      const cx = group.reduce((a, o) => a + o.pos.x, 0) / group.length, cz = group.reduce((a, o) => a + o.pos.z, 0) / group.length;
+      const [x, y] = this.toMap(cx, cz);
+      g.beginPath(); g.arc(x, y, (8 + group.length * 1.5) * s, 0, Math.PI * 2); g.fillStyle = 'rgba(210,68,47,.35)'; g.fill(); g.strokeStyle = COL.horde; g.lineWidth = 1.5 * s; g.stroke();
+      label(`${group.length}`, x, y + 3.5 * s, '#ffd0c4');
+    }
+    // radio events
+    for (const ev of this.radio?.mapMarkers?.() ?? []) {
+      const [x, y] = this.toMap(ev.x, ev.z);
+      const col = ev.kind === 'trader' ? COL.trader : COL.sos;
+      dot(x, y, 7 * s, 'rgba(0,0,0,.45)', col);
+      label(ev.kind === 'trader' ? '$' : 'SOS', x, y + 3.5 * s, col);
+      label(ev.label, x, y + 19 * s, col);
+    }
+    // truck
+    if (this.vehicle) {
+      const [x, y] = this.toMap(this.vehicle.pos.x, this.vehicle.pos.z);
+      g.save(); g.translate(x, y); g.rotate(-this.vehicle.yaw + Math.PI / 2);   // truck forward = (cos yaw, −sin yaw) in xz
+      g.fillStyle = COL.truck; g.strokeStyle = 'rgba(0,0,0,.7)'; g.lineWidth = 1.2 * s;
+      g.fillRect(-3 * s, -6 * s, 6 * s, 12 * s); g.strokeRect(-3 * s, -6 * s, 6 * s, 12 * s);
+      g.fillStyle = '#3a3020'; g.fillRect(-2.2 * s, -4.5 * s, 4.4 * s, 3 * s);
+      g.restore();
+    }
+    // follower
+    const fa = this.followers?.followerActor;
+    if (fa && !fa.dead && !fa.riding) { const [x, y] = this.toMap(fa.pos.x, fa.pos.z); dot(x, y, 4 * s, COL.follower, 'rgba(0,0,0,.7)'); }
+    // waypoint
+    if (this.waypoint) {
+      const [x, y] = this.toMap(this.waypoint.x, this.waypoint.z);
+      const pulse = 1 + 0.25 * Math.sin(performance.now() / 200);
+      dot(x, y, 9 * s * pulse, 'rgba(95,211,255,.18)', COL.way); dot(x, y, 2.5 * s, COL.way);
+    }
+    // player arrow (forward = (−sin yaw, −cos yaw))
+    const p = this.controller.position, [px, py] = this.toMap(p.x, p.z);
+    g.save(); g.translate(px, py); g.rotate(-this.controller.yaw);
+    g.beginPath(); g.moveTo(0, -9 * s); g.lineTo(6 * s, 7 * s); g.lineTo(0, 3.5 * s); g.lineTo(-6 * s, 7 * s); g.closePath();
+    g.fillStyle = COL.player; g.fill(); g.strokeStyle = '#000'; g.lineWidth = 1.5 * s; g.stroke(); g.restore();
+    if (px < 0 || py < 0 || px > W || py > H) label('You are off the map edge', W / 2, 20 * s, '#ffd0c4');
+  }
+
+  #click(e) {
+    const r = this.canvas.getBoundingClientRect();
+    const px = (e.clientX - r.left) * this.dpr, py = (e.clientY - r.top) * this.dpr;
+    if (this.waypoint) {
+      const [wx, wy] = this.toMap(this.waypoint.x, this.waypoint.z);
+      if (Math.hypot(px - wx, py - wy) < 14 * this.dpr) { this.setWaypoint(null); this.#draw(); return; }
+    }
+    this.setWaypoint(this.toWorld(px, py));
+    this.#draw();
+  }
+
+  // ------------------------------------------------------------------ 3D beacon
+  #makeBeacon() {
+    const grp = new THREE.Group(); grp.name = 'WaypointBeacon_NoCol';
+    const beamMat = new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
+      uniforms: { uTime: { value: 0 }, uColor: { value: new THREE.Color(0x5fd3ff) } },
+      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+      fragmentShader: `uniform float uTime; uniform vec3 uColor; varying vec2 vUv;
+        void main(){ float edge = pow(sin(vUv.x * 3.14159), 2.0); float fade = pow(1.0 - vUv.y, 1.6);
+          float band = 0.75 + 0.25 * sin(vUv.y * 40.0 - uTime * 4.0);
+          float a = edge * fade * band * 0.55; gl_FragColor = vec4(uColor * a, a); }`,
+    });
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 70, 16, 1, true), beamMat);
+    beam.position.y = 35; beam.frustumCulled = false; beam.renderOrder = 6;
+    const ringMat = new THREE.MeshBasicMaterial({ color: 0x5fd3ff, transparent: true, opacity: 0.6, depthWrite: false, blending: THREE.AdditiveBlending, fog: false, side: THREE.DoubleSide });
+    const ring = new THREE.Mesh(new THREE.RingGeometry(0.9, 1.15, 40), ringMat); ring.rotation.x = -Math.PI / 2; ring.position.y = 0.06;
+    grp.add(beam, ring); this._beamMat = beamMat; this._ring = ring;
+    return grp;
+  }
+
+  // ------------------------------------------------------------------ per frame
+  update(dt) {
+    const t = performance.now() / 1000;
+    if (this.waypoint) {
+      this._beamMat.uniforms.uTime.value = t;
+      const k = 1 + 0.35 * ((t * 0.8) % 1); this._ring.scale.setScalar(k); this._ring.material.opacity = 0.65 * (1 - ((t * 0.8) % 1));
+      const p = this.controller.position;
+      if (Math.hypot(p.x - this.waypoint.x, p.z - this.waypoint.z) < 4) { this.setWaypoint(null, { silent: true }); this.hud.toast('Waypoint reached'); }
+    }
+    if (this.isOpen) { this._drawT = (this._drawT ?? 0) - dt; if (this._drawT <= 0) { this._drawT = 0.1; this.#draw(); } }
+    this.#drawCompass();
+  }
+
+  #drawCompass() {
+    const g = this.cctx, W = 680, H = 52, span = Math.PI * 0.85;   // ±76° visible
+    const heading = -this.controller.yaw;                           // bearing, clockwise from north (−Z)
+    g.clearRect(0, 0, W, H);
+    const grd = g.createLinearGradient(0, 0, W, 0);
+    grd.addColorStop(0, 'rgba(0,0,0,0)'); grd.addColorStop(0.15, 'rgba(0,0,0,.35)'); grd.addColorStop(0.85, 'rgba(0,0,0,.35)'); grd.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = grd; g.fillRect(0, 18, W, 22);
+    const xOf = (bearing) => { let d = bearing - heading; d = Math.atan2(Math.sin(d), Math.cos(d)); return Math.abs(d) > span / 2 ? null : W / 2 + (d / (span / 2)) * (W / 2 - 20); };
+    g.textAlign = 'center';
+    for (let deg = 0; deg < 360; deg += 15) {
+      const x = xOf(deg * Math.PI / 180); if (x === null) continue;
+      const card = { 0: 'N', 90: 'E', 180: 'S', 270: 'W', 45: 'NE', 135: 'SE', 225: 'SW', 315: 'NW' }[deg];
+      const alpha = 1 - Math.abs(x - W / 2) / (W / 2);
+      if (card) { g.fillStyle = `rgba(233,225,210,${0.35 + 0.6 * alpha})`; g.font = `${card.length === 1 ? 700 : 500} ${card.length === 1 ? 20 : 15}px "Segoe UI", sans-serif`; g.fillText(card, x, 36); }
+      else { g.fillStyle = `rgba(233,225,210,${0.25 * alpha + 0.1})`; g.fillRect(x - 1, 22, 2, 8); }
+    }
+    g.fillStyle = 'rgba(227,201,140,.9)'; g.fillRect(W / 2 - 1, 14, 2, 6);
+    const p = this.controller.position;
+    const mark = (pos, col, text, always = false) => {
+      const b = Math.atan2(pos.x - p.x, -(pos.z - p.z));
+      let x = xOf(b);
+      const dist = Math.hypot(pos.x - p.x, pos.z - p.z);
+      let edge = false;
+      if (x === null) { if (!always) return; let d = b - heading; d = Math.atan2(Math.sin(d), Math.cos(d)); x = d > 0 ? W - 16 : 16; edge = true; }
+      g.fillStyle = col; g.beginPath();
+      if (edge) { const dir = x > W / 2 ? 1 : -1; g.moveTo(x + dir * 9, 29); g.lineTo(x - dir * 3, 21); g.lineTo(x - dir * 3, 37); }
+      else { g.moveTo(x, 40); g.lineTo(x - 7, 28); g.lineTo(x + 7, 28); }
+      g.closePath(); g.fill();
+      if (text) { g.font = '600 13px "Segoe UI", sans-serif'; g.fillStyle = col; g.fillText(`${text} ${Math.round(dist)} m`, Math.min(W - 60, Math.max(60, x)), 12); }
+    };
+    for (const ev of this.radio?.mapMarkers?.() ?? []) mark(ev, ev.kind === 'trader' ? COL.trader : COL.sos, ev.kind === 'trader' ? '$' : 'SOS', !this.waypoint);
+    const home = this.pois.find((q) => q.kind === 'home');
+    if (home && Math.hypot(home.x - p.x, home.z - p.z) > 25) mark(home, 'rgba(227,201,140,.75)', null);
+    if (this.waypoint) mark(this.waypoint, COL.way, '◆', true);
+  }
+
+  // ------------------------------------------------------------------ save / load
+  serialize() { return this.waypoint ? { x: this.waypoint.x, z: this.waypoint.z } : null; }
+  restore(d) { if (d && Number.isFinite(d.x)) this.setWaypoint(d, { silent: true }); }
+}

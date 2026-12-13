@@ -5,7 +5,9 @@
 //   new SaveManager({...systems}).update(dt)   – autosaves every 60 s; saveNow(reason) on events
 //
 // Saved: survivors (alive/KIA + stats), active survivor, base facilities, resources, carried rucksack,
-// crowbar condition, looted crates, vehicle (position, fuel, condition, trunk), outposts, time of day, player position.
+// crowbar condition, looted crates, vehicle (position, fuel, condition, trunk), outposts, time of day, player position,
+// and (Phase 5) current weapon + magazine, weather, base-noise / siege counters,
+// and (Phase 6) radio recruits, who is following you + their rucksack, the map waypoint, an active radio event.
 
 const KEY = 'deadroads.save.v1';
 
@@ -43,13 +45,22 @@ export class SaveManager {
       resources: { ...game.resources }, rucksack: game.rucksack, durability: game.weaponDurability,
       community: {
         activeIndex: community.activeIndex,
-        survivors: community.survivors.map((s) => ({ id: s.id, name: s.name, health: s.health, stamina: s.stamina, trauma: s.trauma, fatigue: s.fatigue, status: s.status, kills: s.kills, diedDay: s.diedDay })),
+        survivors: community.survivors.map((s) => ({ id: s.id, name: s.name, trait: s.trait, bio: s.bio, recruited: !!s.recruited,
+          health: s.health, stamina: s.stamina, trauma: s.trauma, fatigue: s.fatigue, status: s.status, kills: s.kills, diedDay: s.diedDay })),
       },
       base: { ...base.levels },
       crates: scavenge.serialize(),
       vehicle: vehicle?.serialize() ?? null,
       outposts: outposts.map((o) => o.serialize()),
       player: { x: p.x, y: p.y, z: p.z, yaw: controller.yaw, driving: !!vehicle?.driving },
+      // Phase 5 – plain values only (no object references → no circular JSON)
+      weapon: this.weapon?.serialize() ?? null,
+      weather: this.weather?.serialize() ?? null,
+      siege: this.siege?.serialize() ?? null,
+      // Phase 6 – plain values only
+      followers: this.followers?.serialize() ?? null,
+      waypoint: this.map?.serialize() ?? null,
+      radio: this.radio?.serialize() ?? null,
     };
   }
 
@@ -71,6 +82,11 @@ export class SaveManager {
     if (!d) return false;
     const { game, community, base, dayNight, scavenge, vehicle, outposts = [], controller } = this;
     const saved = d.community?.survivors ?? [];
+    // Phase 6: radio recruits are not in the starting roster – re-create them first
+    for (const o of saved) {
+      if (!o.recruited || community.survivors.some((s) => s.id === o.id)) continue;
+      community.survivors.push({ id: o.id, name: o.name, trait: o.trait, bio: o.bio ?? '', recruited: true, health: 100, stamina: 100, trauma: 0, fatigue: 0, status: 'base', kills: 0, diedDay: null });
+    }
     for (const s of community.survivors) {
       const o = saved.find((x) => x.id === s.id); if (!o) continue;
       Object.assign(s, { health: o.health, stamina: o.stamina, trauma: o.trauma, fatigue: o.fatigue, status: o.status === 'active' ? 'base' : o.status, kills: o.kills ?? 0, diedDay: o.diedDay ?? null });
@@ -91,6 +107,12 @@ export class SaveManager {
     scavenge.restore(d.crates ?? []);
     if (vehicle && d.vehicle) vehicle.restore(d.vehicle);
     (d.outposts ?? []).forEach((o, i) => outposts[i]?.restore(o));
+    this.weapon?.restore(d.weapon);
+    this.weather?.restore(d.weather);
+    this.siege?.restore(d.siege);
+    this.followers?.restore(d.followers);
+    this.map?.restore(d.waypoint);
+    this.radio?.restore(d.radio);
     const p = d.player;
     if (p) {
       if (p.driving && vehicle) vehicle.placePlayerBeside();

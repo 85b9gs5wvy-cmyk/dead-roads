@@ -600,5 +600,6 @@ export class DayNightCycle extends EventTarget {
     u.cloudCover.value = L(a.cloud, b.cloud);
     this.scene.environmentIntensity = L(a.env, b.env);
     if (this.env) this.env.lightLevel = this.daylight;
+    this.post?.();   // Phase 5: WeatherSystem layers clouds / rain / lightning on top
   }
 }

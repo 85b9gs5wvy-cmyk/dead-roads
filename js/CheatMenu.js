@@ -1,0 +1,100 @@
+// CheatMenu.js – Dev / testing menu. PC: F9 or ` (backquote). Touch: small DEV button by the menu button.
+// Toggles live in game.cheats (session only – never saved). Quick actions call into the game systems.
+
+const CSS = `
+#cheatmenu { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 36; width: min(380px, 94vw); max-height: 90vh; overflow: auto;
+  background: rgba(16,14,12,.94); border: 1px solid rgba(233,225,210,.18); border-top: 3px solid #5fb36b; color: #e9e1d2;
+  font-family: "Segoe UI", system-ui, sans-serif; display: none; }
+#cheatmenu.show { display: block; }
+#cheatmenu header { display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; font-size: 11px; letter-spacing: .3em; text-transform: uppercase; color: #8fd59a; }
+#cheatmenu header button { all: unset; cursor: pointer; font-size: 18px; color: #e9e1d2; padding: 0 4px; }
+#cheatmenu details { border-top: 1px solid rgba(233,225,210,.08); }
+#cheatmenu summary { cursor: pointer; padding: 9px 14px; font-size: 10px; letter-spacing: .3em; text-transform: uppercase; color: #c9a25c; list-style: none; }
+#cheatmenu summary::-webkit-details-marker { display: none; }
+#cheatmenu summary::before { content: '▸ '; } #cheatmenu details[open] summary::before { content: '▾ '; }
+#cheatmenu .body { padding: 2px 14px 12px; display: grid; gap: 8px; }
+#cheatmenu .tog { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; cursor: pointer; }
+#cheatmenu .tog small { display: block; font-size: 10px; color: rgba(233,225,210,.5); }
+#cheatmenu .sw { width: 38px; height: 20px; border-radius: 10px; background: rgba(255,255,255,.12); position: relative; flex: none; transition: background .15s; }
+#cheatmenu .sw::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #e9e1d2; transition: left .15s; }
+#cheatmenu .tog.on .sw { background: #4f9a5b; } #cheatmenu .tog.on .sw::after { left: 20px; }
+#cheatmenu .row { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; }
+#cheatmenu .lbl { font-size: 10px; letter-spacing: .2em; text-transform: uppercase; color: rgba(233,225,210,.5); margin-top: 4px; }
+#cheatmenu .b { cursor: pointer; padding: 8px 6px; background: rgba(233,225,210,.06); border: 1px solid rgba(233,225,210,.2); color: #e9e1d2;
+  font: 600 10px "Segoe UI", system-ui, sans-serif; letter-spacing: .12em; text-transform: uppercase; }
+#cheatmenu .b:hover, #cheatmenu .b:active { background: rgba(95,179,107,.25); border-color: #5fb36b; }
+#cheatmenu .b.on { background: rgba(95,179,107,.3); border-color: #5fb36b; }
+#cheatmenu .foot { padding: 8px 14px 12px; font-size: 10px; color: rgba(233,225,210,.4); }
+#devbtn { position: fixed; z-index: 10; top: 12px; right: calc(3% + 58px); height: 30px; padding: 0 9px; border-radius: 8px; border: 1px solid rgba(143,213,154,.45);
+  background: rgba(20,17,14,.4); color: #8fd59a; font: 700 10px ui-monospace, monospace; letter-spacing: .15em; touch-action: none; }
+#cheatbadge { position: fixed; z-index: 7; left: 50%; bottom: 8px; transform: translateX(-50%); font: 700 9px ui-monospace, monospace; letter-spacing: .2em;
+  color: #8fd59a; opacity: .75; pointer-events: none; display: none; }
+`;
+
+export class CheatMenu {
+  /**
+   * @param {object} o { game, controller, actions: {time(name), weather(name), addAll(), refuel(), killNearby(), siege(), radio(), teleport(name)},
+   *                     onOpen(), onClose(), touch }
+   */
+  constructor({ game, controller, actions, onOpen, onClose, touch = false }) {
+    Object.assign(this, { game, controller, actions, onOpen, onClose });
+    const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
+    const el = this.el = document.createElement('div'); el.id = 'cheatmenu';
+    const tog = (key, title, sub) => `<div class="tog" data-cheat="${key}"><div>${title}<small>${sub}</small></div><div class="sw"></div></div>`;
+    el.innerHTML = `
+      <header><span>Dev / cheat menu</span><button data-close title="Close (F9)">×</button></header>
+      <details open><summary>Survival</summary><div class="body">
+        ${tog('god', 'God mode', 'No damage, no trauma')}
+        ${tog('infStamina', 'Infinite stamina', 'Sprint and swing forever')}
+        ${tog('ghost', 'Ghost mode', 'Zombies ignore you – free roam & inspect')}
+        ${tog('infAmmo', 'Infinite ammo & fuel', 'Magazine never empties · truck tank stays full')}
+      </div></details>
+      <details open><summary>World</summary><div class="body">
+        <div class="lbl">Time of day</div>
+        <div class="row"><button class="b" data-time="day">Day</button><button class="b" data-time="dusk">Dusk</button><button class="b" data-time="night">Night</button></div>
+        <div class="lbl">Weather</div>
+        <div class="row"><button class="b" data-weather="clear">Clear</button><button class="b" data-weather="rain">Rain</button><button class="b" data-weather="storm">Storm</button></div>
+      </div></details>
+      <details open><summary>Quick actions</summary><div class="body">
+        <div class="row"><button class="b" data-act="addAll">+10 all resources</button><button class="b" data-act="refuel">Refill truck fuel</button></div>
+        <div class="row"><button class="b" data-act="killNearby">Kill nearby zombies</button><button class="b" data-act="siege">Trigger base siege</button></div>
+        <div class="row"><button class="b" data-act="radio">Trigger radio call</button></div>
+        <div class="lbl">Teleport</div>
+        <div class="row"><button class="b" data-tp="safehouse">Safehouse</button><button class="b" data-tp="outpost">Outpost</button><button class="b" data-tp="gas">Gas station</button></div>
+      </div></details>
+      <div class="foot">F9 or \` to close · cheats are not saved</div>`;
+    document.body.appendChild(el);
+    this.badge = document.createElement('div'); this.badge.id = 'cheatbadge'; document.body.appendChild(this.badge);
+
+    const press = (sel, fn) => el.querySelectorAll(sel).forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); fn(b); this.#refresh(); }));
+    press('[data-cheat]', (b) => { const k = b.dataset.cheat; game.cheats[k] = !game.cheats[k]; });
+    press('[data-time]', (b) => actions.time?.(b.dataset.time));
+    press('[data-weather]', (b) => actions.weather?.(b.dataset.weather));
+    press('[data-act]', (b) => actions[b.dataset.act]?.());
+    press('[data-tp]', (b) => { actions.teleport?.(b.dataset.tp); this.close(); });
+    el.querySelector('[data-close]').addEventListener('click', () => this.close());
+
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'F9' || e.code === 'Backquote') { e.preventDefault(); this.toggle(); }
+    });
+    if (touch) {
+      const b = document.createElement('button'); b.id = 'devbtn'; b.textContent = 'DEV';
+      b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); this.toggle(); });
+      document.body.appendChild(b);
+    }
+    this.#refresh();
+  }
+
+  get isOpen() { return this.el.classList.contains('show'); }
+  toggle() { if (this.isOpen) this.close(); else this.open(); }
+  open() { this.el.classList.add('show'); this.#refresh(); this.onOpen?.(); }
+  close() { if (!this.isOpen) return; this.el.classList.remove('show'); this.onClose?.(); }
+
+  #refresh() {
+    const c = this.game.cheats;
+    this.el.querySelectorAll('[data-cheat]').forEach((t) => t.classList.toggle('on', !!c[t.dataset.cheat]));
+    const on = Object.entries({ god: 'GOD', infStamina: 'STAMINA', ghost: 'GHOST', infAmmo: 'AMMO' }).filter(([k]) => c[k]).map(([, v]) => v);
+    this.badge.style.display = on.length ? 'block' : 'none';
+    this.badge.textContent = `DEV · ${on.join(' · ')}`;
+  }
+}

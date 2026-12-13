@@ -23,12 +23,17 @@ const CSS = `
 #touchui .btn.on { background: rgba(201,162,92,.45); border-color: #e3c98c; }
 #touchui .btn.hide { display: none; }
 #touchui .btn svg { width: 24px; height: 24px; display: block; margin: 0 auto 2px; }
+#touchui .reload, #touchui .swap { font-size: 9.5px; letter-spacing: .06em; }
 #touchui .attack { right: 4%; bottom: 10%; width: 86px; height: 86px; font-size: 11px; }
 #touchui .torch { right: calc(4% + 96px); bottom: 7%; width: 56px; height: 56px; }
 #touchui .menu { right: 3%; top: 12px; width: 48px; height: 48px; border-radius: 12px; }
+#touchui .map { right: calc(3% + 116px); top: 12px; width: 46px; height: 30px; border-radius: 8px; font-size: 10px; letter-spacing: .15em; }
 #touchui .use { right: calc(4% + 14px); bottom: calc(10% + 100px); width: 62px; height: 62px; }
 #touchui .fast { right: calc(4% + 92px); bottom: calc(10% + 106px); width: 56px; height: 56px; border-color: rgba(224,112,63,.7); }
 #touchui .jump { right: calc(4% + 166px); bottom: 7%; width: 50px; height: 50px; }
+#touchui .swap { right: calc(4% + 166px); bottom: calc(7% + 62px); width: 50px; height: 50px; }
+#touchui .aim { right: calc(4% + 99px); bottom: calc(7% + 64px); width: 50px; height: 50px; }
+#touchui .reload { right: calc(4% + 166px); bottom: calc(7% + 124px); width: 50px; height: 50px; }
 /* driving cluster */
 #touchui .steerL { left: 4%; bottom: 10%; width: 84px; height: 84px; border-radius: 18px; }
 #touchui .steerR { left: calc(4% + 96px); bottom: 10%; width: 84px; height: 84px; border-radius: 18px; }
@@ -46,10 +51,10 @@ const ICON = {
 
 export class MobileControls {
   /**
-   * @param {object} o { controller, weapon, hud, vehicle, onFlashlight(), onMenu(), lookSensitivity }
+   * @param {object} o { controller, weapon, hud, vehicle, onFlashlight(), onMenu(), onMap(), lookSensitivity }
    */
-  constructor({ controller, weapon, hud, vehicle = null, onFlashlight, onMenu, lookSensitivity = 0.0052 }) {
-    Object.assign(this, { controller, weapon, hud, vehicle, onFlashlight, onMenu, sens: lookSensitivity });
+  constructor({ controller, weapon, hud, vehicle = null, onFlashlight, onMenu, onMap = null, lookSensitivity = 0.0052 }) {
+    Object.assign(this, { controller, weapon, hud, vehicle, onFlashlight, onMenu, onMap, sens: lookSensitivity });
     controller.touchMode = true;
     hud.setTouch(true);
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
@@ -60,7 +65,11 @@ export class MobileControls {
       <div class="btn attack" data-b="attack">${ICON.attack}Hit</div>
       <div class="btn torch" data-b="torch">${ICON.torch}</div>
       <div class="btn menu" data-b="menu">${ICON.menu}</div>
+      <div class="btn map" data-b="map">Map</div>
       <div class="btn jump" data-b="jump">Jump</div>
+      <div class="btn swap" data-b="swap">Swap</div>
+      <div class="btn aim hide" data-b="aim">Aim</div>
+      <div class="btn reload hide" data-b="reload">Reload</div>
       <div class="btn use hide" data-b="use">Use</div>
       <div class="btn fast hide" data-b="fast">Fast</div>
       <div class="btn steerL hide" data-b="steerL">◀</div>
@@ -110,9 +119,13 @@ export class MobileControls {
     // buttons
     const hold = (name, keys) => this.#hold(this.b[name], keys);
     const tap = (name, fn) => this.#tap(this.b[name], fn);
-    tap('attack', () => this.weapon.trySwing());
+    tap('attack', () => (this.weapon.primary ? this.weapon.primary() : this.weapon.trySwing()));
+    tap('swap', () => this.weapon.toggleWeapon?.());
+    tap('aim', () => { this.weapon.aiming = !this.weapon.aiming; });
+    tap('reload', () => this.weapon.reload?.());
     tap('torch', () => this.onFlashlight?.());
     tap('menu', () => this.onMenu?.());
+    tap('map', () => this.onMap?.());   // Phase 6
     hold('jump', ['Space']);
     hold('use', ['KeyE']);
     hold('fast', ['KeyE', 'ShiftLeft']);
@@ -164,6 +177,11 @@ export class MobileControls {
     const driving = !!this.vehicle?.driving;
     const show = (name, v) => this.b[name].classList.toggle('hide', !v);
     for (const n of ['attack', 'torch', 'jump']) show(n, !driving);
+    const gun = !driving && this.weapon.current === 'pistol';
+    show('swap', !driving && !!this.weapon.hasPistol); show('aim', gun); show('reload', gun);
+    this.b.aim.classList.toggle('on', !!this.weapon.aiming);
+    const atk = gun ? 'Fire' : 'Hit';
+    if (this.b.attack.lastChild.nodeValue !== atk) this.b.attack.lastChild.nodeValue = atk;
     for (const n of ['steerL', 'steerR', 'gas', 'brake', 'lights', 'exit']) show(n, driving);
     this.el.querySelector('.zone.left').style.display = driving ? 'none' : '';
     this.hint.style.display = driving || this.stickId !== null ? 'none' : '';

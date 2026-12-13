@@ -197,6 +197,106 @@ export class AudioDirector {
 
   upgrade() { if (!this.ready) return; const t = this.ctx.currentTime; for (let i = 0; i < 6; i++) this.#noiseHit(this.sfxBus, t + i * 0.07, 0.03, 'bandpass', 3000, 0.25); this.clang(); }
 
+  // ---- Phase 5: firearms + weather ----------------------------------------------------
+  /** 9mm shot: sharp crack + chest thump + long street echo */
+  gunshot() {
+    if (!this.ready) return; const ctx = this.ctx, t = ctx.currentTime;
+    this.#noiseHit(this.sfxBus, t, 0.06, 'highpass', 1800, 1.0);                 // crack
+    this.#noiseHit(this.sfxBus, t, 0.22, 'lowpass', 1400, 1.0);                  // body
+    const o = ctx.createOscillator(); o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(40, t + 0.18);
+    const g = ctx.createGain(); this.#env(g.gain, t, 0.002, 1.0, 0.2); o.connect(g).connect(this.sfxBus); o.start(t); o.stop(t + 0.3);
+    const echo = ctx.createGain(); echo.gain.value = 0.9; echo.connect(this.reverb);      // slap-back down the street
+    this.#noiseHit(echo, t + 0.02, 0.5, 'bandpass', 900, 0.6);
+    this.#noiseHit(echo, t + 0.32, 0.6, 'lowpass', 600, 0.25);
+  }
+  dryFire() { this.#tick(3200, 0.015, 0.35); }
+
+  // ---- Phase 6: followers + radio -----------------------------------------------------
+  /** someone else's 9mm: quieter with distance (0..1 = near..far), more of it is echo */
+  gunshotAt(distance = 0.3) {
+    if (!this.ready) return; const t = this.ctx.currentTime, k = Math.max(0.08, 1 - distance);
+    this.#noiseHit(this.sfxBus, t, 0.05, 'highpass', 1500, 0.7 * k * k);
+    this.#noiseHit(this.sfxBus, t, 0.2, 'lowpass', 1000 + 600 * k, 0.75 * k);
+    const echo = this.ctx.createGain(); echo.gain.value = 0.9; echo.connect(this.reverb);
+    this.#noiseHit(echo, t + 0.03, 0.5, 'bandpass', 800, 0.35 + 0.25 * k);
+  }
+
+  /** hand-held radio: squelch, a bed of crackling static for `seconds`, squelch tail */
+  radio(seconds = 4) {
+    if (!this.ready) return; const ctx = this.ctx, t = ctx.currentTime;
+    this.#noiseHit(this.sfxBus, t, 0.09, 'bandpass', 2400, 0.5);                       // key-up squelch
+    const src = this.#src(this.white, true);
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1700; bp.Q.value = 0.9;
+    const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.11, t + 0.08);
+    // fading in and out like a weak signal
+    for (let k = 1; k < seconds * 3; k++) g.gain.exponentialRampToValueAtTime(0.03 + Math.random() * 0.1, t + k / 3);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + seconds);
+    src.connect(bp).connect(g).connect(this.sfxBus); src.start(t); src.stop(t + seconds + 0.05);
+    for (let k = 0; k < seconds * 7; k++) this.#noiseHit(this.sfxBus, t + Math.random() * seconds, 0.012, 'highpass', 4000, 0.12 + Math.random() * 0.2);   // crackles
+    // a murmur of a voice under the static (formant-ish buzz)
+    const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(118, t);
+    for (let k = 1; k < seconds * 4; k++) o.frequency.linearRampToValueAtTime(100 + Math.random() * 45, t + k / 4);
+    const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 900; f.Q.value = 3;
+    const vg = ctx.createGain(); vg.gain.setValueAtTime(0.0001, t);
+    for (let k = 0; k < seconds * 3; k++) { const tt = t + 0.3 + k / 3; vg.gain.setTargetAtTime(Math.random() < 0.7 ? 0.05 : 0.0001, tt, 0.04); }
+    vg.gain.setTargetAtTime(0.0001, t + seconds - 0.3, 0.05);
+    o.connect(f).connect(vg).connect(this.sfxBus); o.start(t + 0.2); o.stop(t + seconds);
+    this.#noiseHit(this.sfxBus, t + seconds, 0.14, 'bandpass', 2000, 0.45);           // squelch tail
+  }
+
+  /** trade accepted: coins-and-canvas shuffle */
+  trade() { if (!this.ready) return; const t = this.ctx.currentTime; this.#noiseHit(this.sfxBus, t, 0.18, 'bandpass', 900, 0.35); this.#tick(2200, 0.03, 0.2, 0.12); this.#tick(2600, 0.03, 0.15, 0.2); }
+  reload() {
+    if (!this.ready) return; const t = this.ctx.currentTime;
+    this.#noiseHit(this.sfxBus, t + 0.05, 0.04, 'bandpass', 2600, 0.35);      // mag out
+    this.#noiseHit(this.sfxBus, t + 0.75, 0.05, 'bandpass', 1900, 0.5);       // mag in
+    this.#noiseHit(this.sfxBus, t + 1.15, 0.03, 'highpass', 3500, 0.5);       // slide release
+    this.#noiseHit(this.sfxBus, t + 1.18, 0.06, 'bandpass', 1500, 0.4);
+  }
+  weaponSwap() { if (!this.ready) return; this.#noiseHit(this.sfxBus, this.ctx.currentTime, 0.12, 'bandpass', 1200, 0.2); }
+
+  /** thunder: `distance` 0 (overhead crack) .. 1 (far rumble) */
+  thunder(distance = 0.5) {
+    if (!this.ready) return; const ctx = this.ctx, t = ctx.currentTime;
+    const dur = 3 + distance * 3;
+    const src = this.#src(this.brown); const lp = ctx.createBiquadFilter(); lp.type = 'lowpass';
+    lp.frequency.setValueAtTime(distance < 0.3 ? 2400 : 900, t); lp.frequency.exponentialRampToValueAtTime(120, t + dur);
+    const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(1.6 - distance * 0.8, t + (distance < 0.3 ? 0.03 : 0.4));
+    // rolling: a few re-swells
+    for (let k = 1; k < 4; k++) g.gain.exponentialRampToValueAtTime((1.2 - distance * 0.6) / (k + 0.5), t + k * dur / 4.5);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    src.connect(lp).connect(g); g.connect(this.master); const w = ctx.createGain(); w.gain.value = 0.6; g.connect(w).connect(this.reverb);
+    src.start(t, Math.random() * 2); src.stop(t + dur + 0.1);
+    if (distance < 0.3) this.#noiseHit(this.sfxBus, t, 0.12, 'highpass', 2500, 0.9);   // close crack
+  }
+
+  /** looping rain bed, level 0..1 */
+  setRain(level) {
+    if (!this.ready) return; const ctx = this.ctx, t = ctx.currentTime;
+    if (!this.rain) {
+      const s = this.#src(this.white, true); const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 900;
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 7000;
+      const g = ctx.createGain(); g.gain.value = 0;
+      const b = this.#src(this.brown, true); const bg = ctx.createGain(); bg.gain.value = 0.5;   // heavy low wash
+      s.connect(hp).connect(lp).connect(g); b.connect(bg).connect(g); g.connect(this.ambBus);
+      s.start(t); b.start(t); this.rain = g;
+    }
+    this.rain.gain.setTargetAtTime(level * 0.22, t, 1.2);
+  }
+
+  /** siege warning: slow war-drum pulses */
+  siegeDrums(count = 6) {
+    if (!this.ready) return; const ctx = this.ctx, t = ctx.currentTime;
+    for (let i = 0; i < count; i++) {
+      const tt = t + i * 0.55;
+      const o = ctx.createOscillator(); o.frequency.setValueAtTime(70, tt); o.frequency.exponentialRampToValueAtTime(38, tt + 0.35);
+      const g = ctx.createGain(); this.#env(g.gain, tt, 0.005, 0.8, 0.45); o.connect(g).connect(this.sfxBus); o.start(tt); o.stop(tt + 0.5);
+      this.#noiseHit(this.sfxBus, tt, 0.15, 'lowpass', 500, 0.4);
+    }
+  }
+
   // ---- Phase 4: vehicle + special zombies ---------------------------------------------
   engineStart() {
     if (!this.ready || this.engine) return;

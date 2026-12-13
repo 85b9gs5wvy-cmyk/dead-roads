@@ -41,6 +41,8 @@ export class Particles {
     this.heightAt = heightAt;
     const dot = softDot(64);
     this.blood = new Pool(scene, 500, new THREE.PointsMaterial({ map: dot, size: 0.055, color: 0x4a0604, transparent: true, depthWrite: false, opacity: 0.95 }));
+    // Phase 5: ejected brass (Low quality passes a smaller scale)
+    this.brass = new Pool(scene, 60, new THREE.PointsMaterial({ size: 0.022, color: 0xc9a24a, transparent: true, depthWrite: true }));
     this.sparks = new Pool(scene, 240, new THREE.PointsMaterial({ map: dot, size: 0.035, color: new THREE.Color(6, 3, 1.1), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: true }));
 
     // ground splats: ring buffer of flat quads
@@ -72,6 +74,12 @@ export class Particles {
     }
   }
 
+  /** Phase 5: one spent casing flicked out to the right of the gun */
+  shell(point, right, up) {
+    const v = this._v.copy(right).multiplyScalar(1.6 + Math.random()).addScaledVector(up, 1.8 + Math.random()).add(new THREE.Vector3((Math.random() - 0.5) * 0.4, 0, (Math.random() - 0.5) * 0.4));
+    this.brass.spawn(point, v, 1.4);
+  }
+
   splat(x, z, size = 0.6) {
     const i = this.decalNext; this.decalNext = (this.decalNext + 1) % this.maxDecals;
     this._p.set(x, this.heightAt(x, z) + 0.015, z);
@@ -83,7 +91,7 @@ export class Particles {
   }
 
   update(dt) {
-    for (const [pool, grav, drag, ground] of [[this.blood, 9.8, 0.6, true], [this.sparks, 12, 1.8, false]]) {
+    for (const [pool, grav, drag, ground] of [[this.blood, 9.8, 0.6, true], [this.sparks, 12, 1.8, false], [this.brass, 9.8, 0.3, false]]) {
       const { pos, vel, life } = pool;
       for (let i = 0; i < pool.n; i++) {
         if (life[i] <= 0) continue;

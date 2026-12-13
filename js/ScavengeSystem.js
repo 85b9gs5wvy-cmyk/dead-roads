@@ -10,6 +10,7 @@ const LOOT_TABLE = [
   { type: 'meds', label: 'Meds', weight: 20 },
   { type: 'materials', label: 'Materials', weight: 30 },
   { type: 'fuel', label: 'Fuel', weight: 12 },        // Phase 4: for the pickup
+  { type: 'ammo', label: 'Ammo', weight: 10 },        // Phase 5: 9mm rounds
 ];
 
 export class ScavengeSystem {
@@ -33,6 +34,7 @@ export class ScavengeSystem {
     this.ambushChance = 0.55;      // Phase 3: chance a crash also springs an ambush
     this.onCrash = null;           // (container, ambush:boolean) => void
     this.onLoot = null;            // (kind) => void   – audio hooks
+    this.altCarrier = null;        // Phase 6: { name, canTake(), take(r) } – a follower with a free back
     this._ePrev = false;
     this.containers = [];
     this.meshes = [];
@@ -43,9 +45,10 @@ export class ScavengeSystem {
     if (weapon) weapon.busy = () => this.progress > 0;
   }
 
-  add(object) {
+  /** @param {object} [opts] { premium: true } – Phase 5 gas-station crates: fuel & ammo, bigger hauls */
+  add(object, opts = {}) {
     const box = new THREE.Box3().setFromObject(object);
-    const c = { object, searched: false, center: box.getCenter(new THREE.Vector3()), lid: object.getObjectByName('Lid'), rucksack: null };
+    const c = { object, searched: false, center: box.getCenter(new THREE.Vector3()), lid: object.getObjectByName('Lid'), rucksack: null, premium: !!opts.premium };
     c.id = this.containers.length;
     // primitives only in userData (Object3D.clone JSON-copies it); look the crate up by index
     object.traverse((o) => { if (o.isMesh) { o.userData.containerId = c.id; this.meshes.push(o); } });
@@ -72,7 +75,9 @@ export class ScavengeSystem {
       this.#cancel();
       if (target.rucksack) {   // a rucksack left behind because your hands were full
         const r = target.rucksack, label = `${r.label} rucksack ×${r.amount}`;
-        if (this.game.rucksack) this.hud.prompt(label, 'Hands full — drop your rucksack at the safehouse first');
+        const alt = this.game.rucksack && this.altCarrier?.canTake?.();   // Phase 6: your follower carries a second rucksack
+        if (alt) { this.hud.prompt(`<kbd>E</kbd> — hand ${label} to ${this.altCarrier.name}`, 'Your follower carries a second rucksack', 'interact'); if (pressedE) this.#giveAlt(target); }
+        else if (this.game.rucksack) this.hud.prompt(label, 'Hands full — drop your rucksack at the safehouse first');
         else { this.hud.prompt(`<kbd>E</kbd> — take ${label}`, 'Heavy: slows you down until deposited at the safehouse', 'interact'); if (pressedE) this.#takeRucksack(target); }
       } else this.hud.prompt('Empty', 'Already searched');
       return;
@@ -103,11 +108,11 @@ export class ScavengeSystem {
     c.searched = true;
     this.#cancel();
     // loot: 1-3 rolls; fast search grabs a bit less
-    const rolls = 1 + Math.floor(Math.random() * (mode === 'fast' ? 2 : 3));
+    const rolls = 1 + Math.floor(Math.random() * (mode === 'fast' ? 2 : 3)) + (c.premium ? 1 : 0);
     const found = {};
     for (let i = 0; i < rolls; i++) {
-      const pick = this.#roll();
-      const n = pick.type === 'meds' ? 1 : 1 + Math.floor(Math.random() * 2);
+      const pick = this.#roll(c.premium);
+      const n = pick.type === 'meds' ? 1 : pick.type === 'ammo' ? 4 + Math.floor(Math.random() * 6) : 1 + Math.floor(Math.random() * 2);
       found[pick.type] = (found[pick.type] ?? 0) + n;
     }
     for (const [type, n] of Object.entries(found)) {
@@ -119,11 +124,13 @@ export class ScavengeSystem {
     this.onLoot?.('items');
 
     // Phase 3: a heavy rucksack of one resource type
-    if (Math.random() < this.rucksackChance) {
-      const pick = this.#roll();
+    if (Math.random() < (c.premium ? 0.75 : this.rucksackChance)) {
+      const pick = this.#roll(c.premium);
       const small = pick.type === 'meds' || pick.type === 'fuel';
-      c.rucksack = { type: pick.type, label: pick.label, amount: small ? 3 + Math.floor(Math.random() * 2) : 5 + Math.floor(Math.random() * 4) };
+      const amount = pick.type === 'ammo' ? 18 + Math.floor(Math.random() * 13) : small ? 3 + Math.floor(Math.random() * 2) : 5 + Math.floor(Math.random() * 4);
+      c.rucksack = { type: pick.type, label: pick.label, amount: c.premium && pick.type === 'fuel' ? amount + 2 : amount };
       if (!this.game.rucksack) this.#takeRucksack(c);
+      else if (this.altCarrier?.canTake?.()) this.#giveAlt(c);
       else this.hud.toast(`Found a ${pick.label} rucksack — hands full, come back for it`);
     }
 
@@ -134,6 +141,13 @@ export class ScavengeSystem {
       const ambush = Math.random() < this.ambushChance;
       this.onCrash?.(c, ambush);
     }
+  }
+
+  #giveAlt(c) {
+    const r = c.rucksack; c.rucksack = null;
+    this.altCarrier.take({ type: r.type, label: r.label, amount: r.amount });
+    this.hud.toast(`${this.altCarrier.name} shoulders the ${r.label} rucksack ×${r.amount}`);
+    this.onLoot?.('rucksack');
   }
 
   #takeRucksack(c) {
@@ -153,10 +167,11 @@ export class ScavengeSystem {
     });
   }
 
-  #roll() {
-    const total = LOOT_TABLE.reduce((s, l) => s + l.weight, 0);
+  #roll(premium = false) {
+    const table = premium ? LOOT_TABLE.map((l) => ({ ...l, weight: l.type === 'fuel' || l.type === 'ammo' ? 45 : 5 })) : LOOT_TABLE;
+    const total = table.reduce((s, l) => s + l.weight, 0);
     let r = Math.random() * total;
-    for (const l of LOOT_TABLE) { if ((r -= l.weight) < 0) return l; }
-    return LOOT_TABLE[0];
+    for (const l of table) { if ((r -= l.weight) < 0) return l; }
+    return table[0];
   }
 }

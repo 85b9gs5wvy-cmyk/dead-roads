@@ -59,6 +59,7 @@ const CFG_OF = (type) => ({ ...CFG, runClamp: 1.6, ...(VARIANTS[type] ?? {}) });
 const POSTURE_JOINTS = ['Hips', 'Spine', 'Chest', 'Neck', 'Head', 'Jaw', 'UpperArm_L', 'UpperArm_R', 'Forearm_L', 'Forearm_R'];
 
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _l = new THREE.Vector3(), _m3 = new THREE.Matrix3();
+const _npcEye = new THREE.Vector3();
 
 export class ZombieManager {
   /**
@@ -87,8 +88,14 @@ export class ZombieManager {
     this.onLockOn = null;      // (zombie) => void      – sprinter screech
     this.safeZones = [];       // [{x, z, r}] claimed outposts: no (re)spawns inside
     this.damageMul = 1;        // e.g. 0.5 while the player is inside the truck
+    // Phase 5
+    this.ignorePlayer = false; // Cheat: Ghost Mode – nobody sees, hears or attacks you
+    this.onBreach = null;
     this._variantMats = {};
     this.isLit = null;         // (point) => bool          – flashlight beam test
+    // Phase 6: other living targets (followers, base guards, stranded survivors).
+    //   each: { pos: Vector3 (feet), alive: bool, hurt(amount, zombie) }  – zombies pick the nearest one they see
+    this.npcs = [];
     this._slump = null;
   }
 
@@ -202,6 +209,43 @@ export class ZombieManager {
     }
   }
 
+  // ---- Phase 5 -------------------------------------------------------------------------
+  /** Hidden reserve of zombies for base sieges (cloned once, reused each siege). */
+  async addPool(n, types = []) {
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      const inst = await this.loader.load(this.url ?? './models/zombie_shambler.glb');
+      const z = this.#create(inst, new THREE.Vector3(0, -50, 0), null, types[i] ?? 'walker');
+      z.pooled = true; z.state = STATE.DEAD; z.hp = 0; z.deadT = 999; z.root.visible = false;
+      out.push(z);
+    }
+    this._hitDirty = true;
+    return out;
+  }
+
+  /** Bring a pooled zombie in at `pos`, rushing toward `target` (siege). */
+  deploy(z, pos, target) {
+    z.hp = z.cfg.health; z.flinch = 0; z.fly = null; z.deadT = 0; z.screamCd = 2;
+    z.mixer?.stopAllAction(); z.anim = null; z.root.visible = true;
+    z.state = STATE.IDLE; z.home.copy(target);
+    z.pos.copy(pos); z.yaw = Math.atan2(target.x - pos.x, target.z - pos.z);
+    this.#place(z, z.pos);
+    this.#investigate(z, target, true);
+    this._hitDirty = true;
+  }
+
+  /** Cheat: kill every living zombie within `radius` of `p`. Returns how many died. */
+  killNearby(p, radius = 40) {
+    let n = 0;
+    for (const z of this.zombies) {
+      if (z.state === STATE.DEAD) continue;
+      if (Math.hypot(z.pos.x - p.x, z.pos.z - p.z) > radius) continue;
+      const dir = new THREE.Vector3(z.pos.x - p.x, 0, z.pos.z - p.z).normalize();
+      this.#kill(z, dir.lengthSq() ? dir : new THREE.Vector3(0, 0, 1)); n++;
+    }
+    return n;
+  }
+
   /** Phase 4: thrown by a vehicle – dies and flies along `vel` until it lands. */
   launch(z, vel) {
     if (z.state === STATE.DEAD) return;
@@ -212,6 +256,22 @@ export class ZombieManager {
 
   #spawnOk(p) {
     return !this.safeZones.some((s) => Math.hypot(p.x - s.x, p.z - s.z) < s.r);
+  }
+
+  /** Phase 6: shared physics for NPCs – ground height (terrain + walkable tops) and box push-out. */
+  groundAt(x, z, y = 0) { return this.#ground(x, z, y); }
+  collide(p) { this.#resolve({ pos: p }); return p; }
+
+  /** Phase 6: nearest living, awake zombie to `p` within `range` (optionally only ones that are hunting). */
+  nearestThreat(p, range, { awakeOnly = true } = {}) {
+    let best = null, bd = range;
+    for (const z of this.zombies) {
+      if (z.state === STATE.DEAD || (z.pooled && !z.root.visible)) continue;
+      if (awakeOnly && z.state === STATE.SLEEP) continue;
+      const d = Math.hypot(z.pos.x - p.x, z.pos.z - p.z);
+      if (d < bd) { bd = d; best = z; }
+    }
+    return best ? { zombie: best, dist: bd } : null;
   }
 
   /** Zombie that owns a hit mesh (raycast result), or null. */
@@ -247,7 +307,7 @@ export class ZombieManager {
     return best;
   }
 
-  damage(z, amount, point, dir, head = false) {
+  damage(z, amount, point, dir, head = false, byNpc = null) {
     if (z.state === STATE.DEAD) return;
     z.hp -= amount;
     // knockback
@@ -259,12 +319,14 @@ export class ZombieManager {
     this.#play(z, 'Hit', 0.05, true);
     // getting hit always makes it aggressive toward the player
     this.#setState(z, STATE.CHASE);
-    z.lastSeen = this.controller.position.clone();
+    if (byNpc?.alive) { z.npc = byNpc; z.lastSeen = byNpc.pos.clone(); }   // Phase 6: turns on the follower who hit it
+    else { z.npc = null; z.lastSeen = this.controller.position.clone(); }
   }
 
   /** Called when the player respawns. */
   resetAll() {
     for (const z of this.zombies) {
+      if (z.pooled) { z.state = STATE.DEAD; z.deadT = 999; z.root.visible = false; continue; }   // siege reserve stays hidden
       if (this.#spawnOk(z.spawn)) { this.#respawn(z, z.spawn); continue; }
       const alt = this.spawnPoints.find((p) => this.#spawnOk(p));
       if (alt && !z.sleeper) this.#respawn(z, alt);
@@ -311,6 +373,7 @@ export class ZombieManager {
   update(dt, playerPos) {
     const eye = _l.set(playerPos.x, playerPos.y + 1.6, playerPos.z).clone();
     for (const z of this.zombies) {
+      if (z.pooled && !z.root.visible) continue;    // hidden siege reserve
       z.mixer?.update(dt);
       this._t = (this._t ?? 0) + dt / this.zombies.length;
       this.#posture(z, this._t);
@@ -319,7 +382,7 @@ export class ZombieManager {
 
       z.distToPlayer = Math.hypot(playerPos.x - z.pos.x, playerPos.z - z.pos.z);
       z.senseT -= dt;
-      if (z.senseT <= 0) { z.senseT = 0.2; z.canSee = !this.game.dead && this.#canSee(z, eye); }
+      if (z.senseT <= 0) { z.senseT = 0.2; this.#pickTarget(z, eye); }
       z.attackCd = Math.max(0, z.attackCd - dt);
       z.lungeCd = Math.max(0, z.lungeCd - dt);
 
@@ -334,8 +397,24 @@ export class ZombieManager {
     this.#separate(playerPos);
   }
 
+  /** Phase 6: choose between the player and the nearest visible NPC. Sets z.canSee / z.npc. */
+  #pickTarget(z, eye) {
+    const seesPlayer = !this.game.dead && this.#canSee(z, eye);
+    let best = null, bd = seesPlayer ? z.distToPlayer : Infinity;
+    for (const n of this.npcs) {
+      if (!n.alive || n.riding || n.hidden) continue;
+      const d = Math.hypot(n.pos.x - z.pos.x, n.pos.z - z.pos.z);
+      if (d >= bd || d > 16) continue;
+      const sticky = z.npc === n && (z.state === STATE.CHASE || z.state === STATE.ATTACK) && d < 20;
+      if (sticky || d < 3.5 || this.#canSee(z, _npcEye.set(n.pos.x, n.pos.y + 1.5, n.pos.z), true)) { best = n; bd = d; }
+    }
+    if (best !== z.npc && (z.state === STATE.CHASE || z.state === STATE.ATTACK) && !best && z.npc) z.lastSeen = z.npc.pos.clone();
+    z.npc = best;
+    z.canSee = seesPlayer || !!best;
+  }
+
   #updateSleeper(z, dt, player) {
-    if (this.game.dead) return;
+    if (this.game.dead || this.ignorePlayer) return;
     z.distToPlayer = Math.hypot(player.x - z.pos.x, player.z - z.pos.z);
     if (z.distToPlayer < CFG.sleeperWakeDist && Math.abs(player.y - z.pos.y) < 1.5) return this.wake(z);
     const head = _v.set(z.pos.x, z.pos.y + 0.9, z.pos.z);
@@ -353,7 +432,11 @@ export class ZombieManager {
     this.#syncAnim(z, 0.25);
   }
 
-  #think(z, dt, player) {
+  #think(z, dt, playerPos) {
+    if (z.npc && (!z.npc.alive || z.npc.riding || z.npc.hidden)) z.npc = null;
+    const player = z.npc ? z.npc.pos : playerPos;          // Phase 6: current target (player or NPC)
+    z.dist = z.npc ? Math.hypot(player.x - z.pos.x, player.z - z.pos.z) : z.distToPlayer;
+    if (this.ignorePlayer && !z.npc && (z.state === STATE.CHASE || z.state === STATE.ATTACK)) { z.state = STATE.IDLE; z.target = null; z.timer = 0; this.#syncAnim(z, 0.3); }
     if (z.type === 'screamer') return this.#thinkScreamer(z, dt, player);
     if (z.type === 'sprinter' && z.canSee && z.state !== STATE.CHASE && z.state !== STATE.ATTACK) this.onLockOn?.(z);
     z.timer += dt;
@@ -394,10 +477,10 @@ export class ZombieManager {
       }
       case STATE.CHASE: {
         if (sees) { z.lastSeen = player.clone(); z.unseen = 0; } else z.unseen += dt;
-        if (z.unseen > z.cfg.loseSightAfter || this.game.dead) {
+        if (z.unseen > z.cfg.loseSightAfter || (this.game.dead && !z.npc)) {
           this.#investigate(z, z.lastSeen ?? player, false); break;
         }
-        const d = z.distToPlayer;
+        const d = z.dist;
         if (d < z.cfg.attackRange && z.attackCd <= 0) { this.#setState(z, STATE.ATTACK); break; }
         if (z.lungeT > 0) z.lungeT -= dt;
         else if (sees && z.lungeCd <= 0 && d > z.cfg.lungeMin && d < z.cfg.lungeMax) { z.lungeT = z.cfg.lungeTime; z.lungeCd = z.cfg.lungeCooldown; }
@@ -413,8 +496,9 @@ export class ZombieManager {
           z.hitDone = true;
           const fwdX = Math.sin(z.yaw), fwdZ = Math.cos(z.yaw);
           const dx = player.x - z.pos.x, dz = player.z - z.pos.z, d = Math.hypot(dx, dz) || 1;
-          if (d < z.cfg.attackHitRange && (dx * fwdX + dz * fwdZ) / d > 0.45 && !this.game.dead) {
-            this.game.damage(z.cfg.attackDamage * this.damageMul, z.pos.clone());
+          if (d < z.cfg.attackHitRange && (dx * fwdX + dz * fwdZ) / d > 0.45) {
+            if (z.npc) { if (z.npc.alive) z.npc.hurt(z.cfg.attackDamage, z); }
+            else if (!this.game.dead && !this.ignorePlayer) this.game.damage(z.cfg.attackDamage * this.damageMul, z.pos.clone());
           }
         }
         if (z.attackT >= 1.1) { z.attackCd = z.cfg.attackCooldown; this.#setState(z, STATE.CHASE); }
@@ -445,7 +529,7 @@ export class ZombieManager {
       this.#play(z, 'Idle', 0.2);
       return;
     }
-    if (z.canSee && z.distToPlayer < 12 && z.state !== STATE.INVESTIGATE) { this.#flee(z, player); return; }
+    if (z.canSee && z.dist < 12 && z.state !== STATE.INVESTIGATE) { this.#flee(z, player); return; }
     if (z.state === STATE.CHASE || z.state === STATE.ATTACK) z.state = STATE.IDLE;
     const saw = z.canSee; z.canSee = false;     // run the normal wander / investigate logic without chasing
     z.timer += dt;
@@ -469,6 +553,7 @@ export class ZombieManager {
     for (const z of this.zombies) {
       if (z.state === STATE.DEAD || z.state === STATE.CHASE || z.state === STATE.ATTACK || z.state === STATE.SCREAM) continue;
       if (z.type === 'screamer' && e.source === 'scream') continue;
+      if (this.ignorePlayer && e.source !== 'siege' && e.source !== 'npc') continue;
       const d = Math.hypot(e.position.x - z.pos.x, e.position.z - z.pos.z);
       if (d > e.radius) continue;
       if (z.state === STATE.SLEEP) { if (d < CFG.sleeperNoiseDist && e.source !== 'footsteps') this.wake(z); continue; }
@@ -477,7 +562,8 @@ export class ZombieManager {
     }
   }
 
-  #canSee(z, eye) {
+  #canSee(z, eye, npc = false) {
+    if (this.ignorePlayer && !npc) return false;
     const head = _w.set(z.pos.x, z.pos.y + 1.65 * z.variant, z.pos.z);
     const to = _v.subVectors(eye, head); const dist = to.length();
     if (dist > z.cfg.sightRange) return false;
@@ -503,6 +589,10 @@ export class ZombieManager {
 
   #updateDead(z, dt, player) {
     z.deadT += dt;
+    if (z.pooled) {   // siege zombies: lie there, then vanish until the next siege
+      if (z.deadT > 40 && z.root.visible) z.root.visible = false;
+      if (!z.fly) return;
+    }
     if (z.fly) {   // thrown by the truck
       z.pos.addScaledVector(z.fly, dt); z.fly.y -= 18 * dt;
       const g = this.heightAt(z.pos.x, z.pos.z);
@@ -648,6 +738,11 @@ export class ZombieManager {
         const k = (min - d) / d;
         a.pos.x -= dx * k * 0.6; a.pos.z -= dz * k * 0.6;
         player.x += dx * k * 0.4; player.z += dz * k * 0.4;
+      }
+      for (const n of this.npcs) {   // Phase 6: zombies don't walk through followers
+        if (!n.alive || n.riding) continue;
+        const ex = n.pos.x - a.pos.x, ez = n.pos.z - a.pos.z, e = Math.hypot(ex, ez), m = CFG.radius + 0.3;
+        if (e > 0.0001 && e < m) { const k = (m - e) / e; a.pos.x -= ex * k * 0.6; a.pos.z -= ez * k * 0.6; n.pos.x += ex * k * 0.4; n.pos.z += ez * k * 0.4; }
       }
       a.root.position.x = a.pos.x; a.root.position.z = a.pos.z;
     }

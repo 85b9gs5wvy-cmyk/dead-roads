@@ -1,5 +1,7 @@
-// WeaponSystem.js – first-person crowbar viewmodel: walk/look sway, keyframed melee swing,
-// stamina cost, ray + cone hit detection, hit-stop, screen shake, blood / spark particles.
+// WeaponSystem.js – first-person viewmodels: crowbar (melee) and, from Phase 5, a 9mm pistol.
+//   1 / 2 switch weapons · LMB swing / fire · RMB aim down sights · R reload
+// Crowbar: keyframed swing, stamina cost, ray + cone hits, hit-stop, shake, blood/sparks.
+// Pistol : hitscan with spread, muzzle-flash PointLight, recoil, brass, Ammo stockpile, huge NoiseEvent.
 import * as THREE from 'three';
 
 const ease = {
@@ -56,8 +58,30 @@ export class WeaponSystem {
     this._ray = new THREE.Raycaster();
     this._tmp = new THREE.Vector3(); this._dir = new THREE.Vector3(); this._org = new THREE.Vector3();
 
+    // ---- Phase 5: firearm state ----------------------------------------------------------
+    this.current = 'crowbar';
+    this.magSize = 12; this.mag = 12;
+    this.aiming = false; this.aimBlend = 0;
+    this.reloadT = 0; this.switchT = 0; this.nextWeapon = null; this.fireCd = 0; this.recoil = 0;
+    this.gunDamage = 45; this.headDamage = 150; this.gunNoise = 65;
+    this.gun = new THREE.Group(); this.gun.visible = false; this.sway.add(this.gun);
+    this.flash = new THREE.PointLight(0xffc27a, 0, 16, 2); this.flashT = 0;
+    camera.add(this.flash);
+    this.baseFov = controller.baseFov; this.baseSens = controller.sensitivity;
+    this.onShot = null; this.onDry = null; this.onReload = null; this.onSwap = null; this.toast = null;
+
     document.addEventListener('mousedown', (e) => {
-      if (e.button === 0 && controller.enabled) this.trySwing();
+      if (!controller.enabled) return;
+      if (e.button === 0) this.primary();
+      if (e.button === 2 && this.current === 'pistol') this.aiming = true;
+    });
+    document.addEventListener('mouseup', (e) => { if (e.button === 2) this.aiming = false; });
+    document.addEventListener('contextmenu', (e) => { if (controller.enabled || controller.touchMode) e.preventDefault(); });
+    window.addEventListener('keydown', (e) => {
+      if (!controller.enabled) return;
+      if (e.code === 'Digit1') this.switchTo('crowbar');
+      if (e.code === 'Digit2') this.switchTo('pistol');
+      if (e.code === 'KeyR' && !this.busy()) this.reload();
     });
   }
 
@@ -74,6 +98,146 @@ export class WeaponSystem {
     scene.position.set(0, -0.02, 0);
     this.model = scene;
     this.swing.add(scene);
+
+    // Phase 5: 9mm (optional – the game still runs if the file is missing)
+    try {
+      const { scene: pistol } = await this.loader.load('./models/pistol_9mm.glb');
+      pistol.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = true; o.frustumCulled = false; o.renderOrder = 10; } });
+      this.pistol = pistol; this.slide = pistol.getObjectByName('Slide');
+      this.gun.add(pistol);
+      // muzzle flash sprite at the barrel
+      const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d');
+      const g = x.createRadialGradient(32, 32, 0, 32, 32, 32); g.addColorStop(0, 'rgba(255,250,220,1)'); g.addColorStop(0.25, 'rgba(255,190,90,.9)'); g.addColorStop(1, 'rgba(255,120,30,0)');
+      x.fillStyle = g; x.beginPath();
+      for (let k = 0; k < 10; k++) { const a = (k / 10) * Math.PI * 2, r = k % 2 ? 12 : 32; x.lineTo(32 + Math.cos(a) * r, 32 + Math.sin(a) * r); }
+      x.fill();
+      const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+      this.flashSprite = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 0.16), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, color: new THREE.Color(3, 2.2, 1.4) }));
+      this.flashSprite.position.set(0, 0.062, -0.21); this.flashSprite.visible = false; this.flashSprite.renderOrder = 11;
+      pistol.add(this.flashSprite);
+    } catch (e) { console.warn('pistol_9mm.glb not found – pistol disabled', e); }
+  }
+
+  // ---- Phase 5: weapons ------------------------------------------------------------------
+  get hasPistol() { return !!this.pistol; }
+
+  /** LMB / Attack button: swing or fire depending on the weapon in hand */
+  primary() { return this.current === 'pistol' ? this.fire() : this.trySwing(); }
+
+  switchTo(name) {
+    if (name === this.current || this.switchT > 0 || this.swinging || this.reloadT > 0) return false;
+    if (name === 'pistol' && !this.hasPistol) return false;
+    this.nextWeapon = name; this.switchT = 0.4; this.aiming = false;
+    this.onSwap?.(name);
+    return true;
+  }
+  toggleWeapon() { return this.switchTo(this.current === 'pistol' ? 'crowbar' : 'pistol'); }
+
+  get reserve() { return this.game.cheats?.infAmmo ? Infinity : this.game.resources.ammo ?? 0; }
+
+  reload() {
+    if (this.current !== 'pistol' || this.reloadT > 0 || this.switchT > 0 || this.mag >= this.magSize) return false;
+    if (this.reserve <= 0) { this.toast?.('No 9mm ammo — scavenge crates (gas station!)'); return false; }
+    this.reloadT = 1.35; this.aiming = false;
+    this.onReload?.();
+    return true;
+  }
+
+  #finishReload() {
+    const need = this.magSize - this.mag;
+    const take = this.game.cheats?.infAmmo ? need : Math.min(need, this.game.resources.ammo ?? 0);
+    if (!this.game.cheats?.infAmmo && take > 0) this.game.addResource('ammo', -take);
+    this.mag += take;
+  }
+
+  fire() {
+    if (this.current !== 'pistol' || this.game.dead || this.busy() || this.switchT > 0 || this.reloadT > 0 || this.fireCd > 0) return false;
+    if (this.mag <= 0) { this.onDry?.(); this.fireCd = 0.25; if (this.reserve > 0) this.reload(); else this.toast?.('Out of ammo'); return false; }
+    if (!this.game.cheats?.infAmmo) this.mag--;
+    this.fireCd = 0.17;
+    const cam = this.camera;
+    cam.getWorldPosition(this._org); cam.getWorldDirection(this._dir);
+    // spread: tight when aiming, wider from the hip or on the move
+    const moving = Math.hypot(this.controller.velocity.x, this.controller.velocity.z) > 0.5;
+    const spread = THREE.MathUtils.lerp(0.032, 0.004, this.aimBlend) + (moving ? 0.012 : 0);
+    const right = this._tmp.set(1, 0, 0).applyQuaternion(cam.quaternion).clone(), up = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion);
+    const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * spread;
+    this._dir.addScaledVector(right, Math.cos(a) * r).addScaledVector(up, Math.sin(a) * r).normalize();
+    this._ray.set(this._org, this._dir); this._ray.far = 90;
+    const zh = this._ray.intersectObjects(this.zombies.hitMeshes(), false)[0];
+    const wh = this.world.length ? this._ray.intersectObjects(this.world, true)[0] : null;
+    let hitPoint = null;
+    if (zh && (!wh || zh.distance <= wh.distance)) {
+      const z = this.zombies.zombieFromObject(zh.object);
+      if (z) {
+        const head = !!zh.object.userData.isHead;
+        const flat = new THREE.Vector3(this._dir.x, 0, this._dir.z).normalize();
+        this.zombies.damage(z, head ? this.headDamage : this.gunDamage, zh.point, flat, head);
+        this.particles.bloodBurst(zh.point, flat, head ? 30 : 16);
+        this.hitStop = Math.max(this.hitStop, head ? 0.05 : 0.025);
+        this.onHitZombie?.(z, head);
+        hitPoint = zh.point;
+      }
+    } else if (wh) {
+      const n = wh.face ? wh.face.normal.clone().transformDirection(wh.object.matrixWorld) : this._dir.clone().negate();
+      this.particles.sparkBurst(wh.point, n, 10);
+      hitPoint = wh.point;
+    }
+    // the whole street hears it
+    this.game.emitNoise(this.controller.position, this.gunNoise, { loudness: 1, source: 'gunshot' });
+    // recoil, flash, brass
+    const kick = THREE.MathUtils.lerp(0.05, 0.028, this.aimBlend);
+    this.controller.pitch = Math.min(1.5, this.controller.pitch + kick);
+    this.controller.yaw += (Math.random() - 0.5) * kick * 0.4;
+    this.recoil = 1; this.flashT = 0.06; this.addShake(0.18);
+    if (this.flashSprite) { this.flashSprite.visible = true; this.flashSprite.rotation.z = Math.random() * 6.28; this.flashSprite.scale.setScalar(0.8 + Math.random() * 0.5); }
+    if (this.pistol) { const port = this.pistol.localToWorld(new THREE.Vector3(0.015, 0.066, -0.05)); this.particles.shell?.(port, right, up); }
+    this.onShot?.(hitPoint);
+    return true;
+  }
+
+  #updateGun(dt) {
+    const c = this.controller;
+    this.fireCd = Math.max(0, this.fireCd - dt);
+    // switching: lower the old weapon, swap at the bottom, raise the new one
+    let lower = 0;
+    if (this.switchT > 0) {
+      const before = this.switchT; this.switchT = Math.max(0, this.switchT - dt);
+      if (before > 0.2 && this.switchT <= 0.2) { this.current = this.nextWeapon; this.nextWeapon = null; }
+      lower = Math.sin(((0.4 - this.switchT) / 0.4) * Math.PI);
+    }
+    this.swing.visible = this.current === 'crowbar';
+    this.gun.visible = this.current === 'pistol' && this.hasPistol;
+    if (this.reloadT > 0) { this.reloadT -= dt; if (this.reloadT <= 0) { this.reloadT = 0; this.#finishReload(); } }
+    const wantAim = this.aiming && this.current === 'pistol' && this.reloadT <= 0 && this.switchT <= 0 && !c.sprinting;
+    this.aimBlend += ((wantAim ? 1 : 0) - this.aimBlend) * (1 - Math.exp(-14 * dt));
+    c.baseFov = THREE.MathUtils.lerp(this.baseFov, this.baseFov - 20, this.aimBlend);
+    c.sensitivity = this.baseSens * (1 - 0.45 * this.aimBlend);
+    // pose: hip -> sights (gun is a child of the sway group, which sits at root.position)
+    const rp = this.root.position, A = this.aimBlend, rel = this.reloadT > 0 ? Math.sin((1 - this.reloadT / 1.35) * Math.PI) : 0;
+    this.recoil *= Math.exp(-14 * dt);
+    const hip = [0.17, -0.17, -0.36], ads = [0, -0.0855, -0.27];
+    this.gun.position.set(
+      THREE.MathUtils.lerp(hip[0], ads[0], A) - rp.x,
+      THREE.MathUtils.lerp(hip[1], ads[1], A) - rp.y - 0.12 * rel - 0.3 * lower + 0.012 * this.recoil,
+      THREE.MathUtils.lerp(hip[2], ads[2], A) - rp.z + 0.045 * this.recoil);
+    this.gun.rotation.set(0.12 * this.recoil + 0.5 * rel, 0.04 * (1 - A), 0.6 * rel);
+    if (this.slide) this.slide.position.z = 0.028 * Math.min(1, this.recoil * 1.6) + (this.mag === 0 && this.current === 'pistol' ? 0.028 : 0);
+    this.swing.position.y -= 0.3 * lower;
+    // muzzle flash light
+    if (this.flashT > 0) {
+      this.flashT -= dt;
+      if (this.pistol) this.flash.position.copy(this.camera.worldToLocal(this.pistol.localToWorld(new THREE.Vector3(0, 0.062, -0.25))));
+      this.flash.intensity = Math.max(0, this.flashT / 0.06) * 60;
+      if (this.flashT <= 0 && this.flashSprite) this.flashSprite.visible = false;
+    } else this.flash.intensity = 0;
+  }
+
+  serialize() { return { current: this.current, mag: this.mag }; }
+  restore(d) {
+    if (!d) return;
+    this.mag = Math.max(0, Math.min(this.magSize, d.mag ?? this.magSize));
+    if (d.current === 'pistol' && this.hasPistol) this.current = 'pistol';
   }
 
   get swinging() { return this.state !== null; }
@@ -81,6 +245,7 @@ export class WeaponSystem {
   addShake(amount) { this.shakeAmp = Math.min(1.2, this.shakeAmp + amount); }
 
   trySwing() {
+    if (this.current !== 'crowbar' || this.switchT > 0) return false;
     if (this.swinging || this.game.dead || this.busy()) return false;
     const c = this.controller;
     this.tired = c.stamina < this.staminaCost;
@@ -124,6 +289,10 @@ export class WeaponSystem {
     const breathe = Math.sin(performance.now() * 0.0016) * 0.004;
     this.sway.position.set(this._swayV.x * 0.6 + bobX, -this._swayV.y * 0.6 + bobY + breathe - 0.06 * this._sprintBlend, 0.03 * this._sprintBlend);
     this.sway.rotation.set(this._swayV.y * 1.5 + 0.45 * this._sprintBlend, this._swayV.x * 1.5, this._swayV.x * 2.0 + bobX * 4 - 0.3 * this._sprintBlend);
+    // Phase 5: steady the sights when aiming
+    const steady = 1 - 0.88 * this.aimBlend;
+    this.sway.position.multiplyScalar(steady); this.sway.rotation.x *= steady; this.sway.rotation.y *= steady; this.sway.rotation.z *= steady;
+    this.#updateGun(dt);
 
     // --- screen shake (applied on top of the controller's camera transform) -------------
     if (this.shakeAmp > 0.001) {

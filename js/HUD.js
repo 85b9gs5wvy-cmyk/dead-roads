@@ -136,11 +136,14 @@ canvas { transition: filter .9s; }
 /* touch layout: keep thumbs free, nothing overlapping in landscape */
 body.touch .p2-vitals { left: 14px; top: 44px; bottom: auto; width: 190px; gap: 5px; }
 body.touch .p2-res { left: 14px; top: 10px; gap: 12px; }
+body.touch .p2-res div { font-size: 0; gap: 5px; }   /* Phase 5: icons + numbers only on phones */
+body.touch .p2-res b { font-size: 15px; }
 body.touch .p2-toasts { right: 14px; top: 72px; bottom: auto; }
 body.touch .p4-veh { right: auto; left: 50%; transform: translateX(-50%); top: 10px; bottom: auto; width: 250px; padding: 8px 12px; }
 body.touch .p4-veh .keys { display: none; }
 body.touch .p2-prompt { top: calc(50% + 40px); }
-body.touch .p3-clock { top: 6px; }
+body.touch .p3-clock { top: 46px; left: auto; right: calc(3% + 132px); transform: none; font-size: 10px; letter-spacing: .12em; }
+body.touch .p3-clock b { font-size: 12px; margin: 0 3px; }
 body.touch #fps { display: none; }
 body.touch.driving .p3-clock { display: none; }
 `;
@@ -148,6 +151,7 @@ body.touch.driving .p3-clock { display: none; }
 const ICONS = {
   food: '<svg viewBox="0 0 16 16"><rect x="3" y="4" width="10" height="10" rx="1.5" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M3 7h10" stroke="currentColor" stroke-width="1.2"/><ellipse cx="8" cy="4" rx="5" ry="1.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>',
   meds: '<svg viewBox="0 0 16 16"><rect x="2" y="2" width="12" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M8 5v6M5 8h6" stroke="currentColor" stroke-width="2"/></svg>',
+  ammo: '<svg viewBox="0 0 16 16"><path d="M4 13V7l1.5-3L7 7v6zM9 13V7l1.5-3L12 7v6z" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>',
   fuel: '<svg viewBox="0 0 16 16"><path d="M3 3h7l3 3v8H3z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 6h4" stroke="currentColor" stroke-width="1.2"/></svg>',
   materials: '<svg viewBox="0 0 16 16"><path d="M2 12l6-8 6 8z" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M5 12V9h6v3" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>',
 };
@@ -166,6 +170,7 @@ export class HUD {
         <div title="Meds">${ICONS.meds}MEDS <b data-r="meds">0</b></div>
         <div title="Materials">${ICONS.materials}MATS <b data-r="materials">0</b></div>
         <div title="Fuel">${ICONS.fuel}FUEL <b data-r="fuel">0</b></div>
+        <div title="9mm ammo">${ICONS.ammo}AMMO <b data-r="ammo">0</b></div>
       </div>
       <div class="p2-vitals">
         <div class="p2-row p2-health"><span>Health</span><div class="p2-track"><div class="p2-fill"></div></div><b>100</b></div>
@@ -235,6 +240,26 @@ export class HUD {
     this.promptKind = null;     // 'crate' | 'interact' | null – drives the mobile context buttons
     this.touch = false;
     this.vehicle = null;
+    // Phase 5: weapon readout, siege timer, weather tag
+    this.weapon = null; this.siege = null; this.weatherLabel = '';
+    root.insertAdjacentHTML('beforeend', '<div class="p5-siege"></div>');
+    const s5 = document.createElement('style'); s5.textContent = `
+      .p5-siege { position: absolute; left: 50%; top: 66px; transform: translateX(-50%); padding: 6px 14px; font-size: 12px; letter-spacing: .18em; text-transform: uppercase;
+        background: rgba(90,10,6,.65); border: 1px solid rgba(224,112,63,.6); color: #ffd9c4; font-weight: 700; display: none; }
+      .p6-btns { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+      .p5-siege.show { display: block; } .p5-siege.warning { animation: p2pulse 1s ease-in-out infinite; }
+      body.touch .p5-siege { top: 108px; }
+      .p6-sub { position: absolute; left: 50%; bottom: 128px; transform: translateX(-50%); max-width: min(620px, 80vw); text-align: center; font-size: 15px; line-height: 1.4;
+        color: #e9e1d2; text-shadow: 0 1px 3px #000, 0 0 8px #000; opacity: 0; transition: opacity .35s; pointer-events: none; }
+      .p6-sub.show { opacity: 1; }
+      .p6-sub b { display: block; font-size: 10px; letter-spacing: .35em; text-transform: uppercase; color: #8fd0ff; margin-bottom: 3px; }
+      .p6-sub b::before { content: '◉ '; animation: p2pulse 1s ease-in-out infinite; }
+      /* touch: centre the subtitle / prompt in the free space between the left HUD column and the button cluster */
+      body.touch .p6-sub { bottom: auto; top: 138px; font-size: 12px; left: calc(48vw - 15px); max-width: calc(96vw - 414px); width: max-content; }
+      body.touch .p2-prompt { left: calc(48vw - 105px); max-width: calc(96vw - 234px); width: max-content; }
+      .p5-ads #crosshair { opacity: 0; } #crosshair { transition: opacity .12s; }`;
+    document.head.appendChild(s5);
+    this.el.siege = root.querySelector('.p5-siege');
 
     // extend the Phase 1 controls list
     const keys = document.querySelector('#overlay .keys');
@@ -248,7 +273,12 @@ export class HUD {
       <span><kbd>E</kbd> at locker</span><span>Deposit rucksack</span>
       <span><kbd>T</kbd></span><span>Skip 1 hour (testing)</span>
       <span><kbd>E</kbd> at the truck</span><span>Drive (door) · trunk (tailgate)</span>
-      <span>In the truck</span><span>WASD drive · Space brake · F headlights · C camera</span>`);
+      <span>In the truck</span><span>WASD drive · Space brake · F headlights · C camera</span>
+      <span><kbd>1</kbd> <kbd>2</kbd></span><span>Crowbar / 9mm pistol</span>
+      <span><kbd>M</kbd></span><span>Tactical map · click to set a waypoint</span>
+      <span><kbd>E</kbd> on a survivor</span><span>Take them along as a follower / send them home</span>
+      <span><kbd>RMB</kbd> · <kbd>R</kbd></span><span>Aim down sights · reload</span>
+      <span><kbd>F9</kbd> or <kbd>\`</kbd></span><span>Dev / cheat menu</span>`);
 
     game.addEventListener('resources', (e) => {
       const { type, n } = e.detail;
@@ -310,6 +340,14 @@ export class HUD {
 
   scare() { this.scareEl.classList.remove('go'); void this.scareEl.offsetWidth; this.scareEl.classList.add('go'); }
 
+  /** Phase 6: radio / speech subtitle. */
+  subtitle(speaker, text, seconds = 6) {
+    if (!this.subEl) { this.subEl = document.createElement('div'); this.subEl.className = 'p6-sub'; this.root.appendChild(this.subEl); }
+    this.subEl.innerHTML = `<b>${speaker}</b>${text}`;
+    this.subEl.classList.add('show');
+    clearTimeout(this._subT); this._subT = setTimeout(() => this.subEl.classList.remove('show'), seconds * 1000);
+  }
+
   banner(title, lines = []) {
     this.bannerEl.innerHTML = `<h3>${title}</h3>${lines.map((l) => `<p>${l}</p>`).join('')}`;
     this.bannerEl.classList.remove('go'); void this.bannerEl.offsetWidth; this.bannerEl.classList.add('go');
@@ -330,10 +368,11 @@ export class HUD {
       const sw = m.canSwitch(i);
       const btn = s.status === 'kia' ? `<span class="tr" style="color:#c8432f">KIA · day ${s.diedDay}</span>`
         : i === m.activeIndex ? '<span class="tr">Playing</span>'
-        : `<button class="p3-btn" data-switch="${i}" ${sw.ok ? '' : 'disabled'} title="${sw.why ?? ''}">Play as</button>`;
+        : s.status === 'follower' ? `<button class="p3-btn" data-dismiss="${i}">Send home</button>`   // Phase 6
+        : `<span class="p6-btns"><button class="p3-btn" data-switch="${i}" ${sw.ok ? '' : 'disabled'} title="${sw.why ?? ''}">Play as</button>${m.canEnlist ? (() => { const en = m.canEnlist(s); return `<button class="p3-btn" data-enlist="${i}" ${en.ok ? '' : 'disabled'} title="${en.why ?? ''}">Take along</button>`; })() : ''}</span>`;
       const mh = m.maxHealth(s), ms = m.maxStamina(s), sb = m.staminaBase(s);
       return `<div class="p3-card ${cls}">
-        <div class="top"><div><div class="nm">${s.name}</div><div class="tr">${s.trait} · ${s.status === 'base' ? 'resting at base' : s.status === 'active' ? 'in the field' : 'killed in action'}</div></div>${btn}</div>
+        <div class="top"><div><div class="nm">${s.name}</div><div class="tr">${s.trait} · ${s.status === 'base' ? 'on guard at base' : s.status === 'follower' ? 'following you' : s.status === 'active' ? 'in the field' : 'killed in action'}${s.recruited ? ' · recruit' : ''}</div></div>${btn}</div>
         <div class="bio">${s.bio}</div><div class="td">${m.traits[s.trait].desc}</div>
         ${s.status === 'kia' ? '' : `<div class="stats">
           <span>Health</span>${bar(s.health, mh, 100, '#c8432f')}<b>${Math.ceil(s.health)}/${Math.round(mh)}</b>
@@ -356,10 +395,12 @@ export class HUD {
       <h2>Community &amp; Base <small>Day ${m.day} · ${m.atBase ? 'at the safehouse' : 'away from the safehouse'}</small></h2>
       <div><h4>Survivors</h4>${cards}
         <div class="p3-note">Switching sends your current survivor home to rest; the new one heads out from the safehouse porch.
+        Take one survivor along as a follower: they fight beside you, ride in the truck and carry a second rucksack.
         ${m.rucksack ? '<br><span class="warn">You are carrying a rucksack — deposit it at the locker before switching.</span>' : ''}</div></div>
       <div><h4>Stockpile</h4>
         <div class="p3-stock"><div>Food<b>${m.resources.food}</b></div><div>Meds<b>${m.resources.meds}</b></div><div>Materials<b>${m.resources.materials}</b></div><div>Crowbar<b>${Math.round(m.durability)}%</b></div></div>
         <h4>Facilities</h4>${facs}
+        ${m.siegeNoise !== undefined ? `<div class="p3-note ${m.siegeNoise > 70 ? 'warn' : ''}">Base noise: ${Math.round(m.siegeNoise)}/100 — upgrades, gunshots and engines near home draw sieges. Every second night or so, they come anyway.</div>` : ''}
         <div class="p3-note ${short ? 'warn' : ''}">Upkeep each dawn: −${m.forecast.food} Food (1 per survivor), −${m.forecast.materials} Materials (1 per facility level).
         ${short ? 'You will come up short — scavenge before morning.' : ''}</div></div>
       <div class="p3-foot"><span><kbd>Tab</kbd> or the button to return. The street waits while you plan.</span><button class="p3-btn" data-close>Back to the street</button></div>
@@ -367,6 +408,8 @@ export class HUD {
     this.menuEl.classList.add('show');
     this.menuEl.querySelectorAll('[data-switch]').forEach((b) => b.addEventListener('click', () => h.onSwitch(+b.dataset.switch)));
     this.menuEl.querySelectorAll('[data-up]').forEach((b) => b.addEventListener('click', () => h.onUpgrade(b.dataset.up)));
+    this.menuEl.querySelectorAll('[data-enlist]').forEach((b) => b.addEventListener('click', () => h.onEnlist?.(+b.dataset.enlist)));
+    this.menuEl.querySelectorAll('[data-dismiss]').forEach((b) => b.addEventListener('click', () => h.onDismiss?.()));
     this.menuEl.querySelector('[data-close]').addEventListener('click', () => h.onClose());
   }
 
@@ -400,8 +443,20 @@ export class HUD {
     this.el.stFill.style.transform = `scaleX(${c.stamina / base})`; this.el.stNum.textContent = Math.round(c.stamina);
     this.el.stCap.style.width = `${Math.max(0, (1 - c.maxStamina / base) * 100)}%`;
     // status line
-    const d = Math.round(g.weaponDurability ?? 100);
-    this.el.durB.textContent = d <= 0 ? 'bent' : `${d}%`; this.el.dur.classList.toggle('bad', d < 25);
+    const d = Math.round(g.weaponDurability ?? 100), w = this.weapon;
+    if (w?.current === 'pistol') {
+      const res = g.cheats?.infAmmo ? '∞' : (g.resources.ammo ?? 0);
+      if (this.el.dur.firstChild.nodeValue !== '9mm ') this.el.dur.firstChild.nodeValue = '9mm ';
+      this.el.durB.textContent = w.reloadT > 0 ? 'reloading' : `${w.mag}/${res}`;
+      this.el.dur.classList.toggle('bad', w.mag === 0);
+    } else {
+      if (this.el.dur.firstChild.nodeValue !== 'Crowbar ') this.el.dur.firstChild.nodeValue = 'Crowbar ';
+      this.el.durB.textContent = d <= 0 ? 'bent' : `${d}%`; this.el.dur.classList.toggle('bad', d < 25);
+    }
+    document.body.classList.toggle('p5-ads', (w?.aimBlend ?? 0) > 0.5);
+    const ss = this.siege?.status;
+    this.el.siege.classList.toggle('show', !!ss);
+    if (ss) { if (this.el.siege.textContent !== ss.text) this.el.siege.textContent = ss.text; this.el.siege.classList.toggle('warning', ss.phase === 'warning'); }
     this.el.torch.classList.toggle('on', this.info.flashlight); this.el.torchB.textContent = this.info.flashlight ? 'on' : 'off';
     const r = g.rucksack;
     this.el.ruck.classList.toggle('show', !!r);
@@ -419,7 +474,7 @@ export class HUD {
     }
     if (this.el.clockT.textContent !== this.info.clock) {
       this.el.clockT.textContent = this.info.clock; this.el.clockD.textContent = this.info.day;
-      this.el.clockP.textContent = this.info.phase; this.el.clockP.className = 'ph' + (this.info.phase === 'Night' ? ' night' : '');
+      this.el.clockP.textContent = this.info.phase + (this.weatherLabel && this.weatherLabel !== 'Clear' ? ` · ${this.weatherLabel}` : ''); this.el.clockP.className = 'ph' + (this.info.phase === 'Night' ? ' night' : '');
     }
     this.el.st.classList.toggle('exhausted', c.exhausted);
 

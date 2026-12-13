@@ -29,14 +29,22 @@ import { VehicleSystem } from './VehicleSystem.js';
 import { OutpostSystem } from './OutpostSystem.js';
 import { SaveSystem, SaveManager } from './SaveSystem.js';
 import { MobileControls } from './MobileControls.js';
+// Phase 5
+import { WeatherSystem } from './WeatherSystem.js';
+import { SiegeManager } from './SiegeManager.js';
+import { CheatMenu } from './CheatMenu.js';
+// Phase 6
+import { FollowerSystem } from './FollowerSystem.js';
+import { MapSystem } from './MapSystem.js';
+import { RadioSystem } from './RadioSystem.js';
 
 // -------------------------------------------------------------------------------------
 // Quality presets – chosen in the Main Menu (or ?q=low|medium|high when main.js is opened directly)
 // -------------------------------------------------------------------------------------
 const PRESETS = {
-  low:    { shadow: 512,  softShadows: false, grass: 9000,  pines: 160, dust: 250, ao: false, msaa: 0, dpr: 1,   bloom: false, texSize: 512,  far: 240,  fogMul: 1.55, torchShadow: false, extraZombies: false },
-  medium: { shadow: 1024, softShadows: false, grass: 26000, pines: 380, dust: 600, ao: false, msaa: 2, dpr: 1.5, bloom: true,  texSize: 1024, far: 650,  fogMul: 1.15, torchShadow: false, extraZombies: true },
-  high:   { shadow: 2048, softShadows: true,  grass: 48000, pines: 600, dust: 900, ao: true,  msaa: 4, dpr: 2,   bloom: true,  texSize: 1024, far: 3000, fogMul: 1.0,  torchShadow: true,  extraZombies: true },
+  low:    { shadow: 512,  softShadows: false, grass: 9000,  pines: 160, dust: 250, ao: false, msaa: 0, dpr: 1,   bloom: false, texSize: 512,  far: 240,  fogMul: 1.55, torchShadow: false, extraZombies: false, rain: 1200, wetRoads: false, siegeMax: 5 },
+  medium: { shadow: 1024, softShadows: false, grass: 26000, pines: 380, dust: 600, ao: false, msaa: 2, dpr: 1.5, bloom: true,  texSize: 1024, far: 650,  fogMul: 1.15, torchShadow: false, extraZombies: true,  rain: 3500, wetRoads: true,  siegeMax: 7 },
+  high:   { shadow: 2048, softShadows: true,  grass: 48000, pines: 600, dust: 900, ao: true,  msaa: 4, dpr: 2,   bloom: true,  texSize: 1024, far: 3000, fogMul: 1.0,  torchShadow: true,  extraZombies: true,  rain: 6000, wetRoads: true,  siegeMax: 9 },
 };
 const OPTS = window.__GAME_OPTS ?? {};
 const qName = OPTS.quality ?? new URLSearchParams(location.search).get('q') ?? 'high';
@@ -226,6 +234,8 @@ addFlatPad(HOUSE.x, HOUSE.z, 8.5, 12);
 const OUTPOST = { x: 16, z: -72, ry: -Math.PI / 2 };       // garage down the road, door facing the road
 const TRUCK = { x: -6.9, z: -11.4, yaw: 0.05 };              // parked by the driveway, nose toward the road
 addFlatPad(OUTPOST.x, OUTPOST.z, 7, 11);
+const GAS = { x: -16, z: -150, ry: Math.PI / 2 };          // Phase 5: gas station, forecourt facing the road
+addFlatPad(-13, GAS.z, 13, 18);
 
 const env = new Environment(scene, { quality: Q, anisotropy: renderer.capabilities.getMaxAnisotropy(), onStatus: (m) => setStatus(m) });
 
@@ -247,9 +257,16 @@ let flashlight = null, dayNight = null, community = null, base = null;
 let paused = false;            // Community menu / KIA screen freeze the world
 const LOCKER_LOCAL = new THREE.Vector3(3.5, 0.56, 3.85);   // on the porch, right of the door
 const ZOMBIE_SPAWNS = [[-4, 32], [12, -6], [-9, -24], [14, 26], [-27, 6], [-12, 16], [16, -30], [3, -42],
-  [20, -62], [9, -80], [24, -80]];   // Phase 4: the last three guard the outpost
+  [20, -62], [9, -80], [24, -80],     // Phase 4: guard the outpost
+  [-24, -138], [-8, -164]];            // Phase 5: around the gas station
 if (!Q.extraZombies) ZOMBIE_SPAWNS.splice(3, 3);   // low quality: fewer walkers on the street
 let vehicle = null, outpost = null, saves = null, mobile = null;
+let weather = null, siege = null, cheats = null;   // Phase 5
+let followers = null, map = null, radio = null;     // Phase 6
+
+/** Phase 6: shared pause + pointer-lock handling for overlays (cheat menu, map, trader) */
+function overlayOpen(st) { st.lock = controller.enabled; st.paused = !paused; paused = true; controller.releaseLock(); }
+function overlayClose(st) { if (st.paused) paused = false; st.paused = false; if (st.lock || TOUCH) controller.requestLock(); }
 
 function rectOf(obj, pad = 0.2) {
   const b = new THREE.Box3().setFromObject(obj);
@@ -268,6 +285,8 @@ async function placeModels() {
   const locker = await load('./models/supply_locker.glb');              // Phase 3
   setStatus('Loading models… truck & outpost', 0.82);
   const [truck, shed] = await Promise.all([load('./models/pickup_truck.glb'), load('./models/outpost_shed.glb')]);   // Phase 4
+  setStatus('Loading models… gas station', 0.86);
+  const [gas, ...gasCrateInst] = await Promise.all([load('./models/gas_station.glb'), load(crateUrl), load(crateUrl), load(crateUrl)]);   // Phase 5
 
   if (house) {
     const h = house.scene;
@@ -322,7 +341,20 @@ async function placeModels() {
     scene.add(s); s.updateMatrixWorld(true); controller.addColliders(s); exclusions.push(rectOf(s, 0.3));
   }
   if (truck) { scene.add(truck.scene); exclusions.push({ x0: TRUCK.x - 3, x1: TRUCK.x + 3, z0: TRUCK.z - 3, z1: TRUCK.z + 3 }); }
-  return { exclusions, crates, blockers: [house?.scene, car?.scene, shed?.scene].filter(Boolean), house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene };
+  const gasCrates = [];
+  if (gas) {   // Phase 5 POI
+    const g = gas.scene;
+    g.position.set(GAS.x, terrainHeight(GAS.x, GAS.z), GAS.z); g.rotation.y = GAS.ry;
+    scene.add(g); g.updateMatrixWorld(true); controller.addColliders(g); exclusions.push(rectOf(g, 0.5));
+    [[4.3, 0.2, 1.6], [-1.4, 8.6, 0.4], [3.9, 3.1, 2.4]].forEach(([lx, lz, ry], i) => {
+      const inst = gasCrateInst[i]; if (!inst) return;
+      const p = g.localToWorld(new THREE.Vector3(lx, 0.12, lz));
+      inst.scene.position.copy(p); inst.scene.rotation.y = GAS.ry + ry;
+      scene.add(inst.scene); inst.scene.updateMatrixWorld(true); controller.addColliders(inst.scene); exclusions.push(rectOf(inst.scene, 0.05));
+      gasCrates.push(inst.scene);
+    });
+  }
+  return { exclusions, crates, blockers: [house?.scene, car?.scene, shed?.scene, gas?.scene].filter(Boolean), house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene, gas: gas?.scene, gasCrates };
 }
 // -------------------------------------------------------------------------------------
 // Boot
@@ -332,7 +364,7 @@ async function boot() {
   await env.build();
   for (const r of env.colliderRoots) controller.addColliders(r);
   setStatus('Loading models…', 0.5);
-  const { exclusions, crates, blockers, house, car, locker, truck, shed } = await placeModels();
+  const { exclusions, crates, blockers, house, car, locker, truck, shed, gas, gasCrates } = await placeModels();
   setStatus('Growing grass…', 0.9);
   await new Promise((r) => requestAnimationFrame(r));
   env.buildGrass(exclusions);
@@ -435,20 +467,111 @@ async function boot() {
   base.addEventListener('upgraded', () => saves.saveNow('upgrade'));
   outpost?.addEventListener('claimed', () => saves.saveNow('outpost'));
   dayNight.addEventListener('newDay', () => saves.saveNow('dawn'));
-  if (OPTS.continueSave) {
-    setStatus('Loading world… restoring your community', 0.99);
-    if (!saves.apply(SaveSystem.load())) hud.toast('Save could not be restored — starting fresh');
-    else { zombies.resetAll(); hud.toast(`Welcome back, ${community.active.name}. Day ${dayNight.day}.`); }
-  }
   if (TOUCH) {
     mobile = new MobileControls({
       controller, weapon, hud, vehicle,
       onFlashlight: () => toggleLight(),
       onMenu: () => (hud.menuOpen ? closeMenu() : openMenu()),
+      onMap: () => { if (map?.isOpen) map.close(); else if (map && !hud.menuOpen && !kiaOpen && !game.dead) map.open(); },
     });
     ui.overlay.querySelector('h2').textContent = 'Tap to play';
     const go = ui.overlay.querySelector('.go'); if (go) go.textContent = '— Tap anywhere —';
-    const keys = ui.overlay.querySelector('.keys'); if (keys) keys.innerHTML = '<span>Left thumb</span><span>Move (push to the edge to sprint)</span><span>Right side</span><span>Drag to look</span><span>Buttons</span><span>Hit · torch · menu · Use/Search/Fast appear when you look at something</span>';
+    const keys = ui.overlay.querySelector('.keys'); if (keys) keys.innerHTML = '<span>Left thumb</span><span>Move (push to the edge to sprint)</span><span>Right side</span><span>Drag to look</span><span>Buttons</span><span>Hit/Fire · Swap · Aim · Reload · torch · menu · Use/Search/Fast appear when you look at something</span><span>MAP</span><span>Tactical map · tap to set a waypoint</span><span>DEV</span><span>Cheat / testing menu</span>';
+  }
+
+  // ---- Phase 5 ----------------------------------------------------------------------
+  setStatus('Loading world… weather & the gas station', 0.992);
+  weather = new WeatherSystem({ scene, camera, dayNight, audio, game, quality: Q });
+  siege = new SiegeManager({ game, zombies, base, community, dayNight, hud, audio, quality: Q });
+  hud.weapon = weapon; hud.siege = siege;
+  weather.addEventListener('change', (e) => { if (e.detail === 'storm') hud.toast('A storm is rolling in…'); });
+  base.addEventListener('upgraded', () => siege.addNoise(18, 'construction'));
+  siege.addEventListener('ended', () => saves.saveNow('siege'));
+  // gas station: premium crates, sleepers by the pumps, a screamer on the forecourt
+  for (const c of gasCrates) scavenge.add(c, { premium: true });
+  if (gas) {
+    await zombies.addSleepers([
+      { pos: gas.localToWorld(new THREE.Vector3(-2.6, 0.12, 7.3)), yaw: GAS.ry },
+      { pos: gas.localToWorld(new THREE.Vector3(-3.4, 0.12, -0.35)), yaw: GAS.ry },
+    ]);
+    await zombies.addSpecial('screamer', gas.localToWorld(new THREE.Vector3(1.2, 0, 4.5)));
+  }
+  // weapons: audio, siege noise, ADS
+  weapon.toast = (m) => hud.toast(m);
+  weapon.onShot = () => {
+    audio.gunshot();
+    if (Math.hypot(controller.position.x - base.center.x, controller.position.z - base.center.z) < 45) siege.addNoise(6, 'gunshots');
+  };
+  weapon.onDry = () => audio.dryFire();
+  weapon.onReload = () => audio.reload();
+  weapon.onSwap = (w) => { audio.weaponSwap(); hud.toast(w === 'pistol' ? `9mm · ${weapon.mag}/${game.cheats.infAmmo ? '∞' : game.resources.ammo}` : 'Crowbar'); };
+  game.addResource('ammo', 12);   // a little starting ammo (overwritten by a save)
+
+  // dev / cheat menu
+  const teleportTo = (name) => {
+    if (vehicle?.driving) vehicle.exit();
+    let p, yaw = controller.yaw;
+    if (name === 'safehouse') { p = base.spawn.clone(); yaw = base.spawnYaw; }
+    else if (name === 'outpost' && shed) { p = shed.localToWorld(new THREE.Vector3(0, 0, 6.5)); yaw = -Math.PI / 2; }
+    else if (name === 'gas' && gas) { p = gas.localToWorld(new THREE.Vector3(0, 0, 13)); yaw = Math.PI / 2; }
+    if (!p) return;
+    controller.position.set(p.x, Math.max(groundHeight(p.x, p.z), p.y), p.z);
+    controller.velocity.set(0, 0, 0); controller.yaw = yaw; controller.pitch = 0;
+    controller._eyeY = controller.position.y + controller.eyeHeight;
+    hud.toast(`Teleported: ${name}`);
+  };
+  const cheatSt = {}, mapSt = {}, tradeSt = {};
+  cheats = new CheatMenu({
+    game, controller, touch: TOUCH,
+    actions: {
+      time: (n) => { dayNight.hour = { day: 12, dusk: 19.4, night: 23 }[n]; dayNight.skip(0); hud.toast(`Time → ${dayNight.clock}`); },
+      weather: (n) => { weather.set(n, true); hud.toast(`Weather → ${weather.label}`); },
+      addAll: () => { for (const k of Object.keys(game.resources)) game.addResource(k, 10); },
+      refuel: () => { if (vehicle) { vehicle.fuel = 100; hud.toast('Truck refuelled'); } },
+      killNearby: () => hud.toast(`Killed ${zombies.killNearby(controller.position, 40)} zombies`),
+      siege: () => { if (!siege.warn('noise')) hud.toast('A siege is already under way'); },
+      radio: async () => { const kind = await radio.trigger(); hud.toast(kind === 'trader' ? 'Radio: a trader is on the air' : 'Radio: distress call'); },
+      teleport: teleportTo,
+    },
+    onOpen: () => overlayOpen(cheatSt),
+    onClose: () => overlayClose(cheatSt),
+  });
+
+  // ---- Phase 6 ----------------------------------------------------------------------
+  setStatus('Loading world… your people', 0.993);
+  followers = new FollowerSystem({ scene, loader: models, community, zombies, controller, camera, game, hud, audio, particles, base, vehicle, house, dayNight });
+  scavenge.altCarrier = followers.carrier;
+  followers.addEventListener('changed', () => saves.saveNow('follower'));
+  followers.addEventListener('shot', (e) => { if (Math.hypot(e.detail.x - base.center.x, e.detail.z - base.center.z) < 45) siege.addNoise(2, 'gunshots'); });
+  vehicle?.addEventListener('enter', () => followers.onVehicleEnter());
+  vehicle?.addEventListener('exit', () => followers.onVehicleExit());
+  const V = (x, y, z) => new THREE.Vector3(x, y, z);
+  const pois = [{ name: 'Safehouse', kind: 'home', x: HOUSE.x, z: HOUSE.z }, { name: 'Route 9 Garage', kind: 'outpost', x: OUTPOST.x, z: OUTPOST.z }, { name: 'Gas Station', kind: 'gas', x: GAS.x, z: GAS.z }];
+  map = new MapSystem({
+    scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: outpost ? [outpost] : [], pois, heightAt: groundHeight, touch: TOUCH,
+    canOpen: () => !!community && controller.enabled && !hud.menuOpen && !kiaOpen && !cheats?.isOpen && !radio?.isTrading && !game.dead,
+    onOpen: () => { overlayOpen(mapSt); hud.prompt(null); },
+    onClose: () => overlayClose(mapSt),
+  });
+  const sites = {};
+  if (gas) sites.gas = { name: 'gas station', survivor: gas.localToWorld(V(1.6, 0.12, 9.6)), trader: gas.localToWorld(V(-4.5, 0.12, 8.0)), yaw: GAS.ry };
+  if (shed) sites.outpost = { name: 'Route 9 Garage', survivor: shed.localToWorld(V(2.6, 0, 7.2)), trader: shed.localToWorld(V(-3.0, 0, 7.0)), yaw: OUTPOST.ry };
+  radio = new RadioSystem({
+    scene, loader: models, zombies, community, game, hud, audio, controller, camera, map, dayNight, sites,
+    onOpen: () => { overlayOpen(tradeSt); hud.prompt(null); }, onClose: () => overlayClose(tradeSt),
+  });
+  map.radio = radio;
+  radio.addEventListener('changed', () => saves.saveNow('radio'));
+  community.addEventListener('recruited', () => saves.saveNow('recruit'));
+  try { const w = await models.load('./models/survivor.glb'); models.dispose(w); } catch { /* actors report a missing model themselves */ }
+
+  // continue a saved game (after every system that stores state exists)
+  saves.weapon = weapon; saves.weather = weather; saves.siege = siege;
+  saves.followers = followers; saves.map = map; saves.radio = radio;
+  if (OPTS.continueSave) {
+    setStatus('Loading world… restoring your community', 0.995);
+    if (!saves.apply(SaveSystem.load())) hud.toast('Save could not be restored — starting fresh');
+    else { zombies.resetAll(); hud.toast(`Welcome back, ${community.active.name}. Day ${dayNight.day}.`); }
   }
 
   // warm up: compile shaders + first shadow pass before showing the scene
@@ -463,7 +586,7 @@ async function boot() {
 
 ui.overlay.addEventListener('click', () => { audio.start(); controller.requestLock(); });
 controller.onLockChange = (locked) => {
-  const modal = hud?.menuOpen || kiaOpen;
+  const modal = hud?.menuOpen || kiaOpen || cheats?.isOpen || map?.isOpen || radio?.isTrading;
   ui.overlay.classList.toggle('hidden', locked || modal);
   ui.hud.classList.toggle('dim', !locked);
   hud?.setVisible(locked);
@@ -496,6 +619,8 @@ function menuModel() {
     staminaBase: (s) => community.staminaBase(s), traits: TRAITS,
     resources: game.resources, levels: base.levels, facilities: FACILITIES, forecast: base.upkeepForecast(),
     atBase: base.atBase, rucksack: game.rucksack, durability: game.weaponDurability, day: dayNight.day,
+    siegeNoise: siege?.noise,
+    canEnlist: followers ? (s) => followers.canEnlist(s) : null,
   };
 }
 
@@ -509,6 +634,8 @@ function openMenu() {
       hud.showBaseMenu(menuModel(), handlers);
     },
     onUpgrade: (id) => { const r = base.upgrade(id); if (!r.ok) hud.toast(r.why); hud.showBaseMenu(menuModel(), handlers); },
+    onEnlist: (i) => { followers?.enlist(community.survivors[i]); hud.showBaseMenu(menuModel(), handlers); },
+    onDismiss: () => { followers?.dismiss(); hud.showBaseMenu(menuModel(), handlers); },
     onClose: () => closeMenu(),
   };
   hud.showBaseMenu(menuModel(), handlers);
@@ -606,12 +733,25 @@ function loop() {
     zombies?.update(dt * ts, controller.position);
     if (!driving) scavenge?.update(dt);
     particles?.update(dt * ts);
-    dayNight?.update(dt);
+    dayNight?.update(dt);          // also applies WeatherSystem lighting via dayNight.post
+    weather?.update(dt, t);
+    siege?.update(dt);
+  }
+  // Phase 5: cheats + engine noise near home
+  if (game) {
+    const ch = game.cheats;
+    if (ch.infStamina) { controller.stamina = controller.maxStamina; controller.exhausted = false; }
+    if (ch.infAmmo && vehicle) vehicle.fuel = 100;
+    if (zombies) zombies.ignorePlayer = ch.ghost;
+    if (siege && vehicle?.driving && Math.abs(vehicle.speed) > 1 && Math.hypot(vehicle.pos.x - base.center.x, vehicle.pos.z - base.center.z) < 40) siege.addNoise(0.6 * dt, 'engine');
+    hud.weatherLabel = weather?.label ?? '';
   }
   if (community && !paused) {
     community.update(dt, { atBase: base.atBase, levels: base.levels });
     if (!driving) base.update(dt, { paused }); else { controller.speedMul = 1; }
     outpost?.update(dt, t, !driving);
+    followers?.update(dt, { paused, driving });          // Phase 6 (after crates/locker so its prompt wins when you look at someone)
+    radio?.update(dt, { paused, driving });
     saves?.update(dt);
     // flashlight flickers when anything is close – sleepers included
     let nearest = 99;
@@ -628,6 +768,7 @@ function loop() {
     } else sprintNoiseT = 0;
     game.update(dt);
     hud.update(dt);
+    map?.update(dt);                                   // waypoint beacon + compass (+ live map redraw while open)
     mobile?.update();
   }
   models.update(dt);
