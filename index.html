@@ -1,43 +1,81 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Dead Roads – Phase 1</title>
-<style>
-  * { margin: 0; padding: 0; box-sizing: border-box; }
-  html, body { width: 100%; height: 100%; overflow: hidden; background: #0a0a0a; font-family: system-ui, sans-serif; }
-  #canvas { display: block; width: 100%; height: 100%; }
-  #hud { position: absolute; inset: 0; pointer-events: none; color: #e8e0d0; }
-  #crosshair { position: absolute; top: 50%; left: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; border: 1px solid rgba(232,224,208,0.6); border-radius: 50%; }
-  #stamina { position: absolute; bottom: 24px; left: 50%; transform: translateX(-50%); width: 160px; height: 6px; background: rgba(0,0,0,0.5); border-radius: 3px; overflow: hidden; }
-  #stamina-bar { height: 100%; width: 100%; background: #c4a35a; transition: width 0.1s; }
-  #loader { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; background: #0a0a0a; color: #e8e0d0; z-index: 10; }
-  #loader.hidden { display: none; }
-  #progress { width: 200px; height: 4px; background: #222; margin-top: 16px; border-radius: 2px; overflow: hidden; }
-  #progress-bar { height: 100%; width: 0%; background: #c4a35a; transition: width 0.2s; }
-  #click-prompt { position: absolute; bottom: 48px; left: 50%; transform: translateX(-50%); font-size: 14px; opacity: 0.7; }
-</style>
-<script type="importmap">
-{
-  "imports": {
-    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Dead Roads – Phase 1</title>
+  <style>
+    :root { --ink: #e9e1d2; --dim: rgba(233, 225, 210, 0.55); --accent: #c9a25c; --danger: #b5523b; }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #0d0c0b; color: var(--ink);
+      font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; }
+    canvas { display: block; }
+    .hidden { opacity: 0; pointer-events: none; }
+
+    /* loading */
+    #loading { position: fixed; inset: 0; display: grid; place-content: center; gap: 18px; text-align: center;
+      background: radial-gradient(ellipse at 50% 60%, #2a231d 0%, #0d0c0b 70%); transition: opacity .8s ease; z-index: 20; }
+    #loading h1 { margin: 0; font-size: clamp(28px, 5vw, 54px); letter-spacing: .32em; font-weight: 800; text-transform: uppercase;
+      color: var(--ink); text-shadow: 0 2px 30px rgba(201, 162, 92, .25); }
+    #loading p { margin: 0; color: var(--dim); letter-spacing: .2em; font-size: 12px; text-transform: uppercase; }
+    .bar { width: min(420px, 70vw); height: 3px; background: rgba(255,255,255,.08); margin: 0 auto; overflow: hidden; }
+    #load-bar { height: 100%; width: 0; background: var(--accent); transition: width .3s ease; }
+    #load-status { font-size: 12px; color: var(--dim); min-height: 1.2em; }
+
+    /* click-to-play */
+    #overlay { position: fixed; inset: 0; display: grid; place-content: center; text-align: center; gap: 22px; cursor: pointer;
+      background: rgba(10, 9, 8, .55); backdrop-filter: blur(3px); transition: opacity .3s ease; z-index: 10; }
+    #overlay h2 { margin: 0; font-size: 22px; letter-spacing: .3em; text-transform: uppercase; }
+    #overlay .keys { display: grid; grid-template-columns: auto auto; gap: 8px 18px; font-size: 13px; color: var(--dim); text-align: left; margin: 0 auto; }
+    #overlay kbd { display: inline-block; min-width: 28px; padding: 2px 6px; border: 1px solid rgba(233,225,210,.25); border-radius: 4px;
+      background: rgba(0,0,0,.35); font-family: inherit; font-size: 12px; text-align: center; }
+    #overlay .hint { font-size: 13px; color: var(--dim); }
+
+    /* HUD */
+    #hud { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
+    #cross { position: absolute; top: 50%; left: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px;
+      border: 1.5px solid rgba(233,225,210,.7); border-radius: 50%; box-shadow: 0 0 8px rgba(0,0,0,.4); }
+    #stamina-wrap { position: absolute; bottom: 28px; left: 50%; transform: translateX(-50%); width: 180px; height: 5px;
+      background: rgba(0,0,0,.45); border-radius: 3px; overflow: hidden; border: 1px solid rgba(233,225,210,.12); }
+    #stamina { height: 100%; width: 100%; background: var(--accent); transition: width .08s linear; }
+    #stamina.low { background: var(--danger); }
+    #fps { position: absolute; top: 12px; right: 14px; font-size: 11px; color: var(--dim); letter-spacing: .05em; }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    }
   }
-}
-</script>
+  </script>
 </head>
 <body>
-  <canvas id="canvas"></canvas>
+  <div id="loading">
+    <h1>Dead Roads</h1>
+    <p>Phase 1</p>
+    <div class="bar"><div id="load-bar"></div></div>
+    <div id="load-status">Booting…</div>
+  </div>
+
+  <div id="overlay" class="hidden">
+    <h2>Click to play</h2>
+    <div class="keys">
+      <kbd>W A S D</kbd><span>Move</span>
+      <kbd>Shift</kbd><span>Sprint</span>
+      <kbd>Space</kbd><span>Jump</span>
+      <kbd>Mouse</kbd><span>Look</span>
+      <kbd>[ ]</kbd><span>Exposure</span>
+    </div>
+    <div class="hint">Esc releases pointer lock</div>
+  </div>
+
   <div id="hud">
-    <div id="crosshair"></div>
-    <div id="stamina"><div id="stamina-bar"></div></div>
+    <div id="cross"></div>
+    <div id="stamina-wrap"><div id="stamina"></div></div>
+    <div id="fps"></div>
   </div>
-  <div id="loader">
-    <div>Loading Dead Roads…</div>
-    <div id="progress"><div id="progress-bar"></div></div>
-  </div>
-  <div id="click-prompt">Click to play</div>
-  <script type="module" src="js/main.js"></script>
+
+  <script type="module" src="./js/main.js"></script>
 </body>
 </html>
