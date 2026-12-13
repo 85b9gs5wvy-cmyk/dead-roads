@@ -42,6 +42,7 @@ export class FirstPersonController {
     this.grounded = true;
     this.sprinting = false;
     this.enabled = false;
+    this.movementLocked = false;   // Phase 2: set by ScavengeSystem while searching
     this.keys = new Set();
     this.colliders = [];
     this.bounds = 240;
@@ -81,7 +82,7 @@ export class FirstPersonController {
     const k = this.keys;
     const fwd = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0);
     const str = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
-    const moving = this.enabled && (fwd !== 0 || str !== 0);
+    const moving = this.enabled && !this.movementLocked && (fwd !== 0 || str !== 0);
 
     // --- sprint & stamina -----------------------------------------------------------
     const wantSprint = this.enabled && (k.has('ShiftLeft') || k.has('ShiftRight')) && fwd > 0;
