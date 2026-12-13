@@ -49,6 +49,9 @@
     #stamina .track { height: 4px; background: rgba(0,0,0,.45); border: 1px solid rgba(255,255,255,.12); }
     #stamina-fill { height: 100%; background: linear-gradient(90deg, #a88a4f, #e3c98c); transform-origin: left; transition: background .2s; }
     #stamina.exhausted #stamina-fill { background: var(--danger); }
+    #rotate-hint { display: none; position: fixed; inset: 0; z-index: 60; place-content: center; text-align: center; gap: 10px; background: #0d0c0b;
+      font-size: 14px; letter-spacing: .25em; text-transform: uppercase; color: var(--dim); }
+    @media (orientation: portrait) and (pointer: coarse) { body.touch #rotate-hint { display: grid; } }
     #fps { position: absolute; right: 12px; top: 10px; font: 11px ui-monospace, monospace; color: rgba(233,225,210,.45); }
   </style>
 
@@ -65,7 +68,7 @@
   </script>
 </head>
 <body>
-  <div id="loading">
+  <div id="loading" class="hidden">
     <h1>Dead Roads</h1>
     <p>Phase 1 · The Street</p>
     <div class="bar"><div id="load-bar"></div></div>
@@ -85,6 +88,8 @@
     <div class="go">— Click anywhere —</div>
   </div>
 
+  <div id="rotate-hint"><div style="font-size:42px">⟳</div>Rotate your device to landscape</div>
+
   <div id="hud" class="dim">
     <div id="crosshair"><i></i><i></i><i></i><i></i></div>
     <div id="stamina" class="full">
@@ -100,8 +105,9 @@
     window.addEventListener('error', function (e) { showErr((e.message || 'script failed to load') + (e.filename ? ' (' + e.filename.split('/').pop() + ':' + e.lineno + ')' : '')); }, true);
     window.addEventListener('unhandledrejection', function (e) { showErr(e.reason && e.reason.message ? e.reason.message : String(e.reason)); });
     if (location.protocol === 'file:') showErr('open this through a web server or GitHub Pages, not by double-clicking index.html');
-    setTimeout(function () { var s = document.getElementById('load-status'); if (s && s.textContent === 'Starting…') showErr('js/main.js never started – check that the js/ folder was uploaded next to index.html'); }, 8000);
+    setTimeout(function () { if (!document.getElementById('mainmenu') && !window.__GAME_OPTS) { var l = document.getElementById('loading'); if (l) l.classList.remove('hidden'); showErr('js/MainMenu.js never started – check that the js/ folder was uploaded next to index.html'); } }, 8000);
   </script>
-  <script type="module" src="./js/main.js"></script>
+  <!-- Phase 4: only the lightweight main menu runs on page open; it imports main.js on Start -->
+  <script type="module" src="./js/MainMenu.js"></script>
 </body>
 </html>
