@@ -94,6 +94,14 @@
     <div id="fps"></div>
   </div>
 
+  <script>
+    // Show startup problems on screen (handy on phones, where there is no console)
+    function showErr(msg) { var el = document.getElementById('load-status'); if (el) { el.style.color = '#e08a6a'; el.textContent = 'Error: ' + msg; } }
+    window.addEventListener('error', function (e) { showErr((e.message || 'script failed to load') + (e.filename ? ' (' + e.filename.split('/').pop() + ':' + e.lineno + ')' : '')); }, true);
+    window.addEventListener('unhandledrejection', function (e) { showErr(e.reason && e.reason.message ? e.reason.message : String(e.reason)); });
+    if (location.protocol === 'file:') showErr('open this through a web server or GitHub Pages, not by double-clicking index.html');
+    setTimeout(function () { var s = document.getElementById('load-status'); if (s && s.textContent === 'Starting…') showErr('js/main.js never started – check that the js/ folder was uploaded next to index.html'); }, 8000);
+  </script>
   <script type="module" src="./js/main.js"></script>
 </body>
 </html>
