@@ -12,15 +12,16 @@ import { FirstPersonController } from './FirstPersonController.js';
 import { Environment, terrainHeight, groundHeight, addFlatPad } from './Environment.js';
 
 // -------------------------------------------------------------------------------------
-// Quality presets  (?q=low | medium | high   – default medium for reliability)
+// Quality presets  (?q=low | medium | high)
+// Default = low so phones open reliably. Change later with URL or by editing this line.
 // -------------------------------------------------------------------------------------
 const PRESETS = {
   low:    { shadow: 1024, grass: 14000, pines: 260, ao: false, msaa: 0, dpr: 1,   bloom: false, texSize: 512 },
   medium: { shadow: 2048, grass: 30000, pines: 420, ao: false, msaa: 4, dpr: 1.5, bloom: true,  texSize: 1024 },
   high:   { shadow: 2048, grass: 48000, pines: 600, ao: true,  msaa: 4, dpr: 2,   bloom: true,  texSize: 1024 },
 };
-const qName = new URLSearchParams(location.search).get('q') ?? 'medium';
-const Q = PRESETS[qName] ?? PRESETS.medium;
+const qName = new URLSearchParams(location.search).get('q') ?? 'low';
+const Q = PRESETS[qName] ?? PRESETS.low;
 
 // -------------------------------------------------------------------------------------
 // DOM / HUD
@@ -49,10 +50,10 @@ const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.05, 3000);
 
 // -------------------------------------------------------------------------------------
-// Atmosphere: golden-hour overcast sky shader, matching exponential fog
+// Atmosphere
 // -------------------------------------------------------------------------------------
 const SUN_DIR = new THREE.Vector3(0.55, 0.24, -0.80).normalize();
-const FOG_COLOR = new THREE.Color(0x9c8a79);      // dusty, smoke-tinted haze
+const FOG_COLOR = new THREE.Color(0x9c8a79);
 scene.fog = new THREE.FogExp2(FOG_COLOR, 0.0105);
 
 function makeSky() {
@@ -114,7 +115,6 @@ function makeSky() {
 const sky = makeSky();
 scene.add(sky);
 
-// image-based lighting from the same sky
 {
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
@@ -169,7 +169,7 @@ if (Q.ao) {
     gtao.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1.6, thickness: 1.5, scale: 1.0, samples: 12 });
     gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 12 });
     composer.addPass(gtao);
-  } catch (e) { console.warn('GTAO unavailable, continuing without it', e); gtao = null; }
+  } catch (e) { console.warn('GTAO unavailable', e); gtao = null; }
 }
 if (Q.bloom) composer.addPass(new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.32, 0.55, 0.9));
 
