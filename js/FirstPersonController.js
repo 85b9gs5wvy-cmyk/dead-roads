@@ -1,1 +1,215 @@
-// placeholder
+// FirstPersonController.js
+// Pointer-lock mouse look, WASD, sprint + stamina, jump, procedural head-bob,
+// and lightweight oriented-box collision / step-up against loaded models.
+import * as THREE from 'three';
+
+const _v = new THREE.Vector3(), _l = new THREE.Vector3(), _m3 = new THREE.Matrix3();
+
+export class FirstPersonController {
+  constructor(camera, domElement, { heightAt = () => 0, spawn = new THREE.Vector3(), yaw = 0 } = {}) {
+    this.camera = camera;
+    this.dom = domElement;
+    this.heightAt = heightAt;
+
+    // tuning
+    this.eyeHeight = 1.68;
+    this.radius = 0.32;
+    this.walkSpeed = 3.0;
+    this.sprintSpeed = 6.2;
+    this.accel = 11;
+    this.airControl = 0.25;
+    this.gravity = 22;
+    this.jumpSpeed = 5.2;
+    this.stepHeight = 0.45;
+    this.sensitivity = 0.0021;
+    this.baseFov = camera.fov;
+    this.sprintFov = camera.fov + 7;
+
+    // stamina
+    this.maxStamina = 100;
+    this.stamina = 100;
+    this.drain = 20;          // per second while sprinting
+    this.regen = 15;          // per second
+    this.regenDelay = 0.9;    // seconds after sprinting stops
+    this.exhausted = false;   // hit zero -> must recover to 30 before sprinting again
+    this._sinceSprint = 99;
+
+    // state
+    this.position = spawn.clone();         // feet
+    this.position.y = heightAt(spawn.x, spawn.z);
+    this.velocity = new THREE.Vector3();
+    this.yaw = yaw; this.pitch = 0;
+    this.grounded = true;
+    this.sprinting = false;
+    this.enabled = false;
+    this.keys = new Set();
+    this.colliders = [];
+    this.bounds = 240;
+
+    // head-bob
+    this._bobPhase = 0; this._bobWeight = 0; this._eyeY = this.position.y + this.eyeHeight;
+    this._landKick = 0; this._prevGrounded = true;
+
+    camera.rotation.order = 'YXZ';
+    this.#bind();
+  }
+
+  // ---------------------------------------------------------------------------------
+  // Collision: every non-"NoCol" mesh of a model becomes an oriented box.
+  addColliders(root) {
+    root.updateMatrixWorld(true);
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      for (let p = o; p; p = p.parent) if (/nocol/i.test(p.name)) return;
+      const g = o.geometry; if (!g.boundingBox) g.computeBoundingBox();
+      const box = g.boundingBox.clone();
+      const world = new THREE.Box3().copy(box).applyMatrix4(o.matrixWorld);
+      this.colliders.push({
+        box, matrix: o.matrixWorld.clone(), inverse: o.matrixWorld.clone().invert(),
+        top: world.max.y, bottom: world.min.y,
+        cx: (world.min.x + world.max.x) / 2, cz: (world.min.z + world.max.z) / 2,
+        reach: Math.hypot(world.max.x - world.min.x, world.max.z - world.min.z) / 2 + 1,
+      });
+    });
+  }
+
+  get staminaFraction() { return this.stamina / this.maxStamina; }
+
+  // ---------------------------------------------------------------------------------
+  update(dt) {
+    dt = Math.min(dt, 0.05);
+    const k = this.keys;
+    const fwd = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0);
+    const str = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
+    const moving = this.enabled && (fwd !== 0 || str !== 0);
+
+    // --- sprint & stamina -----------------------------------------------------------
+    const wantSprint = this.enabled && (k.has('ShiftLeft') || k.has('ShiftRight')) && fwd > 0;
+    if (this.exhausted && this.stamina > 30) this.exhausted = false;
+    this.sprinting = wantSprint && moving && this.grounded && !this.exhausted && this.stamina > 0;
+    if (this.sprinting) {
+      this.stamina = Math.max(0, this.stamina - this.drain * dt);
+      this._sinceSprint = 0;
+      if (this.stamina === 0) this.exhausted = true;
+    } else {
+      this._sinceSprint += dt;
+      if (this._sinceSprint > this.regenDelay) this.stamina = Math.min(this.maxStamina, this.stamina + this.regen * dt * (moving ? 0.6 : 1));
+    }
+
+    // --- desired velocity ---------------------------------------------------------------
+    const speed = this.sprinting ? this.sprintSpeed : this.walkSpeed * (this.exhausted ? 0.8 : 1);
+    const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
+    let dx = -sin * fwd + cos * str, dz = -cos * fwd - sin * str;
+    const len = Math.hypot(dx, dz); if (len > 0) { dx /= len; dz /= len; }
+    const tx = dx * speed * (moving ? 1 : 0), tz = dz * speed * (moving ? 1 : 0);
+    const a = 1 - Math.exp(-(this.grounded ? this.accel : this.accel * this.airControl) * dt);
+    this.velocity.x += (tx - this.velocity.x) * a;
+    this.velocity.z += (tz - this.velocity.z) * a;
+
+    // --- integrate horizontal + resolve collisions -----------------------------------------
+    const p = this.position;
+    p.x += this.velocity.x * dt; p.z += this.velocity.z * dt;
+    this.#collide();
+    p.x = THREE.MathUtils.clamp(p.x, -this.bounds, this.bounds);
+    p.z = THREE.MathUtils.clamp(p.z, -this.bounds, this.bounds);
+
+    // --- vertical: ground = terrain or any walkable box top under us ----------------------
+    const ground = this.#groundHeight();
+    if (this.grounded && this.enabled && k.has('Space')) { this.velocity.y = this.jumpSpeed; this.grounded = false; }
+    // while grounded, small drops (stairs, downhill) snap instead of becoming a fall
+    if (!this.grounded || this.velocity.y > 0 || p.y > ground + 0.3) {
+      this.velocity.y -= this.gravity * dt;
+      p.y += this.velocity.y * dt;
+      if (p.y <= ground) { p.y = ground; if (this.velocity.y < -3) this._landKick = Math.min(0.12, -this.velocity.y * 0.012); this.velocity.y = 0; this.grounded = true; }
+      else this.grounded = false;
+    } else {
+      p.y = ground; this.velocity.y = 0; this.grounded = true; // snaps up steps / follows terrain
+    }
+
+    // --- camera: smoothed eye height, head-bob, FOV kick --------------------------------
+    const hSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    const targetW = this.grounded ? THREE.MathUtils.clamp(hSpeed / this.walkSpeed, 0, 1.6) : 0;
+    this._bobWeight += (targetW - this._bobWeight) * (1 - Math.exp(-8 * dt));
+    const freq = this.sprinting ? 1.55 : 1.15;           // steps per metre-ish
+    this._bobPhase += hSpeed * dt * freq * Math.PI;
+    const ampY = this.sprinting ? 0.06 : 0.035, ampX = this.sprinting ? 0.045 : 0.025;
+    const bobY = Math.abs(Math.sin(this._bobPhase)) * ampY * this._bobWeight - ampY * 0.5 * this._bobWeight;
+    const bobX = Math.cos(this._bobPhase) * ampX * this._bobWeight;
+    const breathe = Math.sin(performance.now() * 0.0012) * 0.006 * (1 - Math.min(1, this._bobWeight));
+    this._landKick *= Math.exp(-9 * dt);
+
+    const eyeTarget = p.y + this.eyeHeight;
+    this._eyeY += (eyeTarget - this._eyeY) * (1 - Math.exp(-(this.grounded ? 18 : 60) * dt));
+    if (!this.grounded) this._eyeY = eyeTarget;
+
+    const cam = this.camera;
+    cam.position.set(p.x + cos * bobX, this._eyeY + bobY + breathe - this._landKick, p.z - sin * bobX);
+    cam.rotation.set(this.pitch, this.yaw, Math.cos(this._bobPhase) * 0.006 * this._bobWeight);
+    const fov = this.sprinting ? this.sprintFov : this.baseFov;
+    cam.fov += (fov - cam.fov) * (1 - Math.exp(-6 * dt)); cam.updateProjectionMatrix();
+  }
+
+  // ---------------------------------------------------------------------------------
+  #collide() {
+    const p = this.position, r = this.radius;
+    const feet = p.y, head = p.y + this.eyeHeight + 0.1;
+    for (let iter = 0; iter < 2; iter++) {
+      for (const c of this.colliders) {
+        if (Math.abs(p.x - c.cx) > c.reach + r || Math.abs(p.z - c.cz) > c.reach + r) continue;
+        if (c.top <= feet + this.stepHeight || c.bottom >= head) continue;
+        _l.set(p.x, (Math.max(feet, c.bottom) + Math.min(head, c.top)) / 2, p.z).applyMatrix4(c.inverse);
+        const b = c.box;
+        // local-space push (scale-free: models are not scaled)
+        const ex = Math.min(_l.x - (b.min.x - r), (b.max.x + r) - _l.x);
+        const ez = Math.min(_l.z - (b.min.z - r), (b.max.z + r) - _l.z);
+        if (ex <= 0 || ez <= 0) continue;
+        if (_l.y < b.min.y - 0.01 || _l.y > b.max.y + 0.01) continue;
+        const local = new THREE.Vector3();
+        if (ex < ez) local.x = (_l.x - (b.min.x + b.max.x) / 2 > 0 ? 1 : -1) * ex;
+        else local.z = (_l.z - (b.min.z + b.max.z) / 2 > 0 ? 1 : -1) * ez;
+        _m3.setFromMatrix4(c.matrix); local.applyMatrix3(_m3);
+        p.x += local.x; p.z += local.z;
+        // kill velocity into the surface
+        const n = _v.set(local.x, 0, local.z); const nl = n.length();
+        if (nl > 1e-6) { n.divideScalar(nl); const vn = this.velocity.x * n.x + this.velocity.z * n.z; if (vn < 0) { this.velocity.x -= vn * n.x; this.velocity.z -= vn * n.z; } }
+      }
+    }
+  }
+
+  #groundHeight() {
+    const p = this.position;
+    let g = this.heightAt(p.x, p.z);
+    for (const c of this.colliders) {
+      if (c.top > p.y + this.stepHeight || c.top <= g) continue;
+      if (Math.abs(p.x - c.cx) > c.reach || Math.abs(p.z - c.cz) > c.reach) continue;
+      _l.set(p.x, c.top, p.z).applyMatrix4(c.inverse);
+      const b = c.box, m = 0.05;
+      if (_l.x > b.min.x - m && _l.x < b.max.x + m && _l.z > b.min.z - m && _l.z < b.max.z + m) g = c.top;
+    }
+    return g;
+  }
+
+  #bind() {
+    // browsers refuse a re-lock for ~1 s after Esc; swallow that rejection
+    const lock = () => { try { this.dom.requestPointerLock?.()?.catch?.(() => {}); } catch (e) { /* ignore */ } };
+    this.requestLock = lock;
+    document.addEventListener('pointerlockchange', () => {
+      this.enabled = document.pointerLockElement === this.dom;
+      if (!this.enabled) this.keys.clear();
+      this.onLockChange?.(this.enabled);
+    });
+    document.addEventListener('mousemove', (e) => {
+      if (!this.enabled) return;
+      this.yaw -= e.movementX * this.sensitivity;
+      this.pitch -= e.movementY * this.sensitivity;
+      this.pitch = THREE.MathUtils.clamp(this.pitch, -1.53, 1.53);
+    });
+    window.addEventListener('keydown', (e) => {
+      if (!this.enabled) return;
+      this.keys.add(e.code);
+      if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.code)) e.preventDefault();
+    });
+    window.addEventListener('keyup', (e) => this.keys.delete(e.code));
+    window.addEventListener('blur', () => this.keys.clear());
+  }
+}
