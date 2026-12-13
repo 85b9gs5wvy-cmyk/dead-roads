@@ -27,52 +27,70 @@
       background: rgba(10, 9, 8, .55); backdrop-filter: blur(3px); transition: opacity .3s ease; z-index: 10; }
     #overlay h2 { margin: 0; font-size: 22px; letter-spacing: .3em; text-transform: uppercase; }
     #overlay .keys { display: grid; grid-template-columns: auto auto; gap: 8px 18px; font-size: 13px; color: var(--dim); text-align: left; margin: 0 auto; }
-    #overlay kbd { display: inline-block; min-width: 28px; padding: 2px 6px; border: 1px solid rgba(233,225,210,.25); border-radius: 4px;
-      background: rgba(0,0,0,.35); font-family: inherit; font-size: 12px; text-align: center; }
-    #overlay .hint { font-size: 13px; color: var(--dim); }
+    #overlay kbd { display: inline-block; min-width: 26px; padding: 3px 7px; border: 1px solid rgba(233,225,210,.35); border-bottom-width: 2px;
+      border-radius: 4px; font: 600 11px/1.2 ui-monospace, monospace; color: var(--ink); text-align: center; }
+    #overlay .go { font-size: 13px; letter-spacing: .25em; color: var(--accent); animation: pulse 1.6s ease-in-out infinite; }
+    @keyframes pulse { 50% { opacity: .45; } }
 
     /* HUD */
-    #hud { position: fixed; inset: 0; pointer-events: none; z-index: 5; }
-    #cross { position: absolute; top: 50%; left: 50%; width: 10px; height: 10px; margin: -5px 0 0 -5px;
-      border: 1.5px solid rgba(233,225,210,.7); border-radius: 50%; box-shadow: 0 0 8px rgba(0,0,0,.4); }
-    #stamina-wrap { position: absolute; bottom: 28px; left: 50%; transform: translateX(-50%); width: 180px; height: 5px;
-      background: rgba(0,0,0,.45); border-radius: 3px; overflow: hidden; border: 1px solid rgba(233,225,210,.12); }
-    #stamina { height: 100%; width: 100%; background: var(--accent); transition: width .08s linear; }
-    #stamina.low { background: var(--danger); }
-    #fps { position: absolute; top: 12px; right: 14px; font-size: 11px; color: var(--dim); letter-spacing: .05em; }
+    #hud { position: fixed; inset: 0; pointer-events: none; z-index: 5; transition: opacity .3s; }
+    #hud.dim { opacity: .0; }
+    #crosshair { position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; transform: translate(-50%, -50%); }
+    #crosshair::before { content: ""; position: absolute; left: 50%; top: 50%; width: 3px; height: 3px; margin: -1.5px;
+      border-radius: 50%; background: rgba(255,255,255,.9); box-shadow: 0 0 2px rgba(0,0,0,.8); }
+    #crosshair i { position: absolute; background: rgba(255,255,255,.55); box-shadow: 0 0 1px rgba(0,0,0,.8); }
+    #crosshair i:nth-child(1) { left: 10px; top: 0; width: 2px; height: 5px; }
+    #crosshair i:nth-child(2) { left: 10px; bottom: 0; width: 2px; height: 5px; }
+    #crosshair i:nth-child(3) { top: 10px; left: 0; height: 2px; width: 5px; }
+    #crosshair i:nth-child(4) { top: 10px; right: 0; height: 2px; width: 5px; }
+    #stamina { position: absolute; left: 50%; bottom: 46px; width: 240px; transform: translateX(-50%); transition: opacity .6s ease; }
+    #stamina.full { opacity: 0; }
+    #stamina .label { font-size: 10px; letter-spacing: .3em; color: var(--dim); margin-bottom: 5px; text-transform: uppercase; }
+    #stamina .track { height: 4px; background: rgba(0,0,0,.45); border: 1px solid rgba(255,255,255,.12); }
+    #stamina-fill { height: 100%; background: linear-gradient(90deg, #a88a4f, #e3c98c); transform-origin: left; transition: background .2s; }
+    #stamina.exhausted #stamina-fill { background: var(--danger); }
+    #fps { position: absolute; right: 12px; top: 10px; font: 11px ui-monospace, monospace; color: rgba(233,225,210,.45); }
   </style>
+
+  <!-- Three.js via CDN import map – no build step -->
   <script type="importmap">
-  {
-    "imports": {
-      "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
-      "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+        "three/addons/loaders/GLTFLoader.js": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/loaders/GLTFLoader.js",
+        "three/addons/loaders/DRACOLoader.js": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/loaders/DRACOLoader.js"
+      }
     }
-  }
   </script>
 </head>
 <body>
   <div id="loading">
     <h1>Dead Roads</h1>
-    <p>Phase 1</p>
+    <p>Phase 1 · The Street</p>
     <div class="bar"><div id="load-bar"></div></div>
-    <div id="load-status">Booting…</div>
+    <div id="load-status">Starting…</div>
   </div>
 
   <div id="overlay" class="hidden">
     <h2>Click to play</h2>
     <div class="keys">
-      <kbd>W A S D</kbd><span>Move</span>
-      <kbd>Shift</kbd><span>Sprint</span>
-      <kbd>Space</kbd><span>Jump</span>
-      <kbd>Mouse</kbd><span>Look</span>
-      <kbd>[ ]</kbd><span>Exposure</span>
+      <span><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd></span><span>Move</span>
+      <span><kbd>Shift</kbd></span><span>Sprint (uses stamina)</span>
+      <span><kbd>Space</kbd></span><span>Jump</span>
+      <span><kbd>Mouse</kbd></span><span>Look</span>
+      <span><kbd>[</kbd> <kbd>]</kbd></span><span>Exposure</span>
+      <span><kbd>Esc</kbd></span><span>Release mouse</span>
     </div>
-    <div class="hint">Esc releases pointer lock</div>
+    <div class="go">— Click anywhere —</div>
   </div>
 
-  <div id="hud">
-    <div id="cross"></div>
-    <div id="stamina-wrap"><div id="stamina"></div></div>
+  <div id="hud" class="dim">
+    <div id="crosshair"><i></i><i></i><i></i><i></i></div>
+    <div id="stamina" class="full">
+      <div class="label">Stamina</div>
+      <div class="track"><div id="stamina-fill"></div></div>
+    </div>
     <div id="fps"></div>
   </div>
 
