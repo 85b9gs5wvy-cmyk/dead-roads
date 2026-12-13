@@ -73,6 +73,7 @@ export class ZombieManager {
   constructor({ scene, loader, game, controller, heightAt, blockers = [] }) {
     Object.assign(this, { scene, loader, game, controller, heightAt, blockers });
     this.zombies = [];
+    this.byId = new Map();     // zombie.id -> zombie (meshes carry only userData.zombieId)
     this.spawnPoints = [];
     this._ray = new THREE.Raycaster();
     this._hitMeshes = [];
@@ -142,7 +143,8 @@ export class ZombieManager {
       };
       root.traverse((o) => {
         if (!o.isMesh) return;
-        o.userData.zombie = z;
+        // primitives only in userData (it is JSON-cloned by Object3D.clone); look the zombie up by id
+        o.userData.zombieId = z.id;
         for (let p = o; p && p !== root; p = p.parent) if (/^(Head|Neck|Jaw)/.test(p.name)) { o.userData.isHead = true; break; }
         z.meshes.push(o);
       });
@@ -153,6 +155,7 @@ export class ZombieManager {
         const a = z.actions[n]; if (!a) continue;
         a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true;
       }
+      this.byId.set(z.id, z);
       this.#place(z, z.pos);
       this.scene.add(root);
       this.#play(z, sleeper ? 'Sleep' : 'Idle', 0);
@@ -209,6 +212,15 @@ export class ZombieManager {
 
   #spawnOk(p) {
     return !this.safeZones.some((s) => Math.hypot(p.x - s.x, p.z - s.z) < s.r);
+  }
+
+  /** Zombie that owns a hit mesh (raycast result), or null. */
+  zombieFromObject(obj) {
+    for (let o = obj; o; o = o.parent) {
+      const id = o.userData?.zombieId;
+      if (id !== undefined) return this.byId.get(id) ?? null;
+    }
+    return null;
   }
 
   // ------------------------------------------------------------------- public queries

@@ -46,7 +46,9 @@ export class ScavengeSystem {
   add(object) {
     const box = new THREE.Box3().setFromObject(object);
     const c = { object, searched: false, center: box.getCenter(new THREE.Vector3()), lid: object.getObjectByName('Lid'), rucksack: null };
-    object.traverse((o) => { if (o.isMesh) { o.userData.container = c; this.meshes.push(o); } });
+    c.id = this.containers.length;
+    // primitives only in userData (Object3D.clone JSON-copies it); look the crate up by index
+    object.traverse((o) => { if (o.isMesh) { o.userData.containerId = c.id; this.meshes.push(o); } });
     this.containers.push(c);
     return c;
   }
@@ -55,7 +57,7 @@ export class ScavengeSystem {
     this.camera.getWorldPosition(this._org); this.camera.getWorldDirection(this._dir);
     this._ray.set(this._org, this._dir); this._ray.far = this.reach;
     const hit = this._ray.intersectObjects(this.meshes, false)[0];
-    return hit ? hit.object.userData.container : null;
+    return hit ? this.containers[hit.object.userData.containerId] ?? null : null;
   }
 
   update(dt) {

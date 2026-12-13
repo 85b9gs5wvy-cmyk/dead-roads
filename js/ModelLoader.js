@@ -57,10 +57,10 @@ export class ModelLoader {
 
   // ---------------------------------------------------------------------------------
   #instantiate(gltf) {
-    // First request gets the original; later requests get a skeleton-safe clone.
-    const first = !gltf.userData.__used;
-    gltf.userData.__used = true;
-    const scene = first ? gltf.scene : SkeletonUtils.clone(gltf.scene);
+    // Every request gets its own skeleton-safe clone. The loaded gltf.scene stays a pristine,
+    // never-added template, so game code can never write into it (Object3D.clone() deep-copies
+    // userData with JSON.stringify, which would fail on anything circular stored there).
+    const scene = SkeletonUtils.clone(gltf.scene);
 
     let mixer = null; const actions = {};
     if (gltf.animations?.length) {

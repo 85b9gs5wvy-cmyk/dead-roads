@@ -155,9 +155,9 @@ export class WeaponSystem {
     const wHits = this.world.length ? this._ray.intersectObjects(this.world, true) : [];
     const zh = zHits[0], wh = wHits[0];
     if (zh && (!wh || zh.distance <= wh.distance + 0.05)) {
-      const z = zh.object.userData.zombie;
+      const z = this.zombies.zombieFromObject(zh.object);
       const head = !!zh.object.userData.isHead;
-      return this.#hitZombie(z, zh.point, head, dmgMul);
+      if (z) return this.#hitZombie(z, zh.point, head, dmgMul);
     }
     // 2) generous melee cone (forgiving aim)
     const cone = this.zombies.findInCone(this._org, this._dir, this.range, Math.cos(THREE.MathUtils.degToRad(38)));
