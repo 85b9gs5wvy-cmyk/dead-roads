@@ -5,7 +5,8 @@
 First-person, State of Decay–style survival prototype that runs straight from GitHub Pages.
 
 > **Live demo:** [https://85b9gs5wvy-cmyk.github.io/dead-roads/](https://85b9gs5wvy-cmyk.github.io/dead-roads/)  
-> (Enable Pages in repo Settings → Pages → Deploy from branch `main` / root if the link isn’t live yet.)
+> Opens in **low** quality by default so it works on phones.  
+> Want better graphics? Add `?q=medium` or `?q=high` to the URL.
 
 ## Run it
 
@@ -19,7 +20,13 @@ npx serve .                      # or this
 
 **GitHub Pages:** push this folder to a repo → Settings → Pages → *Deploy from branch* → `main` / root.
 
-Quality presets: append `?q=low`, `?q=medium` or `?q=high` (default) to the URL.
+**Quality presets** (add to the end of the URL):
+
+| URL | Quality |
+| --- | --- |
+| (nothing) | **low** (default – best for phones) |
+| `?q=medium` | medium |
+| `?q=high` | high |
 
 | Key | Action |
 | --- | --- |
