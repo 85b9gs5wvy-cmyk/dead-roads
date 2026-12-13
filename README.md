@@ -1,5 +1,5 @@
 # Dead Roads – Phase 1 + 2 (Three.js, no build step)
-[![▶ PLAY NOW](https://img.shields.io/badge/▶_PLAY_NOW-Dead_Roads-c9a25c?style=for-the-badge)](https://YOUR-USERNAME.github.io/YOUR-REPO/)
+[![▶ PLAY NOW](https://img.shields.io/badge/▶_PLAY_NOW-Dead_Roads-c9a25c?style=for-the-badge)](https://85b9gs5wvy-cmyk.github.io/dead-roads/)
 First-person, State of Decay–style survival prototype that runs straight from GitHub Pages.
 
 ## Run it
