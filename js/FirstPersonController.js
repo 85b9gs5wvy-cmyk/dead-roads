@@ -43,6 +43,11 @@ export class FirstPersonController {
     this.sprinting = false;
     this.enabled = false;
     this.movementLocked = false;   // Phase 2: set by ScavengeSystem while searching
+    this.speedMul = 1;             // Phase 3: rucksack weight / traits
+    this.touchMode = false;        // Phase 4: no pointer lock on touch devices
+    this.analog = null;            // Phase 4: {x: strafe, y: forward} in -1..1 from the virtual stick
+    this.analogSprint = false;     // Phase 4: stick pushed to the rim
+    this.drainMul = 1;             // Phase 3: rucksack weight / traits
     this.keys = new Set();
     this.colliders = [];
     this.bounds = 240;
@@ -80,16 +85,17 @@ export class FirstPersonController {
   update(dt) {
     dt = Math.min(dt, 0.05);
     const k = this.keys;
-    const fwd = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0);
-    const str = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
+    let fwd = (k.has('KeyW') || k.has('ArrowUp') ? 1 : 0) - (k.has('KeyS') || k.has('ArrowDown') ? 1 : 0);
+    let str = (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0) - (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0);
+    if (this.analog && Math.hypot(this.analog.x, this.analog.y) > 0.08) { fwd = this.analog.y; str = this.analog.x; }
     const moving = this.enabled && !this.movementLocked && (fwd !== 0 || str !== 0);
 
     // --- sprint & stamina -----------------------------------------------------------
-    const wantSprint = this.enabled && (k.has('ShiftLeft') || k.has('ShiftRight')) && fwd > 0;
+    const wantSprint = this.enabled && (k.has('ShiftLeft') || k.has('ShiftRight') || this.analogSprint) && fwd > 0.3;
     if (this.exhausted && this.stamina > 30) this.exhausted = false;
     this.sprinting = wantSprint && moving && this.grounded && !this.exhausted && this.stamina > 0;
     if (this.sprinting) {
-      this.stamina = Math.max(0, this.stamina - this.drain * dt);
+      this.stamina = Math.max(0, this.stamina - this.drain * this.drainMul * dt);
       this._sinceSprint = 0;
       if (this.stamina === 0) this.exhausted = true;
     } else {
@@ -98,10 +104,10 @@ export class FirstPersonController {
     }
 
     // --- desired velocity ---------------------------------------------------------------
-    const speed = this.sprinting ? this.sprintSpeed : this.walkSpeed * (this.exhausted ? 0.8 : 1);
+    const speed = (this.sprinting ? this.sprintSpeed : this.walkSpeed * (this.exhausted ? 0.8 : 1)) * this.speedMul;
     const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
     let dx = -sin * fwd + cos * str, dz = -cos * fwd - sin * str;
-    const len = Math.hypot(dx, dz); if (len > 0) { dx /= len; dz /= len; }
+    const len = Math.hypot(dx, dz); if (len > 1) { dx /= len; dz /= len; }   // analog keeps partial speeds
     const tx = dx * speed * (moving ? 1 : 0), tz = dz * speed * (moving ? 1 : 0);
     const a = 1 - Math.exp(-(this.grounded ? this.accel : this.accel * this.airControl) * dt);
     this.velocity.x += (tx - this.velocity.x) * a;
@@ -116,7 +122,7 @@ export class FirstPersonController {
 
     // --- vertical: ground = terrain or any walkable box top under us ----------------------
     const ground = this.#groundHeight();
-    if (this.grounded && this.enabled && k.has('Space')) { this.velocity.y = this.jumpSpeed; this.grounded = false; }
+    if (this.grounded && this.enabled && !this.movementLocked && k.has('Space')) { this.velocity.y = this.jumpSpeed; this.grounded = false; }
     // while grounded, small drops (stairs, downhill) snap instead of becoming a fall
     if (!this.grounded || this.velocity.y > 0 || p.y > ground + 0.3) {
       this.velocity.y -= this.gravity * dt;
@@ -192,9 +198,17 @@ export class FirstPersonController {
 
   #bind() {
     // browsers refuse a re-lock for ~1 s after Esc; swallow that rejection
-    const lock = () => { try { this.dom.requestPointerLock?.()?.catch?.(() => {}); } catch (e) { /* ignore */ } };
+    const lock = () => {
+      if (this.touchMode) { this.enabled = true; this.onLockChange?.(true); return; }   // Phase 4: touch has no pointer lock
+      try { this.dom.requestPointerLock?.()?.catch?.(() => {}); } catch (e) { /* ignore */ }
+    };
     this.requestLock = lock;
+    this.releaseLock = () => {
+      if (this.touchMode) { this.enabled = false; this.keys.clear(); this.analog = null; this.onLockChange?.(false); return; }
+      document.exitPointerLock?.();
+    };
     document.addEventListener('pointerlockchange', () => {
+      if (this.touchMode) return;
       this.enabled = document.pointerLockElement === this.dom;
       if (!this.enabled) this.keys.clear();
       this.onLockChange?.(this.enabled);

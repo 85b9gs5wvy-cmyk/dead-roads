@@ -1,0 +1,102 @@
+// SaveSystem.js – localStorage persistence. No Three.js import, so the Main Menu can check
+// for a save without loading the engine.
+//
+//   SaveSystem.has() / peek() / load() / save(data) / clear()
+//   new SaveManager({...systems}).update(dt)   – autosaves every 60 s; saveNow(reason) on events
+//
+// Saved: survivors (alive/KIA + stats), active survivor, base facilities, resources, carried rucksack,
+// crowbar condition, looted crates, vehicle (position, fuel, condition, trunk), outposts, time of day, player position.
+
+const KEY = 'deadroads.save.v1';
+
+export const SaveSystem = {
+  has() { try { return !!localStorage.getItem(KEY); } catch { return false; } },
+  load() { try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { return null; } },
+  save(data) { try { localStorage.setItem(KEY, JSON.stringify(data)); return true; } catch (e) { console.warn('Save failed', e); return false; } },
+  clear() { try { localStorage.removeItem(KEY); } catch { /* private mode */ } },
+  /** small summary for the main menu */
+  peek() {
+    const d = this.load(); if (!d) return null;
+    const alive = (d.community?.survivors ?? []).filter((s) => s.status !== 'kia');
+    if (!alive.length) return null;
+    return { day: d.day ?? 1, hour: d.hour ?? 12, alive: alive.length, savedAt: d.savedAt, name: d.community.survivors[d.community.activeIndex]?.name };
+  },
+};
+
+export class SaveManager {
+  /**
+   * @param {object} o  { game, community, base, dayNight, scavenge, vehicle, outposts[], controller, hud }
+   */
+  constructor(o) {
+    Object.assign(this, o);
+    this.interval = 60;
+    this.timer = this.interval;
+    this.enabled = true;
+  }
+
+  collect() {
+    const { game, community, base, dayNight, scavenge, vehicle, outposts = [], controller } = this;
+    const p = controller.position;
+    return {
+      v: 1, savedAt: Date.now(),
+      day: dayNight.day, hour: dayNight.hour,
+      resources: { ...game.resources }, rucksack: game.rucksack, durability: game.weaponDurability,
+      community: {
+        activeIndex: community.activeIndex,
+        survivors: community.survivors.map((s) => ({ id: s.id, name: s.name, health: s.health, stamina: s.stamina, trauma: s.trauma, fatigue: s.fatigue, status: s.status, kills: s.kills, diedDay: s.diedDay })),
+      },
+      base: { ...base.levels },
+      crates: scavenge.serialize(),
+      vehicle: vehicle?.serialize() ?? null,
+      outposts: outposts.map((o) => o.serialize()),
+      player: { x: p.x, y: p.y, z: p.z, yaw: controller.yaw, driving: !!vehicle?.driving },
+    };
+  }
+
+  saveNow(reason = 'auto') {
+    if (!this.enabled || this.game.dead) return false;
+    const ok = SaveSystem.save(this.collect());
+    if (ok) this.hud?.saved?.(reason);
+    this.timer = this.interval;
+    return ok;
+  }
+
+  update(dt) {
+    this.timer -= dt;
+    if (this.timer <= 0) this.saveNow('auto');
+  }
+
+  /** Apply a save to a freshly built world. Returns false if it had no living survivors. */
+  apply(d) {
+    if (!d) return false;
+    const { game, community, base, dayNight, scavenge, vehicle, outposts = [], controller } = this;
+    const saved = d.community?.survivors ?? [];
+    for (const s of community.survivors) {
+      const o = saved.find((x) => x.id === s.id); if (!o) continue;
+      Object.assign(s, { health: o.health, stamina: o.stamina, trauma: o.trauma, fatigue: o.fatigue, status: o.status === 'active' ? 'base' : o.status, kills: o.kills ?? 0, diedDay: o.diedDay ?? null });
+    }
+    let idx = d.community?.activeIndex ?? 0;
+    if (community.survivors[idx]?.status === 'kia') idx = community.survivors.findIndex((s) => s.status !== 'kia');
+    if (idx < 0) return false;
+    community.survivors.forEach((s) => { if (s.status === 'active') s.status = 'base'; });
+    community.activeIndex = idx; community.survivors[idx].status = 'active';
+    community.applyActive();
+    this.hud?.setSurvivor?.(community.active);
+
+    game.setResources(d.resources ?? {});
+    game.setRucksack(d.rucksack ?? null);
+    game.weaponDurability = d.durability ?? 100;
+    Object.assign(base.levels, d.base ?? {});
+    dayNight.day = d.day ?? 1; dayNight.hour = d.hour ?? 16.5; game.day = dayNight.day; dayNight.apply();
+    scavenge.restore(d.crates ?? []);
+    if (vehicle && d.vehicle) vehicle.restore(d.vehicle);
+    (d.outposts ?? []).forEach((o, i) => outposts[i]?.restore(o));
+    const p = d.player;
+    if (p) {
+      if (p.driving && vehicle) vehicle.placePlayerBeside();
+      else { controller.position.set(p.x, p.y, p.z); controller.yaw = p.yaw ?? controller.yaw; }
+      controller._eyeY = controller.position.y + controller.eyeHeight;
+    }
+    return true;
+  }
+}

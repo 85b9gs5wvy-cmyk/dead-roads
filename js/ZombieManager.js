@@ -3,7 +3,29 @@
 //   → Attack (damages the player on contact) → Dead (collapses; respawns later out of sight)
 import * as THREE from 'three';
 
-export const STATE = { IDLE: 'Idle', INVESTIGATE: 'Investigate', CHASE: 'Chase', ATTACK: 'Attack', DEAD: 'Dead' };
+export const STATE = { IDLE: 'Idle', INVESTIGATE: 'Investigate', CHASE: 'Chase', ATTACK: 'Attack', DEAD: 'Dead', SLEEP: 'Sleep', SCREAM: 'Scream' };
+
+// Phase 3: slumped "sleeper" pose (sat against a car / railing, chin on chest), authored as a
+// runtime AnimationClip so the zombie .glb doesn't need re-exporting.  Euler XYZ, degrees.
+const SLUMP = {
+  Hips: [-8, 0, 4], Spine: [18, 0, 0], Chest: [22, 6, 0], Neck: [28, 0, 0], Head: [32, 15, 24], Jaw: [22, 0, 0],
+  UpperArm_L: [-18, 0, 22], Forearm_L: [-48, 0, 0], Hand_L: [25, 0, 0],
+  UpperArm_R: [-8, 0, -14], Forearm_R: [-20, 0, 0], Hand_R: [20, 0, 0],
+  Thigh_L: [-82, -8, 6], Shin_L: [72, 0, 0], Foot_L: [12, 0, 0],
+  Thigh_R: [-70, 14, -10], Shin_R: [40, 0, 0], Foot_R: [5, 0, 0],
+};
+function makeSlumpClip() {
+  const tracks = [];
+  const e = new THREE.Euler(), q = new THREE.Quaternion(), D = Math.PI / 180;
+  for (const [joint, [x, y, z]] of Object.entries(SLUMP)) {
+    q.setFromEuler(e.set(x * D, y * D, z * D, 'XYZ'));
+    // tiny breathing wobble on the chest so it is not perfectly frozen
+    const q2 = joint === 'Chest' ? new THREE.Quaternion().setFromEuler(e.set((x + 2) * D, y * D, z * D, 'XYZ')) : q;
+    tracks.push(new THREE.QuaternionKeyframeTrack(`${joint}.quaternion`, [0, 2, 4], [...q.toArray(), ...q2.toArray(), ...q.toArray()]));
+  }
+  tracks.push(new THREE.VectorKeyframeTrack('Hips.position', [0, 4], [0, 0.34, -0.12, 0, 0.34, -0.12]));
+  return new THREE.AnimationClip('Sleep', 4, tracks);
+}
 
 const CFG = {
   health: 100,
@@ -14,9 +36,27 @@ const CFG = {
   attackRange: 1.3, attackHitRange: 1.65, attackDamage: 15, attackCooldown: 0.5,
   lungeMin: 1.8, lungeMax: 3.4, lungeTime: 0.35, lungeCooldown: 3.0,
   respawnAfter: 50,
+  sleeperWakeDist: 3.2, sleeperLightTime: 0.35, sleeperNoiseDist: 6,
   stepHeight: 0.45,
 };
 const SHAMBLE_REF = 0.75, RUN_REF = 3.4; // clip speeds the animations were authored for
+
+// Phase 4: special variants reuse zombie_shambler.glb (no extra download) with their own stats,
+// posture, tint and glowing eyes.
+const VARIANTS = {
+  walker: {},
+  sprinter: {   // The Feral: low-slung, faster than a sprinting player, screeches when it locks on
+    health: 70, chaseSpeed: 7.0, lungeSpeed: 9.5, lungeMin: 2.4, lungeMax: 5.5, lungeCooldown: 1.6, lungeTime: 0.4,
+    attackDamage: 11, attackCooldown: 0.2, sightRange: 32, fovCos: Math.cos(THREE.MathUtils.degToRad(80)), loseSightAfter: 6,
+    wanderSpeed: 0.9, runClamp: 2.2, scale: [1.0, 0.9, 1.0], eye: 0xff4a12, skin: [0.72, 0.55, 0.5],
+  },
+  screamer: {   // weak, never attacks – screams to pull the whole street onto you
+    health: 40, sightRange: 28, fovCos: Math.cos(THREE.MathUtils.degToRad(70)), wanderSpeed: 0.45,
+    screamCooldown: 16, screamRadius: 80, scale: [0.95, 1.12, 0.95], eye: 0xa8ff6a, skin: [0.86, 0.92, 1.0], noShirt: true,
+  },
+};
+const CFG_OF = (type) => ({ ...CFG, runClamp: 1.6, ...(VARIANTS[type] ?? {}) });
+const POSTURE_JOINTS = ['Hips', 'Spine', 'Chest', 'Neck', 'Head', 'Jaw', 'UpperArm_L', 'UpperArm_R', 'Forearm_L', 'Forearm_R'];
 
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _l = new THREE.Vector3(), _m3 = new THREE.Matrix3();
 
@@ -38,20 +78,63 @@ export class ZombieManager {
     this._hitMeshes = [];
     this._hitDirty = true;
     game.addEventListener('noise', (e) => this.#onNoise(e.detail));
+    // Phase 3 hooks
+    this.onJumpScare = null;   // (zombie, kind) => void   – stinger, camera jolt …
+    this.onKill = null;        // (zombie) => void
+    // Phase 4
+    this.onScream = null;      // (screamer) => void   – blur/shake/audio
+    this.onLockOn = null;      // (zombie) => void      – sprinter screech
+    this.safeZones = [];       // [{x, z, r}] claimed outposts: no (re)spawns inside
+    this.damageMul = 1;        // e.g. 0.5 while the player is inside the truck
+    this._variantMats = {};
+    this.isLit = null;         // (point) => bool          – flashlight beam test
+    this._slump = null;
   }
 
   async spawn(points, url = './models/zombie_shambler.glb') {
+    this.url = url;
     this.spawnPoints = points.map((p) => new THREE.Vector3(p[0], 0, p[1]));
     const loads = this.spawnPoints.map(() => this.loader.load(url));
     const insts = await Promise.all(loads);
+    insts.forEach((inst, i) => this.#create(inst, this.spawnPoints[i], null));
+    this._hitDirty = true;
+  }
+
+  /**
+   * Phase 3: motionless "sleeper" zombies that spring up when the player gets close,
+   * shines the flashlight on them, makes noise right next to them or hits them.
+   * @param {{pos: THREE.Vector3, yaw: number}[]} spots
+   */
+  async addSleepers(spots) {
+    this._slump ??= makeSlumpClip();
+    const insts = await Promise.all(spots.map(() => this.loader.load(this.url ?? './models/zombie_shambler.glb')));
     insts.forEach((inst, i) => {
+      inst.actions.Sleep = inst.mixer.clipAction(this._slump);
+      this.#create(inst, spots[i].pos, spots[i]);
+    });
+    this._hitDirty = true;
+  }
+
+  /** Phase 4: spawn a special variant ('sprinter' | 'screamer') at a position. */
+  async addSpecial(type, at) {
+    const inst = await this.loader.load(this.url ?? './models/zombie_shambler.glb');
+    const z = this.#create(inst, at.clone(), null, type);
+    this._hitDirty = true;
+    return z;
+  }
+
+  #create(inst, at, sleeper, type = 'walker') {
+    {
+      const i = this.zombies.length;
       // this manager ticks the mixers itself (so hit-stop can slow them)
       if (inst.mixer) this.loader.mixers.delete(inst.mixer);
       const root = inst.scene;
       const z = {
         id: i, root, mixer: inst.mixer, actions: inst.actions, anim: null,
-        pos: this.spawnPoints[i].clone(), yaw: Math.random() * Math.PI * 2, speed: 0,
-        state: STATE.IDLE, hp: CFG.health, home: this.spawnPoints[i].clone(),
+        pos: at.clone(), yaw: sleeper ? sleeper.yaw : Math.random() * Math.PI * 2, speed: 0,
+        state: sleeper ? STATE.SLEEP : STATE.IDLE, hp: (CFG_OF(type)).health, home: at.clone(),
+        type, cfg: CFG_OF(type), screamCd: 0.6, screamT: 0, bones: null,
+        spawn: at.clone(), sleeper, litT: 0,
         target: null, timer: Math.random() * 3, rush: false, lastSeen: null, unseen: 0,
         attackT: 0, attackCd: 0, hitDone: false, lungeT: 0, lungeCd: Math.random() * 2,
         flinch: 0, deadT: 0, senseT: Math.random() * 0.2, canSee: false, distToPlayer: 99,
@@ -64,6 +147,7 @@ export class ZombieManager {
         z.meshes.push(o);
       });
       root.scale.setScalar(z.variant);      // slight size variety
+      if (type !== 'walker') this.#applyVariant(z);
       for (const a of Object.values(z.actions)) a.setEffectiveWeight(1);
       for (const n of ['Attack', 'Hit', 'Death']) {
         const a = z.actions[n]; if (!a) continue;
@@ -71,10 +155,60 @@ export class ZombieManager {
       }
       this.#place(z, z.pos);
       this.scene.add(root);
-      this.#play(z, 'Idle', 0);
+      this.#play(z, sleeper ? 'Sleep' : 'Idle', 0);
       this.zombies.push(z);
+      return z;
+    }
+  }
+
+  #applyVariant(z) {
+    const v = z.cfg, root = z.root;
+    if (Array.isArray(v.scale)) root.scale.set(v.scale[0] * z.variant, v.scale[1] * z.variant, v.scale[2] * z.variant);
+    const cache = this._variantMats[z.type] ?? (this._variantMats[z.type] = {});
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      const name = o.material?.name ?? '';
+      if (name === 'Eye') {
+        cache.eye ??= Object.assign(o.material.clone(), { emissive: new THREE.Color(v.eye), emissiveIntensity: 6 });
+        o.material = cache.eye;
+      } else if (name === 'Skin' && v.skin) {
+        cache.skin ??= (() => { const m = o.material.clone(); m.color.setRGB(...v.skin); return m; })();
+        o.material = cache.skin;
+      } else if (name === 'Shirt' && v.noShirt) o.visible = false;
     });
-    this._hitDirty = true;
+    z.bones = {}; for (const j of POSTURE_JOINTS) z.bones[j] = root.getObjectByName(j);
+    z.variant = 1;
+  }
+
+  /** layered on top of the animation clips each frame (mixer rewrites the joints every update) */
+  #posture(z, t) {
+    const b = z.bones; if (!b || z.state === STATE.DEAD || z.state === STATE.SLEEP) return;
+    if (z.type === 'sprinter') {
+      b.Spine?.rotateX(0.45); b.Chest?.rotateX(0.18); b.Neck?.rotateX(-0.5); b.Head?.rotateX(-0.2);
+      if (b.Hips) b.Hips.position.y -= 0.13;
+      b.UpperArm_L?.rotateX(0.45); b.UpperArm_R?.rotateX(0.45); b.UpperArm_L?.rotateZ(0.3); b.UpperArm_R?.rotateZ(-0.3);
+      b.Head?.rotateZ(Math.sin(t * 13 + z.id) * 0.06);   // twitchy
+    } else if (z.type === 'screamer') {
+      b.Neck?.rotateX(0.3); b.Head?.rotateZ(0.25); b.Jaw?.rotateX(0.3);
+      if (z.state === STATE.SCREAM) {
+        const k = Math.min(1, z.screamT / 0.35) * (z.screamT > 2.5 ? Math.max(0, 1 - (z.screamT - 2.5) / 0.4) : 1);
+        b.Chest?.rotateX(-0.35 * k); b.Neck?.rotateX(-0.6 * k); b.Head?.rotateX(-0.55 * k); b.Jaw?.rotateX(0.75 * k);
+        b.UpperArm_L?.rotateZ(1.2 * k); b.UpperArm_R?.rotateZ(-1.2 * k); b.UpperArm_L?.rotateX(-0.5 * k); b.UpperArm_R?.rotateX(-0.5 * k);
+        b.Head?.rotateZ(Math.sin(t * 70) * 0.05 * k);   // shaking with the scream
+      }
+    }
+  }
+
+  /** Phase 4: thrown by a vehicle – dies and flies along `vel` until it lands. */
+  launch(z, vel) {
+    if (z.state === STATE.DEAD) return;
+    const flat = new THREE.Vector3(vel.x, 0, vel.z).normalize();
+    this.#kill(z, flat);
+    z.fly = vel.clone();
+  }
+
+  #spawnOk(p) {
+    return !this.safeZones.some((s) => Math.hypot(p.x - s.x, p.z - s.z) < s.r);
   }
 
   // ------------------------------------------------------------------- public queries
@@ -108,6 +242,7 @@ export class ZombieManager {
     z.pos.addScaledVector(dir, head ? 0.35 : 0.25);
     this.#resolve(z);
     if (z.hp <= 0) return this.#kill(z, dir);
+    if (z.state === STATE.SLEEP) { this.wake(z); return; }
     z.flinch = 0.42;
     this.#play(z, 'Hit', 0.05, true);
     // getting hit always makes it aggressive toward the player
@@ -117,7 +252,47 @@ export class ZombieManager {
 
   /** Called when the player respawns. */
   resetAll() {
-    this.zombies.forEach((z, i) => this.#respawn(z, this.spawnPoints[i]));
+    for (const z of this.zombies) {
+      if (this.#spawnOk(z.spawn)) { this.#respawn(z, z.spawn); continue; }
+      const alt = this.spawnPoints.find((p) => this.#spawnOk(p));
+      if (alt && !z.sleeper) this.#respawn(z, alt);
+    }
+  }
+
+  /** Wake a sleeper (or any idle zombie) with a lunge + jump-scare callback. */
+  wake(z, kind = 'sleeper') {
+    if (z.state === STATE.DEAD) return;
+    z.state = STATE.CHASE; z.timer = 0; z.unseen = 0;
+    z.lastSeen = this.controller.position.clone();
+    z.yaw = Math.atan2(this.controller.position.x - z.pos.x, this.controller.position.z - z.pos.z);
+    z.lungeT = 0.6; z.lungeCd = z.cfg.lungeCooldown; z.flinch = 0;
+    this.#play(z, 'Run', 0.12);
+    this.onJumpScare?.(z, kind);
+  }
+
+  /**
+   * Phase 3 scavenge ambush: drag the most suitable zombie to a spot just outside the
+   * player's view, a few metres away, and have it lunge immediately.
+   */
+  ambush(playerPos, viewDir) {
+    const pool = this.zombies.filter((z) => z.state !== STATE.CHASE && z.state !== STATE.ATTACK && !z.sleeper);
+    if (!pool.length) return null;
+    pool.sort((a, b) => (a.state === STATE.DEAD ? -1 : 0) - (b.state === STATE.DEAD ? -1 : 0) ||
+      Math.hypot(b.pos.x - playerPos.x, b.pos.z - playerPos.z) - Math.hypot(a.pos.x - playerPos.x, a.pos.z - playerPos.z));
+    const z = pool[0];
+    const base = Math.atan2(viewDir.x, viewDir.z);
+    for (const side of [1, -1, 0.5, -0.5]) {   // try behind-left, behind-right, sides
+      const a = base + side * THREE.MathUtils.degToRad(125);
+      const p = new THREE.Vector3(playerPos.x + Math.sin(a) * 3.0, playerPos.y, playerPos.z + Math.cos(a) * 3.0);
+      const before = p.clone(); z.pos.copy(p); this.#resolve(z);
+      if (z.pos.distanceTo(before) < 0.3) break;     // spot is free
+    }
+    if (z.state === STATE.DEAD) { z.hp = z.cfg.health; z.mixer?.stopAllAction(); z.anim = null; }
+    z.hp = Math.max(z.hp, z.cfg.health * 0.7);
+    this.#place(z, z.pos);
+    this._hitDirty = true;
+    this.wake(z, 'ambush');
+    return z;
   }
 
   // ------------------------------------------------------------------- update
@@ -125,7 +300,10 @@ export class ZombieManager {
     const eye = _l.set(playerPos.x, playerPos.y + 1.6, playerPos.z).clone();
     for (const z of this.zombies) {
       z.mixer?.update(dt);
+      this._t = (this._t ?? 0) + dt / this.zombies.length;
+      this.#posture(z, this._t);
       if (z.state === STATE.DEAD) { this.#updateDead(z, dt, playerPos); continue; }
+      if (z.state === STATE.SLEEP) { this.#updateSleeper(z, dt, playerPos); continue; }
 
       z.distToPlayer = Math.hypot(playerPos.x - z.pos.x, playerPos.z - z.pos.z);
       z.senseT -= dt;
@@ -144,6 +322,17 @@ export class ZombieManager {
     this.#separate(playerPos);
   }
 
+  #updateSleeper(z, dt, player) {
+    if (this.game.dead) return;
+    z.distToPlayer = Math.hypot(player.x - z.pos.x, player.z - z.pos.z);
+    if (z.distToPlayer < CFG.sleeperWakeDist && Math.abs(player.y - z.pos.y) < 1.5) return this.wake(z);
+    const head = _v.set(z.pos.x, z.pos.y + 0.9, z.pos.z);
+    if (this.isLit && z.distToPlayer < 16 && this.isLit(head)) {
+      z.litT += dt;
+      if (z.litT > CFG.sleeperLightTime) this.wake(z);
+    } else z.litT = Math.max(0, z.litT - dt * 0.5);
+  }
+
   // ------------------------------------------------------------------- FSM
   #setState(z, s) {
     if (z.state === s) return;
@@ -153,7 +342,13 @@ export class ZombieManager {
   }
 
   #think(z, dt, player) {
+    if (z.type === 'screamer') return this.#thinkScreamer(z, dt, player);
+    if (z.type === 'sprinter' && z.canSee && z.state !== STATE.CHASE && z.state !== STATE.ATTACK) this.onLockOn?.(z);
     z.timer += dt;
+    this.#thinkCommon(z, dt, player);
+  }
+
+  #thinkCommon(z, dt, player) {
     const sees = z.canSee;
     switch (z.state) {
       case STATE.IDLE: {
@@ -167,7 +362,7 @@ export class ZombieManager {
             z.timer = 0;
           }
         }
-        z.speed = z.target ? CFG.wanderSpeed : 0;
+        z.speed = z.target ? z.cfg.wanderSpeed : 0;
         if (z.target) this.#steer(z, z.target, dt, 2.0);
         break;
       }
@@ -180,21 +375,21 @@ export class ZombieManager {
           if (z.searchT > 4 + Math.random()) { z.searchT = 0; z.home.copy(z.pos); this.#setState(z, STATE.IDLE); }
         } else {
           z.searchT = 0;
-          z.speed = z.rush ? CFG.rushSpeed : CFG.investigateSpeed;
+          z.speed = z.rush ? z.cfg.rushSpeed : z.cfg.investigateSpeed;
           this.#steer(z, z.target, dt, z.rush ? 5 : 2.5);
         }
         break;
       }
       case STATE.CHASE: {
         if (sees) { z.lastSeen = player.clone(); z.unseen = 0; } else z.unseen += dt;
-        if (z.unseen > CFG.loseSightAfter || this.game.dead) {
+        if (z.unseen > z.cfg.loseSightAfter || this.game.dead) {
           this.#investigate(z, z.lastSeen ?? player, false); break;
         }
         const d = z.distToPlayer;
-        if (d < CFG.attackRange && z.attackCd <= 0) { this.#setState(z, STATE.ATTACK); break; }
+        if (d < z.cfg.attackRange && z.attackCd <= 0) { this.#setState(z, STATE.ATTACK); break; }
         if (z.lungeT > 0) z.lungeT -= dt;
-        else if (sees && z.lungeCd <= 0 && d > CFG.lungeMin && d < CFG.lungeMax) { z.lungeT = CFG.lungeTime; z.lungeCd = CFG.lungeCooldown; }
-        z.speed = z.lungeT > 0 ? CFG.lungeSpeed : (d < 1.0 ? 0 : CFG.chaseSpeed);
+        else if (sees && z.lungeCd <= 0 && d > z.cfg.lungeMin && d < z.cfg.lungeMax) { z.lungeT = z.cfg.lungeTime; z.lungeCd = z.cfg.lungeCooldown; }
+        z.speed = z.lungeT > 0 ? z.cfg.lungeSpeed : (d < 1.0 ? 0 : z.cfg.chaseSpeed);
         this.#steer(z, sees ? player : z.lastSeen, dt, 6);
         this.#syncAnimSpeed(z);
         break;
@@ -206,14 +401,49 @@ export class ZombieManager {
           z.hitDone = true;
           const fwdX = Math.sin(z.yaw), fwdZ = Math.cos(z.yaw);
           const dx = player.x - z.pos.x, dz = player.z - z.pos.z, d = Math.hypot(dx, dz) || 1;
-          if (d < CFG.attackHitRange && (dx * fwdX + dz * fwdZ) / d > 0.45 && !this.game.dead) {
-            this.game.damage(CFG.attackDamage, z.pos.clone());
+          if (d < z.cfg.attackHitRange && (dx * fwdX + dz * fwdZ) / d > 0.45 && !this.game.dead) {
+            this.game.damage(z.cfg.attackDamage * this.damageMul, z.pos.clone());
           }
         }
-        if (z.attackT >= 1.1) { z.attackCd = CFG.attackCooldown; this.#setState(z, STATE.CHASE); }
+        if (z.attackT >= 1.1) { z.attackCd = z.cfg.attackCooldown; this.#setState(z, STATE.CHASE); }
         break;
       }
     }
+  }
+
+  /** Screamer: spots you → freezes and shrieks (huge NoiseEvent on your position) → flees → repeat after cooldown. */
+  #thinkScreamer(z, dt, player) {
+    z.screamCd = Math.max(0, z.screamCd - dt);
+    if (z.state === STATE.SCREAM) {
+      z.screamT += dt; z.speed = 0;
+      this.#steer(z, player, dt, 3);
+      if (!z.screamed && z.screamT > 0.35) {
+        z.screamed = true;
+        this.game.emitNoise(player, z.cfg.screamRadius, { loudness: 1, source: 'scream' });
+        this.onScream?.(z);
+      }
+      if (z.screamT > 2.9) {
+        z.screamCd = z.cfg.screamCooldown;
+        this.#flee(z, player);
+      }
+      return;
+    }
+    if (z.canSee && z.screamCd <= 0 && !this.game.dead) {
+      z.state = STATE.SCREAM; z.screamT = 0; z.screamed = false; z.timer = 0;
+      this.#play(z, 'Idle', 0.2);
+      return;
+    }
+    if (z.canSee && z.distToPlayer < 12 && z.state !== STATE.INVESTIGATE) { this.#flee(z, player); return; }
+    if (z.state === STATE.CHASE || z.state === STATE.ATTACK) z.state = STATE.IDLE;
+    const saw = z.canSee; z.canSee = false;     // run the normal wander / investigate logic without chasing
+    z.timer += dt;
+    this.#thinkCommon(z, dt, player);
+    z.canSee = saw;
+  }
+
+  #flee(z, player) {
+    const dx = z.pos.x - player.x, dz = z.pos.z - player.z, d = Math.hypot(dx, dz) || 1;
+    this.#investigate(z, new THREE.Vector3(z.pos.x + (dx / d) * 16, 0, z.pos.z + (dz / d) * 16), true);
   }
 
   #investigate(z, pos, rush) {
@@ -225,9 +455,11 @@ export class ZombieManager {
 
   #onNoise(e) {
     for (const z of this.zombies) {
-      if (z.state === STATE.DEAD || z.state === STATE.CHASE || z.state === STATE.ATTACK) continue;
+      if (z.state === STATE.DEAD || z.state === STATE.CHASE || z.state === STATE.ATTACK || z.state === STATE.SCREAM) continue;
+      if (z.type === 'screamer' && e.source === 'scream') continue;
       const d = Math.hypot(e.position.x - z.pos.x, e.position.z - z.pos.z);
       if (d > e.radius) continue;
+      if (z.state === STATE.SLEEP) { if (d < CFG.sleeperNoiseDist && e.source !== 'footsteps') this.wake(z); continue; }
       const rush = e.loudness >= 0.7 || e.source === 'crash';
       this.#investigate(z, e.position, rush);
     }
@@ -236,10 +468,10 @@ export class ZombieManager {
   #canSee(z, eye) {
     const head = _w.set(z.pos.x, z.pos.y + 1.65 * z.variant, z.pos.z);
     const to = _v.subVectors(eye, head); const dist = to.length();
-    if (dist > CFG.sightRange) return false;
-    if (dist > CFG.closeSense) {
+    if (dist > z.cfg.sightRange) return false;
+    if (dist > z.cfg.closeSense) {
       const cos = (to.x * Math.sin(z.yaw) + to.z * Math.cos(z.yaw)) / Math.hypot(to.x, to.z);
-      const fov = z.state === STATE.CHASE ? -0.2 : CFG.fovCos;   // once chasing, tracks almost all around
+      const fov = z.state === STATE.CHASE ? -0.2 : z.cfg.fovCos;   // once chasing, tracks almost all around
       if (cos < fov) return false;
     }
     if (!this.blockers.length) return true;
@@ -253,25 +485,42 @@ export class ZombieManager {
     z.state = STATE.DEAD; z.deadT = 0;
     this.#play(z, 'Death', 0.1, true);
     this._hitDirty = true;
+    this.onKill?.(z);
     this.#place(z, z.pos);
   }
 
   #updateDead(z, dt, player) {
     z.deadT += dt;
-    if (z.deadT < CFG.respawnAfter) return;
+    if (z.fly) {   // thrown by the truck
+      z.pos.addScaledVector(z.fly, dt); z.fly.y -= 18 * dt;
+      const g = this.heightAt(z.pos.x, z.pos.z);
+      if (z.pos.y <= g) { z.pos.y = g; z.fly = null; this.onLand?.(z); }
+      z.root.position.copy(z.pos);
+      return;
+    }
+    if (z.deadT < z.cfg.respawnAfter) return;
     // respawn at the spawn point farthest from the player, only if the corpse is off-screen-ish
     if (Math.hypot(player.x - z.pos.x, player.z - z.pos.z) < 25) return;
-    let best = this.spawnPoints[0], bd = -1;
-    for (const p of this.spawnPoints) { const d = Math.hypot(p.x - player.x, p.z - player.z); if (d > bd) { bd = d; best = p; } }
-    this.#respawn(z, best);
+    if (z.sleeper) {
+      if (Math.hypot(player.x - z.sleeper.pos.x, player.z - z.sleeper.pos.z) < 25 || !this.#spawnOk(z.sleeper.pos)) return;
+      return this.#respawn(z, z.sleeper.pos);
+    }
+    let best = null, bd = -1;
+    for (const p of this.spawnPoints) {
+      if (!this.#spawnOk(p)) continue;
+      const d = Math.hypot(p.x - player.x, p.z - player.z); if (d > bd) { bd = d; best = p; }
+    }
+    if (best) this.#respawn(z, best);
   }
 
   #respawn(z, at) {
-    z.hp = CFG.health; z.state = STATE.IDLE; z.timer = 0; z.target = null; z.rush = false; z.lastSeen = null;
-    z.flinch = 0; z.deadT = 0; z.unseen = 0; z.home.copy(at);
+    z.hp = z.cfg.health; z.state = z.sleeper ? STATE.SLEEP : STATE.IDLE; z.timer = 0; z.target = null; z.rush = false; z.lastSeen = null;
+    z.flinch = 0; z.deadT = 0; z.unseen = 0; z.home.copy(at); z.litT = 0; z.fly = null; z.screamCd = 0.6; z.screamT = 0;
+    if (z.sleeper) { z.yaw = z.sleeper.yaw; at = z.sleeper.pos; }
     z.mixer?.stopAllAction(); z.anim = null;
+    z.pos.copy(at);
     this.#place(z, at);
-    this.#play(z, 'Idle', 0);
+    this.#play(z, z.sleeper ? 'Sleep' : 'Idle', 0);
     this._hitDirty = true;
   }
 
@@ -290,6 +539,7 @@ export class ZombieManager {
     if (z.state === STATE.DEAD || z.flinch > 0) return;
     let name = 'Idle';
     if (z.state === STATE.ATTACK) name = 'Attack';
+    else if (z.state === STATE.SCREAM) name = 'Idle';
     else if (z.state === STATE.CHASE) name = 'Run';
     else if (z.state === STATE.INVESTIGATE) name = z.rush ? 'Run' : 'Shamble';
     else if (z.state === STATE.IDLE) name = z.target ? 'Shamble' : 'Idle';
@@ -298,7 +548,7 @@ export class ZombieManager {
 
   #syncAnimSpeed(z) {
     const a = z.actions[z.anim]; if (!a) return;
-    if (z.anim === 'Run') a.setEffectiveTimeScale(THREE.MathUtils.clamp(z.speed / RUN_REF, 0.6, 1.6));
+    if (z.anim === 'Run') a.setEffectiveTimeScale(THREE.MathUtils.clamp(z.speed / RUN_REF, 0.6, z.cfg.runClamp));
     else if (z.anim === 'Shamble') a.setEffectiveTimeScale(THREE.MathUtils.clamp(z.speed / SHAMBLE_REF, 0.5, 1.5) * (z.speed > 0 ? 1 : 0.3));
   }
 

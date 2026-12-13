@@ -1,4 +1,5 @@
-// main.js – Phase 1: world, HD lighting/atmosphere, first-person controller, starter .glb props
+// main.js – the game. Phase 4: imported by MainMenu.js only after the player presses Start / Continue,
+// with options on window.__GAME_OPTS = { quality, touch, continueSave }.
 import * as THREE from 'three';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
@@ -17,17 +18,30 @@ import { Particles } from './Particles.js';
 import { WeaponSystem } from './WeaponSystem.js';
 import { ZombieManager } from './ZombieManager.js';
 import { ScavengeSystem } from './ScavengeSystem.js';
+// Phase 3
+import { DayNightCycle } from './Environment.js';
+import { AudioDirector } from './AudioDirector.js';
+import { FlashlightSystem } from './FlashlightSystem.js';
+import { CommunityManager, TRAITS } from './CommunityManager.js';
+import { BaseManager, FACILITIES } from './BaseManager.js';
+// Phase 4
+import { VehicleSystem } from './VehicleSystem.js';
+import { OutpostSystem } from './OutpostSystem.js';
+import { SaveSystem, SaveManager } from './SaveSystem.js';
+import { MobileControls } from './MobileControls.js';
 
 // -------------------------------------------------------------------------------------
-// Quality presets  (?q=low | medium | high   – default high)
+// Quality presets – chosen in the Main Menu (or ?q=low|medium|high when main.js is opened directly)
 // -------------------------------------------------------------------------------------
 const PRESETS = {
-  low:    { shadow: 1024, grass: 14000, pines: 260, ao: false, msaa: 0, dpr: 1,   bloom: false, texSize: 512 },
-  medium: { shadow: 2048, grass: 30000, pines: 420, ao: false, msaa: 4, dpr: 1.5, bloom: true,  texSize: 1024 },
-  high:   { shadow: 2048, grass: 48000, pines: 600, ao: true,  msaa: 4, dpr: 2,   bloom: true,  texSize: 1024 },
+  low:    { shadow: 512,  softShadows: false, grass: 9000,  pines: 160, dust: 250, ao: false, msaa: 0, dpr: 1,   bloom: false, texSize: 512,  far: 240,  fogMul: 1.55, torchShadow: false, extraZombies: false },
+  medium: { shadow: 1024, softShadows: false, grass: 26000, pines: 380, dust: 600, ao: false, msaa: 2, dpr: 1.5, bloom: true,  texSize: 1024, far: 650,  fogMul: 1.15, torchShadow: false, extraZombies: true },
+  high:   { shadow: 2048, softShadows: true,  grass: 48000, pines: 600, dust: 900, ao: true,  msaa: 4, dpr: 2,   bloom: true,  texSize: 1024, far: 3000, fogMul: 1.0,  torchShadow: true,  extraZombies: true },
 };
-const qName = new URLSearchParams(location.search).get('q') ?? 'high';
+const OPTS = window.__GAME_OPTS ?? {};
+const qName = OPTS.quality ?? new URLSearchParams(location.search).get('q') ?? 'high';
 const Q = PRESETS[qName] ?? PRESETS.high;
+const TOUCH = !!OPTS.touch;
 
 // -------------------------------------------------------------------------------------
 // DOM / HUD
@@ -48,19 +62,20 @@ renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
-renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.enabled = Q.shadow > 0;
+renderer.shadowMap.type = Q.softShadows ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
 document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.05, 3000);
+const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.05, Q.far);   // draw distance by quality
+const SKY_R = Math.min(1000, Q.far * 0.85);
 
 // -------------------------------------------------------------------------------------
 // Atmosphere: golden-hour overcast sky shader, matching exponential fog
 // -------------------------------------------------------------------------------------
 const SUN_DIR = new THREE.Vector3(0.55, 0.24, -0.80).normalize();
 const FOG_COLOR = new THREE.Color(0x9c8a79);      // dusty, smoke-tinted haze
-scene.fog = new THREE.FogExp2(FOG_COLOR, 0.0105);
+scene.fog = new THREE.FogExp2(FOG_COLOR, 0.0105 * Q.fogMul);
 
 function makeSky() {
   const mat = new THREE.ShaderMaterial({
@@ -114,7 +129,7 @@ function makeSky() {
         #include <colorspace_fragment>
       }`,
   });
-  const sky = new THREE.Mesh(new THREE.SphereGeometry(1000, 48, 24), mat);
+  const sky = new THREE.Mesh(new THREE.SphereGeometry(SKY_R, 48, 24), mat);
   sky.frustumCulled = false; sky.renderOrder = -10; sky.name = 'Sky';
   return sky;
 }
@@ -138,7 +153,7 @@ scene.add(sky);
 const hemi = new THREE.HemisphereLight(0xb7c3cf, 0x4a3f33, 0.9);
 scene.add(hemi);
 
-const SHADOW_EXTENT = 38;
+const SHADOW_EXTENT = Q.shadow <= 512 ? 28 : 38;
 const sun = new THREE.DirectionalLight(0xffcf9a, 4.2);
 sun.castShadow = true;
 sun.shadow.mapSize.set(Q.shadow, Q.shadow);
@@ -152,6 +167,7 @@ scene.add(sun, sun.target);
 const _lr = new THREE.Vector3(), _lu = new THREE.Vector3(), _c = new THREE.Vector3();
 _lr.crossVectors(SUN_DIR, new THREE.Vector3(0, 1, 0)).normalize(); _lu.crossVectors(_lr, SUN_DIR).normalize();
 function updateSun(focus) {
+  _lr.crossVectors(SUN_DIR, new THREE.Vector3(0, 1, 0)).normalize(); _lu.crossVectors(_lr, SUN_DIR).normalize();
   const texel = (2 * SHADOW_EXTENT) / Q.shadow;
   const a = Math.round(focus.dot(_lr) / texel) * texel, b = Math.round(focus.dot(_lu) / texel) * texel, c = focus.dot(SUN_DIR);
   _c.copy(_lr).multiplyScalar(a).addScaledVector(_lu, b).addScaledVector(SUN_DIR, c);
@@ -206,6 +222,10 @@ composer.addPass(new OutputPass());
 const HOUSE = { x: -19, z: -8, ry: Math.PI / 2 };   // porch faces the road (+X)
 const ROAD_EDGE = 5.6;                                // where the driveway meets the shoulder
 addFlatPad(HOUSE.x, HOUSE.z, 8.5, 12);
+// Phase 4 locations
+const OUTPOST = { x: 16, z: -72, ry: -Math.PI / 2 };       // garage down the road, door facing the road
+const TRUCK = { x: -6.9, z: -11.4, yaw: 0.05 };              // parked by the driveway, nose toward the road
+addFlatPad(OUTPOST.x, OUTPOST.z, 7, 11);
 
 const env = new Environment(scene, { quality: Q, anisotropy: renderer.capabilities.getMaxAnisotropy(), onStatus: (m) => setStatus(m) });
 
@@ -221,7 +241,15 @@ scene.add(camera); // Phase 2: the crowbar viewmodel is parented to the camera
 
 // Phase 2 systems (created in boot)
 let game = null, hud = null, particles = null, zombies = null, weapon = null, scavenge = null;
-const ZOMBIE_SPAWNS = [[-4, 32], [12, -6], [-9, -24], [14, 26], [-27, 6], [-12, 16], [16, -30], [3, -42]];
+// Phase 3 systems
+const audio = new AudioDirector();
+let flashlight = null, dayNight = null, community = null, base = null;
+let paused = false;            // Community menu / KIA screen freeze the world
+const LOCKER_LOCAL = new THREE.Vector3(3.5, 0.56, 3.85);   // on the porch, right of the door
+const ZOMBIE_SPAWNS = [[-4, 32], [12, -6], [-9, -24], [14, 26], [-27, 6], [-12, 16], [16, -30], [3, -42],
+  [20, -62], [9, -80], [24, -80]];   // Phase 4: the last three guard the outpost
+if (!Q.extraZombies) ZOMBIE_SPAWNS.splice(3, 3);   // low quality: fewer walkers on the street
+let vehicle = null, outpost = null, saves = null, mobile = null;
 
 function rectOf(obj, pad = 0.2) {
   const b = new THREE.Box3().setFromObject(obj);
@@ -237,6 +265,9 @@ async function placeModels() {
     load(crateUrl), load(crateUrl), load(crateUrl),
     load(crateUrl), load(crateUrl), load(crateUrl), load(crateUrl),   // Phase 2: 4 more scavenge spots
   ]);
+  const locker = await load('./models/supply_locker.glb');              // Phase 3
+  setStatus('Loading models… truck & outpost', 0.82);
+  const [truck, shed] = await Promise.all([load('./models/pickup_truck.glb'), load('./models/outpost_shed.glb')]);   // Phase 4
 
   if (house) {
     const h = house.scene;
@@ -280,7 +311,18 @@ async function placeModels() {
   if (!house && !car && !crateA) {
     setStatus('Models failed to load – serve the folder over http (see README).');
   }
-  return { exclusions, crates, blockers: [house?.scene, car?.scene].filter(Boolean) };
+  if (locker && house) {   // Phase 3: deposit / character-swap station on the porch
+    const p = house.scene.localToWorld(LOCKER_LOCAL.clone());
+    locker.scene.position.copy(p); locker.scene.rotation.y = HOUSE.ry;
+    scene.add(locker.scene); locker.scene.updateMatrixWorld(true); controller.addColliders(locker.scene);
+  }
+  if (shed) {   // Phase 4 outpost building
+    const s = shed.scene;
+    s.position.set(OUTPOST.x, terrainHeight(OUTPOST.x, OUTPOST.z), OUTPOST.z); s.rotation.y = OUTPOST.ry;
+    scene.add(s); s.updateMatrixWorld(true); controller.addColliders(s); exclusions.push(rectOf(s, 0.3));
+  }
+  if (truck) { scene.add(truck.scene); exclusions.push({ x0: TRUCK.x - 3, x1: TRUCK.x + 3, z0: TRUCK.z - 3, z1: TRUCK.z + 3 }); }
+  return { exclusions, crates, blockers: [house?.scene, car?.scene, shed?.scene].filter(Boolean), house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene };
 }
 // -------------------------------------------------------------------------------------
 // Boot
@@ -290,7 +332,7 @@ async function boot() {
   await env.build();
   for (const r of env.colliderRoots) controller.addColliders(r);
   setStatus('Loading models…', 0.5);
-  const { exclusions, crates, blockers } = await placeModels();
+  const { exclusions, crates, blockers, house, car, locker, truck, shed } = await placeModels();
   setStatus('Growing grass…', 0.9);
   await new Promise((r) => requestAnimationFrame(r));
   env.buildGrass(exclusions);
@@ -307,11 +349,107 @@ async function boot() {
   scavenge = new ScavengeSystem({ camera, controller, game, hud, crates, weapon });
 
   game.addEventListener('damaged', () => weapon.addShake(0.7));
-  game.addEventListener('died', () => {
-    hud.showDeath(true); hud.prompt(null); hud.progress(0);
-    document.exitPointerLock?.();
+
+  // ---- Phase 3 ----------------------------------------------------------------------
+  setStatus('Gathering survivors…', 0.97);
+  dayNight = new DayNightCycle({ scene, sun, hemi, sky, sunDir: SUN_DIR, env, lengthSec: 600, startHour: 16.5, densityMul: Q.fogMul });
+  flashlight = new FlashlightSystem({ scene, camera, controller, audio, shadows: Q.torchShadow });
+  community = new CommunityManager({ game, controller, weapon });
+  base = new BaseManager({ game, community, controller, camera, hud, weapon, house, locker, audio });
+  for (const [k, n] of [['food', 4], ['meds', 1], ['materials', 4]]) game.addResource(k, n);   // starting stock
+  hud.setSurvivor(community.active);
+  community.addEventListener('switched', (e) => hud.setSurvivor(e.detail));
+
+  // sleepers: slumped against the car, on the porch, behind the house
+  if (car && house) {
+    const sleepers = [
+      { pos: car.localToWorld(new THREE.Vector3(0.4, 0, -1.3)), yaw: car.rotation.y + Math.PI },
+      { pos: house.localToWorld(new THREE.Vector3(-3.6, 0.56, 5.45)), yaw: HOUSE.ry + Math.PI },   // beside the porch crate
+      { pos: house.localToWorld(new THREE.Vector3(0.8, 0, -4.4)), yaw: HOUSE.ry + Math.PI },
+    ];
+    await zombies.addSleepers(sleepers);
+  }
+  zombies.isLit = (p) => flashlight.isLit(p);
+  zombies.onKill = () => community.addKill();
+  zombies.onJumpScare = (z, kind) => {
+    audio.stinger(); hud.scare(); weapon.addShake(1.15);
+    camera.fov -= 9; camera.updateProjectionMatrix();          // controller eases the FOV back
+    flashlight.flickerT = 0.45;
+    if (kind === 'ambush') hud.toast('AMBUSH!', true);
+  };
+  scavenge.onCrash = (c, ambush) => {
+    audio.crash();
+    if (ambush) setTimeout(() => { const d = new THREE.Vector3(); camera.getWorldDirection(d); zombies.ambush(controller.position, d); }, 350);
+  };
+  scavenge.onLoot = (kind) => { if (kind === 'rucksack') audio.rucksack(true); };
+  weapon.onSwing = () => audio.swing();
+  weapon.onHitZombie = (z, head) => audio.hitFlesh(head);
+  weapon.onHitWorld = () => audio.clang();
+  base.onOpenMenu = () => openMenu();
+  dayNight.addEventListener('newDay', (e) => {
+    game.day = e.detail;
+    const lines = base.onNewDay(e.detail);
+    hud.banner(`Day ${e.detail}`, lines);
   });
-  hud.dead.addEventListener('click', respawn);
+  dayNight.addEventListener('phase', (e) => {
+    if (e.detail === 'Dusk') hud.toast('The light is going. Get your flashlight ready (F).');
+    if (e.detail === 'Night') hud.toast('Night. They hunt by sound — and they can see your light.', true);
+  });
+
+  game.addEventListener('died', () => onSurvivorDied());
+
+  // ---- Phase 4 ----------------------------------------------------------------------
+  setStatus('Loading world… special infected', 0.985);
+  await zombies.addSpecial('sprinter', new THREE.Vector3(-22, 0, -42));
+  await zombies.addSpecial('screamer', new THREE.Vector3(6, 0, -58));
+  zombies.onLockOn = () => { hud.toast('Something fast is coming…', true); weapon.addShake(0.3); };
+  zombies.onScream = (z) => {
+    const d = Math.hypot(z.pos.x - controller.position.x, z.pos.z - controller.position.z);
+    const k = THREE.MathUtils.clamp(1 - d / 45, 0.25, 1);
+    hud.screamFx(k); weapon.addShake(0.9 * k);
+    hud.toast('A SCREAMER — the whole street heard that', true);
+  };
+  zombies.onLand = (z) => particles.splat(z.pos.x, z.pos.z, 1.1);
+
+  if (truck) {
+    vehicle = new VehicleSystem({ scene, model: truck, camera, controller, game, hud, audio, zombies, particles, heightAt: groundHeight, base });
+    vehicle.placeAt(TRUCK.x, TRUCK.z, TRUCK.yaw);
+    vehicle.fuel = 65;
+    hud.vehicle = vehicle;
+    vehicle.addEventListener('enter', () => { weapon.root.visible = false; controller.sprinting = false; flashlight.on && flashlight.toggle(); hud.prompt(null); hud.progress(0); });
+    vehicle.addEventListener('exit', () => {
+      weapon.root.visible = true;
+      // the E press that got us out must not also trigger the locker / crate / outpost next frame
+      for (const sys of [base, scavenge, outpost]) if (sys) sys._ePrev = true;
+      saves?.saveNow('vehicle');
+    });
+    vehicle.addEventListener('crash', (e) => weapon.addShake(Math.min(1, e.detail / 12)));
+    vehicle.addEventListener('roadkill', () => { weapon.addShake(0.45); weapon.hitStop = 0.05; community.addKill(); });
+    const busy = weapon.busy; weapon.busy = () => busy() || vehicle.driving;
+  }
+  if (shed) {
+    outpost = new OutpostSystem({ scene, model: shed, game, hud, zombies, controller, camera, base, audio, name: 'Route 9 Garage', cost: 6 });
+  }
+  saves = new SaveManager({ game, community, base, dayNight, scavenge, vehicle, outposts: outpost ? [outpost] : [], controller, hud });
+  base.addEventListener('deposit', () => saves.saveNow('deposit'));
+  base.addEventListener('upgraded', () => saves.saveNow('upgrade'));
+  outpost?.addEventListener('claimed', () => saves.saveNow('outpost'));
+  dayNight.addEventListener('newDay', () => saves.saveNow('dawn'));
+  if (OPTS.continueSave) {
+    setStatus('Loading world… restoring your community', 0.99);
+    if (!saves.apply(SaveSystem.load())) hud.toast('Save could not be restored — starting fresh');
+    else { zombies.resetAll(); hud.toast(`Welcome back, ${community.active.name}. Day ${dayNight.day}.`); }
+  }
+  if (TOUCH) {
+    mobile = new MobileControls({
+      controller, weapon, hud, vehicle,
+      onFlashlight: () => toggleLight(),
+      onMenu: () => (hud.menuOpen ? closeMenu() : openMenu()),
+    });
+    ui.overlay.querySelector('h2').textContent = 'Tap to play';
+    const go = ui.overlay.querySelector('.go'); if (go) go.textContent = '— Tap anywhere —';
+    const keys = ui.overlay.querySelector('.keys'); if (keys) keys.innerHTML = '<span>Left thumb</span><span>Move (push to the edge to sprint)</span><span>Right side</span><span>Drag to look</span><span>Buttons</span><span>Hit · torch · menu · Use/Search/Fast appear when you look at something</span>';
+  }
 
   // warm up: compile shaders + first shadow pass before showing the scene
   controller.update(0.016); updateSun(controller.position);
@@ -323,22 +461,95 @@ async function boot() {
   requestAnimationFrame(loop);
 }
 
-ui.overlay.addEventListener('click', () => controller.requestLock());
+ui.overlay.addEventListener('click', () => { audio.start(); controller.requestLock(); });
 controller.onLockChange = (locked) => {
-  ui.overlay.classList.toggle('hidden', locked);
+  const modal = hud?.menuOpen || kiaOpen;
+  ui.overlay.classList.toggle('hidden', locked || modal);
   ui.hud.classList.toggle('dim', !locked);
   hud?.setVisible(locked);
+  mobile?.setVisible(locked);
+  if (locked) audio.start();
 };
 
-function respawn() {
-  game.reset();
-  controller.position.set(SPAWN.x, groundHeight(SPAWN.x, SPAWN.z), SPAWN.z);
+/** F: headlights while driving, flashlight on foot */
+function toggleLight() {
+  if (vehicle?.driving) vehicle.toggleLights();
+  else flashlight?.toggle();
+}
+
+// ---- Phase 3: community menu, permadeath ---------------------------------------------
+let kiaOpen = false;
+
+function placeAtBase() {
+  const p = base.spawn;
+  controller.position.set(p.x, p.y, p.z);
+  controller.position.y = Math.max(groundHeight(p.x, p.z), 0.56);
   controller.velocity.set(0, 0, 0);
-  controller.yaw = SPAWN_YAW; controller.pitch = 0;
-  controller.stamina = controller.maxStamina; controller.exhausted = false;
+  controller.yaw = base.spawnYaw; controller.pitch = 0;
   controller._eyeY = controller.position.y + controller.eyeHeight;
+}
+
+function menuModel() {
+  return {
+    survivors: community.survivors, activeIndex: community.activeIndex,
+    canSwitch: (i) => community.canSwitch(i), maxHealth: (s) => community.maxHealth(s), maxStamina: (s) => community.maxStamina(s),
+    staminaBase: (s) => community.staminaBase(s), traits: TRAITS,
+    resources: game.resources, levels: base.levels, facilities: FACILITIES, forecast: base.upkeepForecast(),
+    atBase: base.atBase, rucksack: game.rucksack, durability: game.weaponDurability, day: dayNight.day,
+  };
+}
+
+function openMenu() {
+  if (!community || kiaOpen || game.dead) return;
+  paused = true; audio.ui();
+  hud.prompt(null); hud.progress(0);
+  const handlers = {
+    onSwitch: (i) => {
+      if (community.switchTo(i)) { if (vehicle?.driving) vehicle.exit(); placeAtBase(); hud.toast(`Now playing ${community.active.name}`); audio.ui(); }
+      hud.showBaseMenu(menuModel(), handlers);
+    },
+    onUpgrade: (id) => { const r = base.upgrade(id); if (!r.ok) hud.toast(r.why); hud.showBaseMenu(menuModel(), handlers); },
+    onClose: () => closeMenu(),
+  };
+  hud.showBaseMenu(menuModel(), handlers);
+  controller.releaseLock();
+}
+
+function closeMenu() {
+  hud.hideBaseMenu(); paused = false;
+  controller.requestLock();
+}
+
+function onSurvivorDied() {
+  const dead = community.active;
+  const left = community.markKIA(dayNight.day);
+  game.setRucksack(null);
+  if (vehicle?.driving) vehicle.exit();
+  // permadeath is saved immediately (no refresh-to-undo); a wiped community deletes the save
+  if (left.length) saves?.saveNow('kia'); else SaveSystem.clear();
+  kiaOpen = true;                       // world keeps running for a moment while the camera slumps
+  hud.prompt(null); hud.progress(0);
+  audio.stinger();
+  setTimeout(() => {
+    paused = true;
+    controller.releaseLock();
+    hud.showKIA(dead, {
+      day: dayNight.day,
+      survivors: left.map((s) => ({ ...s, idx: community.survivors.indexOf(s) })),
+      onPick: (i) => continueAs(i),
+      onRestart: () => { SaveSystem.clear(); location.reload(); },
+    });
+  }, 1400);
+}
+
+function continueAs(i) {
+  game.reset();
+  community.switchTo(i, { force: true });
+  placeAtBase();
   zombies.resetAll();
-  hud.showDeath(false);
+  hud.hideKIA(); kiaOpen = false; paused = false;
+  hud.toast(`${community.active.name} picks up where they left off`);
+  saves?.saveNow('switch');
   controller.requestLock();
 }
 
@@ -346,6 +557,16 @@ function respawn() {
 window.addEventListener('keydown', (e) => {
   if (e.code === 'BracketLeft') renderer.toneMappingExposure = Math.max(0.3, renderer.toneMappingExposure - 0.05);
   if (e.code === 'BracketRight') renderer.toneMappingExposure = Math.min(2.5, renderer.toneMappingExposure + 0.05);
+  // Phase 3 keys
+  if (e.code === 'Tab') {
+    e.preventDefault();
+    if (!community || kiaOpen) return;
+    if (hud.menuOpen) closeMenu(); else if (controller.enabled) openMenu();
+  }
+  if (e.code === 'KeyF' && flashlight && controller.enabled) toggleLight();
+  if (e.code === 'KeyC' && vehicle?.driving) vehicle.toggleCamera();
+  if (e.code === 'KeyR' && vehicle?.driving && !vehicle.refuel()) hud.toast(game.resources.fuel > 0 ? 'Tank is full' : 'No fuel cans');
+  if (e.code === 'KeyT' && dayNight && controller.enabled) { dayNight.skip(1); hud.toast(`Time skipped → ${dayNight.clock}`); }
   if (e.code === 'KeyH' && game && controller.enabled) {
     if (game.useMeds()) hud.toast('Patched up  +35 health');
     else hud.toast(game.resources.meds > 0 ? 'Already at full health' : 'No meds');
@@ -370,15 +591,36 @@ function loop() {
   const dt = Math.min(clock.getDelta(), 0.1), t = clock.elapsedTime;
 
   const ts = weapon ? weapon.timeScale : 1;          // hit-stop slows the world, not the player
-  if (!game?.dead) controller.update(dt);
+  const driving = !!vehicle?.driving;
+  if (paused) { /* menu or KIA screen: world frozen, keep rendering */ }
+  else if (driving) { /* VehicleSystem drives the camera */ }
+  else if (!game?.dead) controller.update(dt);
   else {                                               // bitten: slump to the ground
     camera.position.y += (controller.position.y + 0.35 - camera.position.y) * (1 - Math.exp(-3 * dt));
     camera.rotation.z += (0.7 - camera.rotation.z) * (1 - Math.exp(-2 * dt));
   }
+  vehicle?.update(dt, { paused });                     // Phase 4: driving / interaction / headlights
+  if (zombies) zombies.damageMul = driving ? 0.5 : 1;
   weapon?.update(dt);                                  // viewmodel + screen shake (after the camera is placed)
-  zombies?.update(dt * ts, controller.position);
-  scavenge?.update(dt);
-  particles?.update(dt * ts);
+  if (!paused) {
+    zombies?.update(dt * ts, controller.position);
+    if (!driving) scavenge?.update(dt);
+    particles?.update(dt * ts);
+    dayNight?.update(dt);
+  }
+  if (community && !paused) {
+    community.update(dt, { atBase: base.atBase, levels: base.levels });
+    if (!driving) base.update(dt, { paused }); else { controller.speedMul = 1; }
+    outpost?.update(dt, t, !driving);
+    saves?.update(dt);
+    // flashlight flickers when anything is close – sleepers included
+    let nearest = 99;
+    for (const z of zombies.zombies) if (z.state !== 'Dead') nearest = Math.min(nearest, Math.hypot(z.pos.x - controller.position.x, z.pos.z - controller.position.z));
+    flashlight.update(dt, THREE.MathUtils.clamp(1 - (nearest - 1.5) / 6, 0, 1), dayNight.night);
+    hud.info.flashlight = flashlight.on; hud.info.clock = dayNight.clock; hud.info.day = dayNight.day; hud.info.phase = dayNight.phase;
+    audio.night = dayNight.night;
+    audio.update(dt, camera, { zombies: zombies.zombies, healthFrac: game.health / 100, dead: game.dead });
+  }
   if (game) {
     if (controller.sprinting) {                        // sprinting footsteps are audible to nearby zombies
       sprintNoiseT -= dt;
@@ -386,6 +628,7 @@ function loop() {
     } else sprintNoiseT = 0;
     game.update(dt);
     hud.update(dt);
+    mobile?.update();
   }
   models.update(dt);
   env.update(dt, t, camera);

@@ -37,6 +37,10 @@ export class WeaponSystem {
     this.damage = 34;
     this.range = 2.2;
     this.busy = () => false;            // ScavengeSystem hooks this to block swings while searching
+    // Phase 3
+    this.damageMul = 1;                 // traits + Workshop level (set by BaseManager/CommunityManager)
+    this.wearPerHit = 1.6;              // durability lost per zombie hit (Mechanic halves it)
+    this.onSwing = null; this.onHitZombie = null; this.onHitWorld = null;   // audio hooks
 
     this.root = new THREE.Group();      // follows camera
     this.sway = new THREE.Group();      // look / walk sway
@@ -84,6 +88,7 @@ export class WeaponSystem {
     c._sinceSprint = 0;                 // delay regen like sprinting does
     if (c.stamina <= 0) c.exhausted = true;
     this.state = 'swing'; this.phase = 0; this.phaseT = 0; this.didHit = false;
+    this.onSwing?.();
     return true;
   }
 
@@ -141,7 +146,8 @@ export class WeaponSystem {
     const cam = this.camera;
     cam.getWorldPosition(this._org);
     cam.getWorldDirection(this._dir);
-    const dmgMul = this.tired ? 0.6 : 1;
+    const durability = this.game.weaponDurability ?? 100;
+    const dmgMul = (this.tired ? 0.6 : 1) * this.damageMul * (durability <= 0 ? 0.5 : 1);
     this._ray.set(this._org, this._dir); this._ray.far = this.range;
 
     // 1) precise ray against zombie body parts and world props
@@ -162,6 +168,7 @@ export class WeaponSystem {
       this.particles.sparkBurst(wh.point, n, 18);
       this.hitStop = 0.035; this.addShake(0.35);
       this.game.emitNoise(wh.point, 11, { loudness: 0.35, source: 'impact' });
+      this.onHitWorld?.();
     }
   }
 
@@ -173,5 +180,7 @@ export class WeaponSystem {
     this.hitStop = head ? 0.09 : 0.065;
     this.addShake(head ? 0.75 : 0.55);
     this.game.emitNoise(point, 7, { loudness: 0.25, source: 'melee' });
+    if (this.game.weaponDurability !== undefined) this.game.weaponDurability = Math.max(0, this.game.weaponDurability - this.wearPerHit);
+    this.onHitZombie?.(z, head);
   }
 }

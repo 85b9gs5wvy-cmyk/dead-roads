@@ -43,6 +43,7 @@ export class Environment {
     this.updatables = [];
     this.colliderRoots = []; // objects the player should collide with
     this.exclusions = [];    // xz rects where grass must not grow
+    this.lightLevel = 1;     // Phase 3: 1 = day, 0 = pitch-black night (set by DayNightCycle)
   }
 
   async build() {
@@ -384,13 +385,13 @@ export class Environment {
         p.s.position.set(base.x + p.jitter.x + y * 0.55 + Math.sin(t * 0.05 + p.t0) * 3, base.y + y, base.z + p.jitter.z - y * 0.15);
         const sc = 12 + a * 55; p.s.scale.set(sc, sc, 1);
         p.s.material.opacity = smoothstep(0, 0.08, a) * (1 - a) * 0.55;
-        const lit = 0.24 + 0.5 * a; p.s.material.color.setRGB(lit * 0.9, lit * 0.82, lit * 0.74);
+        const lit = (0.24 + 0.5 * a) * (0.06 + 0.94 * this.lightLevel); p.s.material.color.setRGB(lit * 0.9, lit * 0.82, lit * 0.74);
       }
     });
   }
 
   #dust() {
-    const N = 900, R = 14, H = 7;
+    const N = this.quality.dust ?? 900, R = 14, H = 7;
     const pos = new Float32Array(N * 3), seed = new Float32Array(N), r = rng(77);
     for (let i = 0; i < N; i++) { pos.set([(r() - 0.5) * 2 * R, r() * H, (r() - 0.5) * 2 * R], i * 3); seed[i] = r(); }
     const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -398,6 +399,7 @@ export class Environment {
     const pts = new THREE.Points(g, mat); pts.frustumCulled = false; pts.name = 'Dust';
     this.scene.add(pts);
     this.updatables.push((dt, t, cam) => {
+      mat.opacity = 0.08 + 0.47 * this.lightLevel;   // motes only catch light during the day
       const a = g.attributes.position;
       for (let i = 0; i < N; i++) {
         let x = a.getX(i) + (0.15 + Math.sin(t * 0.3 + seed[i] * 20) * 0.1) * dt;
@@ -497,5 +499,106 @@ export class Environment {
     inst.computeBoundingSphere?.();
     this.scene.add(inst);
     return placed;
+  }
+}
+
+
+// =====================================================================================
+// Phase 3 – Day → Dusk → Night cycle
+// =====================================================================================
+const C = (hex) => new THREE.Color(hex);
+// keyframes by clock hour; colours are sRGB hex (converted to linear by THREE.Color)
+const SKY_KEYS = [
+  { h: 0.0,  sun: 0.06, sunCol: C(0x8fa4d8), elev: 28, hemi: 0.03, hemiSky: C(0x2a3550), hemiGnd: C(0x0a0a0c), fog: C(0x05070b), den: 0.034, zen: C(0x010208), hor: C(0x05080f), glow: [0.10, 0.12, 0.2], env: 0.015, cloud: 0.6 },
+  { h: 5.0,  sun: 0.06, sunCol: C(0x8fa4d8), elev: 28, hemi: 0.03, hemiSky: C(0x2a3550), hemiGnd: C(0x0a0a0c), fog: C(0x05070b), den: 0.034, zen: C(0x010208), hor: C(0x05080f), glow: [0.10, 0.12, 0.2], env: 0.015, cloud: 0.6 },
+  { h: 6.0,  sun: 1.1,  sunCol: C(0xff9e6a), elev: 2,  hemi: 0.35, hemiSky: C(0x6c6f80), hemiGnd: C(0x2c2622), fog: C(0x4a4550), den: 0.016, zen: C(0x2a3140), hor: C(0x8a6a62), glow: [1.0, 0.5, 0.35], env: 0.2, cloud: 0.55 },
+  { h: 8.5,  sun: 3.3,  sunCol: C(0xffe2c0), elev: 22, hemi: 0.85, hemiSky: C(0xaebccb), hemiGnd: C(0x4a3f33), fog: C(0x8a8a86), den: 0.0105, zen: C(0x52637a), hor: C(0xa9a59a), glow: [1.0, 0.8, 0.6], env: 0.5, cloud: 0.5 },
+  { h: 13.0, sun: 3.8,  sunCol: C(0xfff0dc), elev: 38, hemi: 1.0,  hemiSky: C(0xb7c3cf), hemiGnd: C(0x4a3f33), fog: C(0x8f8e88), den: 0.0095, zen: C(0x4f6680), hor: C(0xb0aca0), glow: [1.0, 0.85, 0.7], env: 0.6, cloud: 0.5 },
+  { h: 17.5, sun: 4.2,  sunCol: C(0xffcf9a), elev: 14, hemi: 0.9,  hemiSky: C(0xb7c3cf), hemiGnd: C(0x4a3f33), fog: C(0x9c8a79), den: 0.0105, zen: C(0x4e5866), hor: C(0xc79f7c), glow: [1.0, 0.62, 0.33], env: 0.55, cloud: 0.52 },
+  { h: 19.3, sun: 0.9,  sunCol: C(0xff7a45), elev: 3,  hemi: 0.3,  hemiSky: C(0x5a5466), hemiGnd: C(0x231c18), fog: C(0x4b3a37), den: 0.015, zen: C(0x232838), hor: C(0x7a4a3a), glow: [1.0, 0.4, 0.2], env: 0.16, cloud: 0.55 },
+  { h: 20.6, sun: 0.06, sunCol: C(0x8fa4d8), elev: 28, hemi: 0.03, hemiSky: C(0x2a3550), hemiGnd: C(0x0a0a0c), fog: C(0x05070b), den: 0.034, zen: C(0x010208), hor: C(0x05080f), glow: [0.10, 0.12, 0.2], env: 0.015, cloud: 0.6 },
+  { h: 24.0, sun: 0.06, sunCol: C(0x8fa4d8), elev: 28, hemi: 0.03, hemiSky: C(0x2a3550), hemiGnd: C(0x0a0a0c), fog: C(0x05070b), den: 0.034, zen: C(0x010208), hor: C(0x05080f), glow: [0.10, 0.12, 0.2], env: 0.015, cloud: 0.6 },
+];
+
+/**
+ * Drives sun, hemisphere light, fog, sky shader and IBL intensity through a full day.
+ * Events: 'newDay' (at 06:00, detail = day number), 'phase' (detail = 'Day'|'Dusk'|'Night'|'Dawn').
+ */
+export class DayNightCycle extends EventTarget {
+  constructor({ scene, sun, hemi, sky, sunDir, env = null, lengthSec = 600, startHour = 16.5, densityMul = 1 }) {
+    super();
+    Object.assign(this, { scene, sun, hemi, sky, sunDir, env, lengthSec, densityMul });
+    this.hour = startHour;
+    this.day = 1;
+    this.paused = false;
+    const flat = new THREE.Vector3(sunDir.x, 0, sunDir.z).normalize();
+    this.azimuth = Math.atan2(flat.x, flat.z);
+    this.phase = this.#phaseOf(this.hour);
+    this._c = new THREE.Color();
+    this.apply();
+  }
+
+  get daylight() { return THREE.MathUtils.clamp(this.sun.intensity / 3.5, 0, 1); }
+  /** 0 by day, 1 in full darkness */
+  get night() { return 1 - smoothstep(0.02, 0.35, this.daylight); }
+  get clock() {
+    const h = Math.floor(this.hour), m = Math.floor((this.hour - h) * 60);
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+  }
+
+  #phaseOf(h) {
+    if (h >= 5 && h < 7) return 'Dawn';
+    if (h >= 7 && h < 18.5) return 'Day';
+    if (h >= 18.5 && h < 20.6) return 'Dusk';
+    return 'Night';
+  }
+
+  /** Jump the clock forward (debug key / sleeping). */
+  skip(hours) { this.#advance(hours); this.apply(); }
+
+  update(dt) {
+    if (this.paused) return;
+    this.#advance((dt / this.lengthSec) * 24);
+    this.apply();
+  }
+
+  #advance(hours) {
+    const before = this.hour;
+    this.hour += hours;
+    while (this.hour >= 24) this.hour -= 24;
+    // new day at dawn (06:00): one full day/night cycle has passed
+    const crossed = (before < 6 && (this.hour >= 6 || this.hour < before)) || (before >= 6 && this.hour >= 6 && this.hour < before);
+    if (crossed) { this.day++; this.dispatchEvent(new CustomEvent('newDay', { detail: this.day })); }
+    const ph = this.#phaseOf(this.hour);
+    if (ph !== this.phase) { this.phase = ph; this.dispatchEvent(new CustomEvent('phase', { detail: ph })); }
+  }
+
+  apply() {
+    const h = this.hour;
+    let i = 0; while (i < SKY_KEYS.length - 2 && SKY_KEYS[i + 1].h <= h) i++;
+    const a = SKY_KEYS[i], b = SKY_KEYS[i + 1];
+    const t = smoothstep(0, 1, (h - a.h) / Math.max(1e-6, b.h - a.h));
+    const L = (x, y) => x + (y - x) * t;
+
+    this.sun.intensity = L(a.sun, b.sun);
+    this.sun.color.copy(a.sunCol).lerp(b.sunCol, t);
+    const el = THREE.MathUtils.degToRad(L(a.elev, b.elev));
+    this.sunDir.set(Math.cos(el) * Math.sin(this.azimuth), Math.sin(el), Math.cos(el) * Math.cos(this.azimuth)).normalize();
+
+    this.hemi.intensity = L(a.hemi, b.hemi);
+    this.hemi.color.copy(a.hemiSky).lerp(b.hemiSky, t);
+    this.hemi.groundColor.copy(a.hemiGnd).lerp(b.hemiGnd, t);
+
+    const fog = this.scene.fog;
+    fog.color.copy(a.fog).lerp(b.fog, t);   // the sky shader shares this Color object
+    fog.density = L(a.den, b.den) * this.densityMul;   // Phase 4: low quality pulls the fog in
+
+    const u = this.sky.material.uniforms;
+    u.zenith.value.copy(a.zen).lerp(b.zen, t);
+    u.horizon.value.copy(a.hor).lerp(b.hor, t);
+    u.sunColor.value.setRGB(L(a.glow[0], b.glow[0]), L(a.glow[1], b.glow[1]), L(a.glow[2], b.glow[2]));
+    u.cloudCover.value = L(a.cloud, b.cloud);
+    this.scene.environmentIntensity = L(a.env, b.env);
+    if (this.env) this.env.lightLevel = this.daylight;
   }
 }

@@ -1,0 +1,135 @@
+// BaseManager.js – the safehouse as a home base:
+//   • supply locker (and front door) on the porch: deposit a rucksack (E) or open the Community & Base menu
+//   • 3 upgradeable facilities: Sleeping Area, Infirmary, Workshop (paid with Materials)
+//   • daily upkeep at dawn: Food per living survivor, Materials per facility level
+//   • rucksack weight: slower movement and faster stamina drain until deposited
+import * as THREE from 'three';
+
+export const FACILITIES = {
+  sleeping: {
+    name: 'Sleeping Area', costs: [4, 8, 14],
+    effects: ['Bedrolls on the floor', 'Cots: resting survivors recover Fatigue 75% faster', 'Bunks: 2.5× Fatigue recovery', 'Quiet room: 3.25× Fatigue recovery'],
+  },
+  infirmary: {
+    name: 'Infirmary', costs: [5, 9, 15],
+    effects: ['A first-aid box', 'Treats Trauma 2× faster · heals you while at base', 'Treats Trauma 3× faster', 'Treats Trauma 4× faster · strong healing at base'],
+  },
+  workshop: {
+    name: 'Workshop', costs: [4, 8, 14],
+    effects: ['A toolbox', 'Repairs the crowbar over time · +10% melee damage', 'Faster repairs · +20% melee damage', 'Fastest repairs · +30% melee damage'],
+  },
+};
+
+export class BaseManager extends EventTarget {
+  /**
+   * @param {object} o
+   * @param {GameState} o.game @param {CommunityManager} o.community @param {FirstPersonController} o.controller
+   * @param {THREE.Camera} o.camera @param {HUD} o.hud @param {WeaponSystem} o.weapon
+   * @param {THREE.Object3D} o.house safehouse root @param {THREE.Object3D|null} o.locker supply locker root
+   * @param {AudioDirector} [o.audio]
+   */
+  constructor({ game, community, controller, camera, hud, weapon, house, locker, audio = null }) {
+    super();
+    Object.assign(this, { game, community, controller, camera, hud, weapon, house, locker, audio });
+    this.levels = { sleeping: 0, infirmary: 0, workshop: 0 };
+    this.bonusFood = 0;            // Phase 4: claimed outposts deliver food each dawn
+    this.radius = 16;
+    this.onOpenMenu = null;
+    this.meshes = [];
+    this._ray = new THREE.Raycaster(); this._o = new THREE.Vector3(); this._d = new THREE.Vector3();
+    this._ePrev = false;
+
+    const register = (root, kind) => root?.traverse((o) => { if (o.isMesh) { o.userData.baseKind = kind; this.meshes.push(o); } });
+    register(locker, 'locker');
+    register(house?.getObjectByName('Door_NoCol'), 'door');
+
+    this.center = new THREE.Vector3(); if (house) house.getWorldPosition(this.center);
+    // where survivors come out when you switch / respawn: on the porch, facing the road
+    this.spawn = house ? house.localToWorld(new THREE.Vector3(0, 0.6, 4.9)) : new THREE.Vector3();
+    this.spawnYaw = house ? house.rotation.y + Math.PI : 0;
+  }
+
+  get atBase() {
+    const p = this.controller.position;
+    return Math.hypot(p.x - this.center.x, p.z - this.center.z) < this.radius;
+  }
+
+  // ---------------------------------------------------------------------------------
+  upkeepForecast() {
+    const food = this.community.living.length;
+    const materials = this.levels.sleeping + this.levels.infirmary + this.levels.workshop;
+    return { food, materials };
+  }
+
+  upgrade(id) {
+    const f = FACILITIES[id], lvl = this.levels[id];
+    if (!f || lvl >= 3) return { ok: false, why: 'Fully upgraded' };
+    const cost = f.costs[lvl];
+    if (this.game.resources.materials < cost) return { ok: false, why: `Needs ${cost} Materials` };
+    this.game.addResource('materials', -cost);
+    this.levels[id]++;
+    this.audio?.upgrade();
+    this.dispatchEvent(new CustomEvent('upgraded', { detail: { id, level: this.levels[id] } }));
+    return { ok: true };
+  }
+
+  /** Daily upkeep – call at dawn. Returns a short report. */
+  onNewDay(day) {
+    const need = this.upkeepForecast(), res = this.game.resources;
+    const lines = [`Day ${day} — upkeep: −${need.food} Food, −${need.materials} Materials`];
+    if (this.bonusFood > 0) { this.game.addResource('food', this.bonusFood); lines.push(`Outposts delivered +${this.bonusFood} Food`); }
+    const foodShort = res.food < need.food, matShort = res.materials < need.materials;
+    this.game.addResource('food', -Math.min(res.food, need.food));
+    this.game.addResource('materials', -Math.min(res.materials, need.materials));
+    if (foodShort) {
+      for (const s of this.community.living) { s.fatigue = Math.min(60, s.fatigue + 15); s.trauma = Math.min(60, s.trauma + 8); }
+      lines.push('Not enough food — everyone is weaker today');
+    }
+    if (matShort) {
+      const worst = Object.entries(this.levels).sort((a, b) => b[1] - a[1])[0];
+      if (worst && worst[1] > 0) { this.levels[worst[0]]--; lines.push(`${FACILITIES[worst[0]].name} fell into disrepair`); }
+    }
+    this.dispatchEvent(new CustomEvent('upkeep', { detail: { day, lines, foodShort, matShort } }));
+    return lines;
+  }
+
+  depositRucksack() {
+    const r = this.game.rucksack; if (!r) return false;
+    this.game.addResource(r.type, r.amount);
+    this.game.setRucksack(null);
+    this.audio?.rucksack(false);
+    this.hud.toast(`Stored ${r.amount} ${r.label} in the locker`);
+    this.dispatchEvent(new CustomEvent('deposit', { detail: r }));   // Phase 4: triggers a save
+    return true;
+  }
+
+  // ---------------------------------------------------------------------------------
+  update(dt, { paused = false } = {}) {
+    const c = this.controller, g = this.game, m = this.community.mods();
+    // rucksack weight + trait modifiers
+    const heavy = !!g.rucksack;
+    c.speedMul = (heavy ? 0.72 : 1) * m.speed;
+    c.drainMul = (heavy ? 1.7 : 1) * m.drain;
+    // workshop: repairs + melee bonus
+    this.weapon.damageMul = m.damage * (1 + 0.1 * this.levels.workshop);
+    if (this.levels.workshop > 0 && g.weaponDurability < 100) g.weaponDurability = Math.min(100, g.weaponDurability + dt * 0.25 * this.levels.workshop * m.repair);
+    // infirmary heals the active survivor while home
+    const home = this.atBase;
+    if (home && this.levels.infirmary > 0 && !g.dead) g.health = Math.min(g.maxHealth, g.health + dt * 0.35 * this.levels.infirmary);
+
+    if (paused || !c.enabled || g.dead) { this._ePrev = c.keys.has('KeyE'); return; }
+    // look at the locker / door
+    this.camera.getWorldPosition(this._o); this.camera.getWorldDirection(this._d);
+    this._ray.set(this._o, this._d); this._ray.far = 2.8;
+    const hit = this.meshes.length ? this._ray.intersectObjects(this.meshes, false)[0] : null;
+    const e = c.keys.has('KeyE'), pressed = e && !this._ePrev; this._ePrev = e;
+    if (!hit) return;
+    if (g.rucksack) {
+      this.hud.prompt(`<kbd>E</kbd> — deposit ${g.rucksack.label} rucksack ×${g.rucksack.amount}`, 'Stock goes to the community stockpile', 'interact');
+      if (pressed) this.depositRucksack();
+    } else {
+      this.hud.prompt(`<kbd>E</kbd> — Community &amp; Base`, 'Switch survivors · upgrade facilities · also <kbd>Tab</kbd>', 'interact');
+      if (pressed) this.onOpenMenu?.();
+    }
+  }
+}

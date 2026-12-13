@@ -1,12 +1,15 @@
 // ScavengeSystem.js – look at a supply crate and hold E to search it.
 //   Hold E            : slow & silent, 4 s
 //   Hold Shift + E    : fast, 1.5 s, 35 % chance of a loud crash -> NoiseEvent that makes zombies rush the crate
+// Phase 3: crates can hold a heavy Rucksack (carry it home to the safehouse locker), and a crash can
+//          trigger an immediate close-range ambush (onCrash hook -> ZombieManager.ambush).
 import * as THREE from 'three';
 
 const LOOT_TABLE = [
-  { type: 'food', label: 'Food', weight: 45 },
-  { type: 'meds', label: 'Meds', weight: 22 },
-  { type: 'materials', label: 'Materials', weight: 33 },
+  { type: 'food', label: 'Food', weight: 40 },
+  { type: 'meds', label: 'Meds', weight: 20 },
+  { type: 'materials', label: 'Materials', weight: 30 },
+  { type: 'fuel', label: 'Fuel', weight: 12 },        // Phase 4: for the pickup
 ];
 
 export class ScavengeSystem {
@@ -26,6 +29,11 @@ export class ScavengeSystem {
     this.fastTime = 1.5;
     this.crashChance = 0.35;
     this.crashRadius = 32;
+    this.rucksackChance = 0.4;     // Phase 3
+    this.ambushChance = 0.55;      // Phase 3: chance a crash also springs an ambush
+    this.onCrash = null;           // (container, ambush:boolean) => void
+    this.onLoot = null;            // (kind) => void   – audio hooks
+    this._ePrev = false;
     this.containers = [];
     this.meshes = [];
     this._ray = new THREE.Raycaster();
@@ -37,7 +45,7 @@ export class ScavengeSystem {
 
   add(object) {
     const box = new THREE.Box3().setFromObject(object);
-    const c = { object, searched: false, center: box.getCenter(new THREE.Vector3()), lid: object.getObjectByName('Lid') };
+    const c = { object, searched: false, center: box.getCenter(new THREE.Vector3()), lid: object.getObjectByName('Lid'), rucksack: null };
     object.traverse((o) => { if (o.isMesh) { o.userData.container = c; this.meshes.push(o); } });
     this.containers.push(c);
     return c;
@@ -55,14 +63,23 @@ export class ScavengeSystem {
     const ok = this.controller.enabled && !this.game.dead && !(this.weapon?.swinging);
     const target = ok ? this.#target() : null;
 
-    if (!target) { this.#cancel(); this.hud.prompt(null); return; }
-    if (target.searched) { this.#cancel(); this.hud.prompt('Empty', 'Already searched'); return; }
-
     const holdingE = k.has('KeyE');
+    const pressedE = holdingE && !this._ePrev; this._ePrev = holdingE;
+    if (!target) { this.#cancel(); this.hud.prompt(null); return; }
+    if (target.searched) {
+      this.#cancel();
+      if (target.rucksack) {   // a rucksack left behind because your hands were full
+        const r = target.rucksack, label = `${r.label} rucksack ×${r.amount}`;
+        if (this.game.rucksack) this.hud.prompt(label, 'Hands full — drop your rucksack at the safehouse first');
+        else { this.hud.prompt(`<kbd>E</kbd> — take ${label}`, 'Heavy: slows you down until deposited at the safehouse', 'interact'); if (pressedE) this.#takeRucksack(target); }
+      } else this.hud.prompt('Empty', 'Already searched');
+      return;
+    }
+
     const shift = k.has('ShiftLeft') || k.has('ShiftRight');
     if (!holdingE) {
       this.#cancel();
-      this.hud.prompt('<kbd>E</kbd> hold — search quietly', '<kbd>Shift</kbd>+<kbd>E</kbd> — fast search (noisy)');
+      this.hud.prompt('<kbd>E</kbd> hold — search quietly', '<kbd>Shift</kbd>+<kbd>E</kbd> — fast search (noisy)', 'crate');
       return;
     }
     if (this.active !== target) { this.active = target; this.progress = 0; this.mode = shift ? 'fast' : 'slow'; }
@@ -70,7 +87,7 @@ export class ScavengeSystem {
     const dur = this.mode === 'fast' ? this.fastTime : this.slowTime;
     this.progress += dt / dur;
     this.hud.progress(this.progress, this.mode === 'fast');
-    this.hud.prompt(this.mode === 'fast' ? 'Searching fast…' : 'Searching quietly…', this.mode === 'fast' ? 'careful — you might knock something over' : 'release E to stop');
+    this.hud.prompt(this.mode === 'fast' ? 'Searching fast…' : 'Searching quietly…', this.mode === 'fast' ? 'careful — you might knock something over' : 'release E to stop', 'crate');
     if (this.progress >= 1) this.#complete(target, this.mode);
   }
 
@@ -97,12 +114,41 @@ export class ScavengeSystem {
     }
     // pop the lid open so searched crates read at a glance
     if (c.lid) { c.lid.rotation.x = -0.55; c.lid.position.set(0, 0.12, -0.02); }
+    this.onLoot?.('items');
+
+    // Phase 3: a heavy rucksack of one resource type
+    if (Math.random() < this.rucksackChance) {
+      const pick = this.#roll();
+      const small = pick.type === 'meds' || pick.type === 'fuel';
+      c.rucksack = { type: pick.type, label: pick.label, amount: small ? 3 + Math.floor(Math.random() * 2) : 5 + Math.floor(Math.random() * 4) };
+      if (!this.game.rucksack) this.#takeRucksack(c);
+      else this.hud.toast(`Found a ${pick.label} rucksack — hands full, come back for it`);
+    }
 
     if (mode === 'fast' && Math.random() < this.crashChance) {
       this.game.emitNoise(c.center, this.crashRadius, { loudness: 1, source: 'crash' });
       this.hud.toast('CRASH! That was loud…', true);
       this.weapon?.addShake(0.6);
+      const ambush = Math.random() < this.ambushChance;
+      this.onCrash?.(c, ambush);
     }
+  }
+
+  #takeRucksack(c) {
+    const r = c.rucksack; c.rucksack = null;
+    this.game.setRucksack({ type: r.type, label: r.label, amount: r.amount });
+    this.hud.toast(`Picked up ${r.label} rucksack ×${r.amount} — get it home`);
+    this.onLoot?.('rucksack');
+  }
+
+  /** Phase 4 save/load: [{s: searched(0|1), r: rucksack|null}] in container order */
+  serialize() { return this.containers.map((c) => ({ s: c.searched ? 1 : 0, r: c.rucksack })); }
+  restore(list = []) {
+    list.forEach((d, i) => {
+      const c = this.containers[i]; if (!c || !d) return;
+      c.searched = !!d.s; c.rucksack = d.r ?? null;
+      if (c.searched && c.lid) { c.lid.rotation.x = -0.55; c.lid.position.set(0, 0.12, -0.02); }
+    });
   }
 
   #roll() {

@@ -23,8 +23,13 @@ export class NoiseEvent {
 export class GameState extends EventTarget {
   constructor() {
     super();
-    this.maxHealth = 100;
-    this.resources = { food: 0, meds: 0, materials: 0 };
+    this.maxHealth = 100;          // Phase 3: lowered by the active survivor's Trauma (CommunityManager)
+    this.resources = { food: 0, meds: 0, materials: 0, fuel: 0 };   // community stockpile (fuel: Phase 4)
+    // Phase 3
+    this.rucksack = null;          // { type, amount } while carrying a heavy rucksack
+    this.weaponDurability = 100;   // crowbar condition, repaired by the Workshop
+    this.day = 1;
+    this.healMul = 1;              // Medic trait boosts meds
     this.reset();
   }
 
@@ -65,9 +70,29 @@ export class GameState extends EventTarget {
   /** Spend one Meds to heal. Returns true if used. */
   useMeds() {
     if (this.dead || this.resources.meds <= 0 || this.health >= this.maxHealth) return false;
-    this.resources.meds--; this.heal(35);
+    this.resources.meds--; this.heal(35 * this.healMul);
     this.dispatchEvent(new CustomEvent('resources', { detail: { type: 'meds', n: -1, resources: { ...this.resources } } }));
     return true;
+  }
+
+  // ---- Phase 3 ----------------------------------------------------------------------
+  setRucksack(r) {
+    this.rucksack = r;
+    this.dispatchEvent(new CustomEvent('rucksack', { detail: r }));
+  }
+
+  /** Phase 4: replace the whole stockpile (save/load) and refresh listeners. */
+  setResources(r) {
+    for (const k of Object.keys(this.resources)) {
+      this.resources[k] = r?.[k] ?? 0;
+      this.dispatchEvent(new CustomEvent('resources', { detail: { type: k, n: 0, resources: { ...this.resources } } }));
+    }
+  }
+
+  /** Raise or lower the health cap (Trauma). Health never exceeds the cap. */
+  setMaxHealth(v) {
+    this.maxHealth = v;
+    if (this.health > v) this.health = v;
   }
 
   update(dt) {
