@@ -12,15 +12,15 @@ import { FirstPersonController } from './FirstPersonController.js';
 import { Environment, terrainHeight, groundHeight, addFlatPad } from './Environment.js';
 
 // -------------------------------------------------------------------------------------
-// Quality presets  (?q=low | medium | high   – default high)
+// Quality presets  (?q=low | medium | high   – default medium for reliability)
 // -------------------------------------------------------------------------------------
 const PRESETS = {
   low:    { shadow: 1024, grass: 14000, pines: 260, ao: false, msaa: 0, dpr: 1,   bloom: false, texSize: 512 },
   medium: { shadow: 2048, grass: 30000, pines: 420, ao: false, msaa: 4, dpr: 1.5, bloom: true,  texSize: 1024 },
   high:   { shadow: 2048, grass: 48000, pines: 600, ao: true,  msaa: 4, dpr: 2,   bloom: true,  texSize: 1024 },
 };
-const qName = new URLSearchParams(location.search).get('q') ?? 'high';
-const Q = PRESETS[qName] ?? PRESETS.high;
+const qName = new URLSearchParams(location.search).get('q') ?? 'medium';
+const Q = PRESETS[qName] ?? PRESETS.medium;
 
 // -------------------------------------------------------------------------------------
 // DOM / HUD
@@ -30,7 +30,7 @@ const ui = {
   loading: $('loading'), status: $('load-status'), bar: $('load-bar'),
   overlay: $('overlay'), hud: $('hud'), stamina: $('stamina'), staminaFill: $('stamina-fill'), fps: $('fps'),
 };
-const setStatus = (msg, frac) => { ui.status.textContent = msg; if (frac !== undefined) ui.bar.style.width = `${Math.round(frac * 100)}%`; };
+const setStatus = (msg, frac) => { if (ui.status) ui.status.textContent = msg; if (frac !== undefined && ui.bar) ui.bar.style.width = `${Math.round(frac * 100)}%`; };
 
 // -------------------------------------------------------------------------------------
 // Renderer
@@ -97,11 +97,11 @@ function makeSky() {
           float n2 = fbm(uv + sunDir.xz * 0.08);
           float lit = clamp((n - n2) * 5.0 + 0.45, 0.0, 1.0);
           vec3 cloud = mix(vec3(0.17, 0.155, 0.15), vec3(0.78, 0.60, 0.46), lit) * (0.55 + 0.45 * h);
-          cloud += sunColor * pow(sd, 7.0) * 0.9 * (1.0 - cover * 0.6);   // silver lining near the sun
+          cloud += sunColor * pow(sd, 7.0) * 0.9 * (1.0 - cover * 0.6);
           col = mix(col, cloud, cover);
         }
-        col += sunColor * smoothstep(0.99935, 0.99970, sd) * 20.0 * (1.0 - cover * 0.85); // HDR sun disc -> bloom
-        col = mix(fogColor, col, smoothstep(-0.03, 0.16, y));               // seamless horizon into fog
+        col += sunColor * smoothstep(0.99935, 0.99970, sd) * 20.0 * (1.0 - cover * 0.85);
+        col = mix(fogColor, col, smoothstep(-0.03, 0.16, y));
         gl_FragColor = vec4(col, 1.0);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
@@ -141,7 +141,6 @@ sun.shadow.bias = -0.00025;
 sun.shadow.normalBias = 0.035;
 scene.add(sun, sun.target);
 
-// keep the shadow frustum centred on the player, snapped to whole shadow texels (no shimmer)
 const _lr = new THREE.Vector3(), _lu = new THREE.Vector3(), _c = new THREE.Vector3();
 _lr.crossVectors(SUN_DIR, new THREE.Vector3(0, 1, 0)).normalize(); _lu.crossVectors(_lr, SUN_DIR).normalize();
 function updateSun(focus) {
@@ -153,7 +152,7 @@ function updateSun(focus) {
 }
 
 // -------------------------------------------------------------------------------------
-// Post-processing: MSAA HDR target -> GTAO -> bloom -> grade/vignette/grain -> ACES output
+// Post-processing
 // -------------------------------------------------------------------------------------
 const rt = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, { type: THREE.HalfFloatType, samples: Q.msaa });
 const composer = new EffectComposer(renderer, rt);
@@ -182,11 +181,11 @@ const gradePass = new ShaderPass({
     void main() {
       vec3 c = texture2D(tDiffuse, vUv).rgb;
       float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-      c = mix(vec3(l), c, 0.84);                                                   // muted, post-collapse palette
-      c *= mix(vec3(0.90, 0.97, 1.04), vec3(1.05, 1.0, 0.90), smoothstep(0.02, 0.6, l)); // teal shadows / warm highlights
-      vec2 q = vUv - 0.5; c *= 1.0 - dot(q, q) * 0.85;                             // vignette
+      c = mix(vec3(l), c, 0.84);
+      c *= mix(vec3(0.90, 0.97, 1.04), vec3(1.05, 1.0, 0.90), smoothstep(0.02, 0.6, l));
+      vec2 q = vUv - 0.5; c *= 1.0 - dot(q, q) * 0.85;
       float g = fract(sin(dot(vUv * res + fract(time) * 917.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-      c += g * 0.016 * (0.25 + l);                                                 // film grain
+      c += g * 0.016 * (0.25 + l);
       gl_FragColor = vec4(max(c, 0.0), 1.0);
     }`,
 });
@@ -196,8 +195,8 @@ composer.addPass(new OutputPass());
 // -------------------------------------------------------------------------------------
 // World + models
 // -------------------------------------------------------------------------------------
-const HOUSE = { x: -19, z: -8, ry: Math.PI / 2 };   // porch faces the road (+X)
-const ROAD_EDGE = 5.6;                                // where the driveway meets the shoulder
+const HOUSE = { x: -19, z: -8, ry: Math.PI / 2 };
+const ROAD_EDGE = 5.6;
 addFlatPad(HOUSE.x, HOUSE.z, 8.5, 12);
 
 const env = new Environment(scene, { quality: Q, anisotropy: renderer.capabilities.getMaxAnisotropy(), onStatus: (m) => setStatus(m) });
@@ -219,8 +218,11 @@ async function placeModels() {
   const exclusions = [];
   const load = (url) => models.load(url).catch((e) => { console.error(`Could not load ${url}`, e); return null; });
   const [house, car, crateA, crateB, crateC] = await Promise.all([
-    load('./models/safehouse.glb'), load('./models/rusted_car.glb'),
-    load('./models/supply_crate.glb'), load('./models/supply_crate.glb'), load('./models/supply_crate.glb'),
+    load('./models/safehouse.glb'),
+    load('./models/rusted_car.glb'),
+    load('./models/supply_crate.glb'),
+    load('./models/supply_crate.glb'),
+    load('./models/supply_crate.glb'),
   ]);
 
   if (house) {
@@ -228,13 +230,12 @@ async function placeModels() {
     h.position.set(HOUSE.x, terrainHeight(HOUSE.x, HOUSE.z), HOUSE.z); h.rotation.y = HOUSE.ry;
     scene.add(h); h.updateMatrixWorld(true);
     controller.addColliders(h); exclusions.push(rectOf(h, 0.1));
-    // dirt driveway from the road to the porch steps
     const steps = h.localToWorld(new THREE.Vector3(0, 0, 7.0));
     env.addDriveway(-ROAD_EDGE, steps.x, steps.z, 1.25);
   }
   if (car) {
     const c = car.scene;
-    c.position.set(5.5, terrainHeight(5.5, 4), 4); c.rotation.y = Math.PI / 2 - 0.36; // nosed toward the ditch
+    c.position.set(5.5, terrainHeight(5.5, 4), 4); c.rotation.y = Math.PI / 2 - 0.36;
     scene.add(c); c.updateMatrixWorld(true);
     controller.addColliders(c); exclusions.push(rectOf(c, 0.0));
   }
@@ -255,9 +256,7 @@ async function placeModels() {
   }
   return exclusions;
 }
-// -------------------------------------------------------------------------------------
-// Boot
-// -------------------------------------------------------------------------------------
+
 async function boot() {
   setStatus('Generating procedural textures…', 0.05);
   await env.build();
@@ -268,7 +267,6 @@ async function boot() {
   await new Promise((r) => requestAnimationFrame(r));
   env.buildGrass(exclusions);
 
-  // warm up: compile shaders + first shadow pass before showing the scene
   controller.update(0.016); updateSun(controller.position);
   renderer.compile(scene, camera);
   composer.render();
@@ -284,7 +282,6 @@ controller.onLockChange = (locked) => {
   ui.hud.classList.toggle('dim', !locked);
 };
 
-// exposure tweak while tuning:  [  and  ]
 window.addEventListener('keydown', (e) => {
   if (e.code === 'BracketLeft') renderer.toneMappingExposure = Math.max(0.3, renderer.toneMappingExposure - 0.05);
   if (e.code === 'BracketRight') renderer.toneMappingExposure = Math.min(2.5, renderer.toneMappingExposure + 0.05);
@@ -298,9 +295,6 @@ window.addEventListener('resize', () => {
 });
 gradePass.uniforms.res.value.set(window.innerWidth, window.innerHeight);
 
-// -------------------------------------------------------------------------------------
-// Loop
-// -------------------------------------------------------------------------------------
 const clock = new THREE.Clock();
 let fpsAcc = 0, fpsFrames = 0;
 function loop() {
@@ -315,7 +309,6 @@ function loop() {
   sky.material.uniforms.time.value = t;
   gradePass.uniforms.time.value = t;
 
-  // HUD: stamina bar fades out when full
   const s = controller.staminaFraction;
   ui.staminaFill.style.transform = `scaleX(${s})`;
   ui.stamina.classList.toggle('full', s > 0.995 && !controller.sprinting);
