@@ -12,17 +12,45 @@ export function detectTouch() {
   return !!(coarse || (noHover && navigator.maxTouchPoints > 0));
 }
 
+function tierForScale(scale) {
+  const s = Math.max(0, Math.min(100, Number(scale) || 0));
+  if (s <= 20) return 'ultralow';
+  if (s <= 45) return 'low';
+  if (s <= 75) return 'medium';
+  return 'high';
+}
+
+function tierLabel(tier) {
+  return { ultralow: 'Ultra Low', low: 'Low', medium: 'Medium', high: 'High' }[tier] ?? 'Low';
+}
+
 function loadSettings() {
   const touch = detectTouch();
-  const def = { quality: touch ? 'low' : 'high', controls: 'auto' };
-  try { return { ...def, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}') }; } catch { return def; }
+  const def = { qualityScale: touch ? 15 : 100, quality: touch ? 'ultralow' : 'high', controls: 'auto' };
+  try {
+    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
+    const merged = { ...def, ...saved };
+    // Migrate older saved settings that didn't have a numeric slider value yet
+    if (typeof saved.qualityScale !== 'number') {
+      const map = { ultralow: 15, low: touch ? 15 : 35, medium: 60, high: 100 };
+      merged.qualityScale = map[saved.quality] ?? def.qualityScale;
+    }
+    merged.quality = tierForScale(merged.qualityScale);
+    return merged;
+  } catch {
+    return def;
+  }
 }
-function saveSettings(s) { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch { /* ignore */ } }
+
+function saveSettings(s) {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch { /* ignore */ }
+}
 
 const QUALITY_INFO = {
-  low: 'Pixel ratio 1 · 512 px shadows · close fog & short draw distance · no post-processing. Best for phones.',
-  medium: 'Pixel ratio up to 1.5 · 1024 px shadows · medium draw distance · half-res bloom, film grain & lens effects.',
-  high: 'Pixel ratio up to 2 · 2048 px soft shadows · full draw distance · ambient occlusion · bloom & lens effects · flashlight shadows.',
+  ultralow: '256 px textures · strips heavy PBR maps · no shadows or reflections · short draw distance. Prevents mobile crashes.',
+  low: '512 px textures · 512 px shadows · close fog & short draw distance · no post-processing. Light mobile mode.',
+  medium: 'Balanced resolution & draw distance · 1024 px shadows · half-res bloom, film grain & lens effects.',
+  high: 'Full 1024 px PBR detail & reflections · 2048 px soft shadows · full draw distance · ambient occlusion & bloom.',
 };
 
 const CSS = `
@@ -37,7 +65,7 @@ const CSS = `
 #mainmenu .grain { position: absolute; inset: 0; pointer-events: none; opacity: .08; mix-blend-mode: overlay;
   background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>"); }
 #mainmenu .vignette { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at center, transparent 40%, rgba(0,0,0,.85) 100%); }
-#mainmenu .wrap { position: relative; width: min(560px, 92vw); max-height: 96vh; overflow: auto; display: grid; gap: 22px; padding: 10px; }
+#mainmenu .wrap { position: relative; width: min(560px, 92vw); max-height: 96vh; overflow: auto; display: grid; gap: 20px; padding: 10px; }
 #mainmenu h1 { margin: 0; font-size: clamp(36px, 8vw, 74px); font-weight: 900; letter-spacing: .3em; text-transform: uppercase; text-align: center;
   text-shadow: 0 0 40px rgba(201,162,92,.25), 0 3px 0 #000; animation: mmflicker 7s infinite; }
 @keyframes mmflicker { 0%, 93%, 100% { opacity: 1; } 94% { opacity: .55; } 95% { opacity: 1; } 97% { opacity: .7; } }
@@ -50,7 +78,16 @@ const CSS = `
 #mainmenu button.big.warn { border-left-color: #c8432f; }
 #mainmenu button.big.guide { border-left-color: rgba(233,225,210,.45); }
 #mainmenu .group { display: grid; gap: 8px; }
+#mainmenu .label-row { display: flex; justify-content: space-between; align-items: baseline; }
 #mainmenu .label { font-size: 10px; letter-spacing: .35em; text-transform: uppercase; color: #c9a25c; }
+#mainmenu .qval { font: 700 11px ui-monospace, monospace; letter-spacing: .14em; text-transform: uppercase; color: #fff; }
+#mainmenu .slider-box { display: grid; gap: 6px; padding: 10px 12px; background: rgba(233,225,210,.04); border: 1px solid rgba(233,225,210,.18); }
+#mainmenu input[type="range"] { -webkit-appearance: none; appearance: none; width: 100%; height: 6px; background: rgba(233,225,210,.18); outline: none; cursor: pointer; border-radius: 3px; }
+#mainmenu input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; appearance: none; width: 20px; height: 20px; border-radius: 50%; background: #c9a25c; border: 2px solid #15110e; box-shadow: 0 0 8px rgba(0,0,0,.7); cursor: pointer; }
+#mainmenu input[type="range"]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 50%; background: #c9a25c; border: 2px solid #15110e; box-shadow: 0 0 8px rgba(0,0,0,.7); cursor: pointer; }
+#mainmenu .ticks { display: flex; justify-content: space-between; gap: 4px; }
+#mainmenu .ticks button { cursor: pointer; background: none; border: 0; padding: 2px 4px; font: 600 10px "Segoe UI", system-ui, sans-serif; letter-spacing: .12em; text-transform: uppercase; color: rgba(233,225,210,.55); }
+#mainmenu .ticks button.on { color: #c9a25c; }
 #mainmenu .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid rgba(233,225,210,.18); }
 #mainmenu .seg button { cursor: pointer; padding: 10px 6px; background: transparent; color: rgba(233,225,210,.7); border: 0; border-right: 1px solid rgba(233,225,210,.12);
   font: 600 11px "Segoe UI", system-ui, sans-serif; letter-spacing: .2em; text-transform: uppercase; }
@@ -85,6 +122,9 @@ function build() {
 
   const render = () => {
     const peek = SaveSystem.peek();
+    const scale = settings.qualityScale;
+    const tier = tierForScale(scale);
+
     el.innerHTML = `
       <div class="fog"></div><div class="fog b"></div><div class="grain"></div><div class="vignette"></div>
       <div class="wrap">
@@ -95,14 +135,50 @@ function build() {
           <button class="big ${peek ? 'warn' : ''}" data-act="new">New Game<small>${peek ? 'Starts a fresh community — your current save will be overwritten' : 'Three survivors, one safehouse, a long night ahead'}</small></button>
           <button class="big guide" data-act="guide">Controls &amp; survival guide<small>Searching, noise, rucksacks, permadeath, Plague Hearts</small></button>
         </div>
-        <div class="group"><div class="label">Graphics quality</div>
-          <div class="seg" data-seg="quality">${['low', 'medium', 'high'].map((q) => `<button data-v="${q}" class="${settings.quality === q ? 'on' : ''}">${q}</button>`).join('')}</div>
-          <div class="hint">${QUALITY_INFO[settings.quality]}</div></div>
+        <div class="group">
+          <div class="label-row">
+            <div class="label">Graphics quality</div>
+            <div class="qval" id="mm-qval">${tierLabel(tier)} · ${scale}%</div>
+          </div>
+          <div class="slider-box">
+            <input type="range" id="mm-qslider" min="0" max="100" step="5" value="${scale}" aria-label="Graphics quality">
+            <div class="ticks">
+              <button type="button" data-snap="15" class="${tier === 'ultralow' ? 'on' : ''}">Ultra Low</button>
+              <button type="button" data-snap="35" class="${tier === 'low' ? 'on' : ''}">Low</button>
+              <button type="button" data-snap="60" class="${tier === 'medium' ? 'on' : ''}">Medium</button>
+              <button type="button" data-snap="100" class="${tier === 'high' ? 'on' : ''}">High</button>
+            </div>
+          </div>
+          <div class="hint" id="mm-qhint">${QUALITY_INFO[tier]}</div>
+        </div>
         <div class="group"><div class="label">Controls</div>
           <div class="seg" data-seg="controls">${[['auto', `Auto (${touchDetected ? 'touch' : 'keyboard'})`], ['desktop', 'Keyboard & mouse'], ['touch', 'Touch']].map(([v, t]) => `<button data-v="${v}" class="${settings.controls === v ? 'on' : ''}">${t}</button>`).join('')}</div>
           <div class="hint">${touchDetected ? 'Touch screen detected. Play in landscape.' : 'Keyboard & mouse detected. Choose Touch to test the mobile layout.'}</div></div>
         <div class="foot">Headphones recommended</div>
       </div>`;
+
+    const slider = el.querySelector('#mm-qslider');
+    const qval = el.querySelector('#mm-qval');
+    const qhint = el.querySelector('#mm-qhint');
+    const syncSliderUI = (val) => {
+      const s = Math.max(0, Math.min(100, Number(val) || 0));
+      const t = tierForScale(s);
+      settings.qualityScale = s;
+      settings.quality = t;
+      saveSettings(settings);
+      if (qval) qval.textContent = `${tierLabel(t)} · ${s}%`;
+      if (qhint) qhint.textContent = QUALITY_INFO[t];
+      el.querySelectorAll('[data-snap]').forEach((btn) => {
+        btn.classList.toggle('on', tierForScale(btn.dataset.snap) === t);
+      });
+    };
+
+    slider?.addEventListener('input', (e) => syncSliderUI(e.target.value));
+    el.querySelectorAll('[data-snap]').forEach((btn) => btn.addEventListener('click', () => {
+      if (slider) slider.value = btn.dataset.snap;
+      syncSliderUI(btn.dataset.snap);
+    }));
+
     el.querySelectorAll('[data-seg] button').forEach((b) => b.addEventListener('click', () => {
       settings[b.parentElement.dataset.seg] = b.dataset.v; saveSettings(settings); render();
     }));
@@ -118,7 +194,12 @@ function build() {
   const start = async (continueSave) => {
     const touch = settings.controls === 'touch' || (settings.controls === 'auto' && touchDetected);
     if (!continueSave) SaveSystem.clear();
-    window.__GAME_OPTS = { quality: settings.quality, touch, continueSave };
+    window.__GAME_OPTS = {
+      quality: tierForScale(settings.qualityScale),
+      qualityScale: settings.qualityScale,
+      touch,
+      continueSave,
+    };
     if (touch) {   // fullscreen + landscape where the browser allows it (needs this user gesture)
       try { await document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }); } catch { /* ignore */ }
       try { await screen.orientation?.lock?.('landscape'); } catch { /* ignore */ }
