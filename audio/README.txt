@@ -20,6 +20,10 @@ synthesized sounds. Anything not here keeps the built-in procedural sound. No co
   engine_loop.mp3      seamless engine idle loop (pitched up with RPM)
   tire_screech.mp3     seamless tire screech loop
   siren.mp3            distant siren
+  door_open.mp3        door creaking open      (v1.2)
+  door_close.mp3       door creaking shut      (v1.2)
+  door_bang.mp3        a zombie pounding on a door (v1.2)
+  door_break.mp3       a door bursting in      (v1.2)
 
 Optional: add index.json listing exactly the files you have, e.g.  ["gunshot.mp3", "rain_loop.ogg"]
 so the game doesn't have to ask the server for every name.
