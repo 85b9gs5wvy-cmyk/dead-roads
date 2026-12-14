@@ -1,6 +1,7 @@
 // FirstPersonController.js
 // Pointer-lock mouse look, WASD, sprint + stamina, jump, procedural head-bob,
 // and lightweight oriented-box collision / step-up against loaded models.
+// v1.5.4: Improved building floor seam margin, doorway threshold step-up, and anti-sink floor recovery.
 import * as THREE from 'three';
 
 const _v = new THREE.Vector3(), _l = new THREE.Vector3(), _m3 = new THREE.Matrix3();
@@ -34,7 +35,7 @@ export class FirstPersonController {
     this.airControl = 0.25;
     this.gravity = 22;
     this.jumpSpeed = 5.2;
-    this.stepHeight = 0.45;
+    this.stepHeight = 0.55;      // v1.5.4: smoothly clears building porches and doorway thresholds
     this.sensitivity = 0.0021;
     this.baseFov = camera.fov;
     this.sprintFov = camera.fov + 7;
@@ -82,7 +83,10 @@ export class FirstPersonController {
       if (!o.isMesh) return;
       for (let p = o; p; p = p.parent) if (/nocol/i.test(p.name)) return;
       let ramp = null;
-      for (let p = o; p; p = p.parent) { const m = /^Col_ramp_(x|z)(p|n)/.exec(p.name); if (m) { ramp = { axis: m[1], sign: m[2] === 'p' ? 1 : -1 }; break; } }
+      for (let p = o; p; p = p.parent) {
+        const m = /^Col_ramp_(x|z)(p|n)/.exec(p.name);
+        if (m) { ramp = { axis: m[1], sign: m[2] === 'p' ? 1 : -1 }; break; }
+      }
       const g = o.geometry; if (!g.boundingBox) g.computeBoundingBox();
       const box = g.boundingBox.clone();
       const world = new THREE.Box3().copy(box).applyMatrix4(o.matrixWorld);
@@ -139,15 +143,26 @@ export class FirstPersonController {
 
     // --- vertical: ground = terrain or any walkable box top under us ----------------------
     const ground = this.#groundHeight();
-    if (this.grounded && this.enabled && !this.movementLocked && k.has('Space')) { this.velocity.y = this.jumpSpeed; this.grounded = false; }
-    // while grounded, small drops (stairs, downhill) snap instead of becoming a fall
-    if (!this.grounded || this.velocity.y > 0 || p.y > ground + 0.3) {
+    if (this.grounded && this.enabled && !this.movementLocked && k.has('Space')) {
+      this.velocity.y = this.jumpSpeed;
+      this.grounded = false;
+    }
+    // while grounded, small drops (stairs, thresholds, downhill) snap instead of becoming a fall
+    if (!this.grounded || this.velocity.y > 0 || p.y > ground + 0.35) {
       this.velocity.y -= this.gravity * dt;
       p.y += this.velocity.y * dt;
-      if (p.y <= ground) { p.y = ground; if (this.velocity.y < -3) this._landKick = Math.min(0.12, -this.velocity.y * 0.012); this.velocity.y = 0; this.grounded = true; }
-      else this.grounded = false;
+      if (p.y <= ground) {
+        p.y = ground;
+        if (this.velocity.y < -3) this._landKick = Math.min(0.12, -this.velocity.y * 0.012);
+        this.velocity.y = 0;
+        this.grounded = true;
+      } else {
+        this.grounded = false;
+      }
     } else {
-      p.y = ground; this.velocity.y = 0; this.grounded = true; // snaps up steps / follows terrain
+      p.y = ground;
+      this.velocity.y = 0;
+      this.grounded = true; // snaps up steps / follows building floors cleanly
     }
 
     // --- camera: smoothed eye height, head-bob, FOV kick --------------------------------
@@ -172,7 +187,8 @@ export class FirstPersonController {
     cam.position.set(p.x + cos * bobX, this._eyeY + bobY + breathe - this._landKick, p.z - sin * bobX);
     cam.rotation.set(this.pitch, this.yaw, Math.cos(this._bobPhase) * 0.006 * this._bobWeight);
     const fov = this.sprinting ? this.sprintFov : this.baseFov;
-    cam.fov += (fov - cam.fov) * (1 - Math.exp(-6 * dt)); cam.updateProjectionMatrix();
+    cam.fov += (fov - cam.fov) * (1 - Math.exp(-6 * dt));
+    cam.updateProjectionMatrix();
   }
 
   // ---------------------------------------------------------------------------------
@@ -198,7 +214,11 @@ export class FirstPersonController {
         p.x += local.x; p.z += local.z;
         // kill velocity into the surface
         const n = _v.set(local.x, 0, local.z); const nl = n.length();
-        if (nl > 1e-6) { n.divideScalar(nl); const vn = this.velocity.x * n.x + this.velocity.z * n.z; if (vn < 0) { this.velocity.x -= vn * n.x; this.velocity.z -= vn * n.z; } }
+        if (nl > 1e-6) {
+          n.divideScalar(nl);
+          const vn = this.velocity.x * n.x + this.velocity.z * n.z;
+          if (vn < 0) { this.velocity.x -= vn * n.x; this.velocity.z -= vn * n.z; }
+        }
       }
     }
   }
@@ -206,6 +226,8 @@ export class FirstPersonController {
   #groundHeight() {
     const p = this.position;
     let g = this.heightAt(p.x, p.z);
+    // v1.5.4: wider floor-seam margin (0.22m) so crossing modular floor tiles or doorway edges never dips
+    const m = Math.max(0.22, this.radius * 0.68);
     for (const c of this.colliders) {
       if (c.off) continue;
       if (c.ramp) {                                        // v1.3: continuous height along the staircase
@@ -214,11 +236,19 @@ export class FirstPersonController {
         if (h <= p.y + this.stepHeight && h > g) g = h;
         continue;
       }
-      if (c.top > p.y + this.stepHeight || c.top <= g) continue;
-      if (Math.abs(p.x - c.cx) > c.reach || Math.abs(p.z - c.cz) > c.reach) continue;
+      if (c.top <= g) continue;
+      if (Math.abs(p.x - c.cx) > c.reach + m || Math.abs(p.z - c.cz) > c.reach + m) continue;
       _l.set(p.x, c.top, p.z).applyMatrix4(c.inverse);
-      const b = c.box, m = 0.05;
-      if (_l.x > b.min.x - m && _l.x < b.max.x + m && _l.z > b.min.z - m && _l.z < b.max.z + m) g = c.top;
+      const b = c.box;
+      const insideXZ = _l.x > b.min.x - m && _l.x < b.max.x + m && _l.z > b.min.z - m && _l.z < b.max.z + m;
+      if (!insideXZ) continue;
+
+      // Normal step-up check + anti-sink recovery if feet slightly dipped inside a thin floor slab
+      const withinStep = c.top <= p.y + this.stepHeight;
+      const embeddedInFloor = (p.y >= c.bottom - 0.15) && (c.top <= p.y + 0.75);
+      if (withinStep || embeddedInFloor) {
+        g = c.top;
+      }
     }
     return g;
   }
