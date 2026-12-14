@@ -1,8 +1,7 @@
 // ModelLoader.js
 // Reusable async .glb loader: lazy Draco support, shadow flags on every mesh, texture quality,
 // AnimationMixer when clips exist, and a cache so repeated props are cheap clones.
-// v1.5.4 mobile-safe PBR pipeline: automatic 512x512 VRAM cap on touch devices across all presets,
-// queued concurrent loading (max 3) with frame yields to prevent WebGL context loss, and lazy Draco.
+// v1.5.5: Supports Ultra-Low ("Potato") slider mode (256px albedo-only textures, strips heavy PBR data maps on the fly).
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
@@ -12,6 +11,10 @@ const TEX_KEYS = [
   'map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap',
   'emissiveMap', 'clearcoatMap', 'clearcoatRoughnessMap', 'clearcoatNormalMap'
 ];
+const PBR_DATA_KEYS = [
+  'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap',
+  'clearcoatMap', 'clearcoatRoughnessMap', 'clearcoatNormalMap'
+];
 const SRGB_KEYS = new Set(['map', 'emissiveMap']);
 
 const IS_MOBILE = typeof navigator !== 'undefined' && (
@@ -19,49 +22,32 @@ const IS_MOBILE = typeof navigator !== 'undefined' && (
 );
 
 export class ModelLoader {
-  /**
-   * @param {object} opts
-   * @param {THREE.LoadingManager} [opts.manager]
-   * @param {THREE.WebGLRenderer}  [opts.renderer]   used to pick max anisotropy
-   * @param {string} [opts.dracoPath]                 Draco decoder folder (CDN by default)
-   * @param {number} [opts.maxTextureSize]            downscale any model texture larger than this
-   * @param {boolean} [opts.lite]                     Low quality: drop clearcoat layers
-   */
-  constructor({ manager, renderer, dracoPath, maxTextureSize = 0, lite = false } = {}) {
+  constructor({ manager, renderer, dracoPath, maxTextureSize = 0, lite = false, stripPBR = false } = {}) {
     this.manager = manager ?? THREE.DefaultLoadingManager;
 
     const rawAniso = renderer ? renderer.capabilities.getMaxAnisotropy() : 4;
-    this.anisotropy = IS_MOBILE ? Math.min(4, rawAniso) : rawAniso;
-
-    // On mobile devices, cap textures at 512x512 even on Medium/High so WebGL VRAM never overflows
-    this.maxTextureSize = IS_MOBILE
-      ? (maxTextureSize > 0 ? Math.min(512, maxTextureSize) : 512)
-      : maxTextureSize;
-
+    this.anisotropy = stripPBR ? 1 : (IS_MOBILE ? Math.min(4, rawAniso) : rawAniso);
+    this.maxTextureSize = maxTextureSize;
     this.lite = lite;
+    this.stripPBR = stripPBR;
     this._scaled = new WeakSet();
     this._canvasOf = new WeakMap();
 
-    // Attach Draco without calling preload() so boot isn't slowed by unnecessary WASM downloads
     const draco = new DRACOLoader(this.manager);
     draco.setDecoderPath(dracoPath ?? 'https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/');
 
     this.gltf = new GLTFLoader(this.manager);
     this.gltf.setDRACOLoader(draco);
 
-    this.cache = new Map();   // url -> Promise<gltf>
-    this.mixers = new Set();  // live AnimationMixers, ticked by update()
+    this.cache = new Map();
+    this.mixers = new Set();
 
-    // Concurrency queue (max 3 models decoding at once) to prevent mobile RAM/VRAM spikes
+    // Decode 2 models at a time on mobile so peak PNG-unpack RAM never spikes
     this._activeLoads = 0;
-    this._maxConcurrent = IS_MOBILE ? 3 : 6;
+    this._maxConcurrent = IS_MOBILE ? 2 : 6;
     this._queue = [];
   }
 
-  /**
-   * Load a .glb and return a ready-to-add instance.
-   * @returns {Promise<{scene: THREE.Object3D, animations: THREE.AnimationClip[], mixer: THREE.AnimationMixer|null, actions: Object<string,THREE.AnimationAction>}>}
-   */
   async load(url, { castShadow = true, receiveShadow = true, envMapIntensity = 1.0, onProgress } = {}) {
     if (!this.cache.has(url)) {
       const promise = this.#enqueueLoad(url, { castShadow, receiveShadow, envMapIntensity, onProgress });
@@ -71,7 +57,6 @@ export class ModelLoader {
     return this.#instantiate(gltf);
   }
 
-  /** Another copy of an already-loaded model (shares geometry + materials). */
   async instance(url) {
     return this.load(url);
   }
@@ -95,7 +80,6 @@ export class ModelLoader {
         this.gltf.load(
           url,
           (g) => {
-            // Yield one tick so mobile browser watchdogs and GC can breathe between heavy models
             setTimeout(() => {
               try {
                 this.#prepare(g.scene, opts);
@@ -145,7 +129,6 @@ export class ModelLoader {
     return { scene, animations: gltf.animations ?? [], mixer, actions };
   }
 
-  /** Downscale oversized textures via standard HTMLCanvasElement (most reliable on mobile WebKit). */
   #downscale(t, closeLater) {
     const img = t.image;
     const max = this.maxTextureSize;
@@ -163,7 +146,7 @@ export class ModelLoader {
         c.height = h;
         const g = c.getContext('2d');
         g.imageSmoothingEnabled = true;
-        g.imageSmoothingQuality = 'high';
+        g.imageSmoothingQuality = this.maxTextureSize <= 256 ? 'low' : 'high';
         g.drawImage(img, 0, 0, w, h);
         this._canvasOf.set(img, c);
         closeLater.add(img);
@@ -177,13 +160,34 @@ export class ModelLoader {
 
   #prepare(root, { castShadow, receiveShadow, envMapIntensity }) {
     const closeLater = new Set();
+    const disposedTex = new Set();
+
     root.traverse((o) => {
       if (!o.isMesh) return;
-      o.castShadow = castShadow;
-      o.receiveShadow = receiveShadow;
+      o.castShadow = !this.stripPBR && castShadow;
+      o.receiveShadow = !this.stripPBR && receiveShadow;
       const mats = Array.isArray(o.material) ? o.material : [o.material];
+
       for (const m of mats) {
         if (!m) continue;
+
+        // Ultra-Low ("Potato") mode: strip normal, roughness, metalness, AO, and clearcoat maps to save ~85% VRAM
+        if (this.stripPBR) {
+          for (const key of PBR_DATA_KEYS) {
+            const t = m[key];
+            if (t) {
+              if (!disposedTex.has(t)) {
+                t.dispose?.();
+                disposedTex.add(t);
+              }
+              m[key] = null;
+            }
+          }
+          if ('roughness' in m) m.roughness = Math.max(m.roughness ?? 0.75, 0.7);
+          if ('metalness' in m) m.metalness = Math.min(m.metalness ?? 0.1, 0.2);
+          if ('clearcoat' in m) m.clearcoat = 0;
+        }
+
         for (const key of TEX_KEYS) {
           const t = m[key];
           if (!t) continue;
@@ -195,12 +199,14 @@ export class ModelLoader {
           }
           if (this.maxTextureSize) this.#downscale(t, closeLater);
         }
+
         if (this.lite && m.clearcoat) m.clearcoat = 0;
-        if ('envMapIntensity' in m) m.envMapIntensity = envMapIntensity;
+        if ('envMapIntensity' in m) m.envMapIntensity = this.stripPBR ? 0.25 : envMapIntensity;
         if (/glass/i.test(m.name)) o.castShadow = false;
         m.needsUpdate = true;
       }
     });
+
     for (const img of closeLater) img.close?.();
   }
 }
