@@ -317,6 +317,32 @@ export function streetlightSpots() {
   return out;
 }
 
+/**
+ * v1.5.1: every streetlight's deterministic state – 'on' (~45 %), 'flicker' (~25 %, shorting) or 'off' (~30 %, broken) –
+ * plus its tint (sodium amber or cool-white LED) and the lamp head's position. Lamps by the landmarks (safehouse corner,
+ * precinct, gas station, the towers) and at crosswalks are always lit; the rest are dealt out by a fixed hash so the same
+ * corners are dark every game.
+ */
+let _lampStates = null;
+export function streetlightStates() {
+  if (_lampStates) return _lampStates;
+  const hash = (x, z, k) => { const v = Math.sin(x * 12.9898 + z * 78.233 + k * 37.719) * 43758.5453; return v - Math.floor(v); };
+  const LANDMARKS = [[-12, -9, 24], [-12, -150, 26], [9, 160, 26], [9, 88, 18], [-9, 158, 18], [-12, -72, 14]];   // [x, z, radius]
+  const cross = crosswalks().map((c) => [(c.x0 + c.x1) / 2, (c.z0 + c.z1) / 2]);
+  const spots = streetlightSpots();
+  const out = spots.map((sp, i) => {
+    const yaw = sp.facing !== undefined ? (sp.facing > 0 ? 0 : Math.PI) : (sp.facingZ > 0 ? -Math.PI / 2 : Math.PI / 2);   // = Environment's pole yaw
+    const hx = sp.x + Math.cos(yaw) * 2.3, hz = sp.z - Math.sin(yaw) * 2.3;                                               // head at local (2.3, 7.3, 0)
+    const forced = LANDMARKS.some(([x, z, r]) => Math.hypot(hx - x, hz - z) < r) || cross.some(([x, z]) => Math.hypot(hx - x, hz - z) < 9);
+    const white = hash(sp.x, sp.z, 2) < (sp.z > 62 ? 0.5 : 0.22);   // downtown went LED first
+    return { ...sp, i, yaw, head: { x: hx, y: 7.28, z: hz }, forced, h: hash(sp.x, sp.z, 1), white, phase: hash(sp.x, sp.z, 3) * 100, state: 'on' };
+  });
+  const T = out.length, nOff = Math.round(T * 0.30), nFl = Math.round(T * 0.25);
+  const rest = out.filter((l) => !l.forced).sort((a, b) => a.h - b.h);
+  rest.forEach((l, k) => { l.state = k < nOff ? 'off' : k < nOff + nFl ? 'flicker' : 'on'; });
+  return (_lampStates = out);
+}
+
 /** traffic signals on the four corners of each intersection */
 export function trafficLightSpots() {
   const out = [];

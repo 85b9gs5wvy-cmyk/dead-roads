@@ -605,6 +605,30 @@ export class AudioDirector {
     o.start(t + 0.04); jit.start(t + 0.04); o.stop(t + dur + 0.2); jit.stop(t + dur + 0.2);
   }
 
+  // ---- v1.5.1 streetlights ------------------------------------------------------------------------
+  /** a shorting streetlight overhead: 120 Hz ballast buzz (level 0..1) + crackles when it drops out (spark = true) */
+  lampBuzz(level, spark = false) {
+    if (!this.ready) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    if (!this._buzz && level > 0.01) {
+      const g = ctx.createGain(); g.gain.value = 0; g.connect(this.outdoor ?? this.sfxBus);
+      const nodes = [];
+      for (const [f, a, type] of [[120, 0.5, 'sawtooth'], [240, 0.22, 'square'], [360, 0.08, 'sawtooth']]) {
+        const o = ctx.createOscillator(); o.type = type; o.frequency.value = f;
+        const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f * 2.5; bp.Q.value = 1.2;
+        const og = ctx.createGain(); og.gain.value = a; o.connect(bp).connect(og).connect(g); o.start(t); nodes.push(o);
+      }
+      this._buzz = { g, nodes, lastSpark: 0 };
+    }
+    const b = this._buzz; if (!b) return;
+    b.g.gain.setTargetAtTime(0.05 * Math.max(0, level) * (spark ? 0.3 : 1), t, 0.05);
+    if (spark && level > 0.05 && t - b.lastSpark > 0.09 && Math.random() < 0.5) {    // arcing crackle
+      b.lastSpark = t;
+      this.#noiseHit(this.outdoor ?? this.sfxBus, t, 0.02 + Math.random() * 0.03, 'highpass', 2500 + Math.random() * 3000, 0.12 * level);
+    }
+    if (level <= 0.01) { b.g.gain.setTargetAtTime(0, t, 0.1); for (const n of b.nodes) try { n.stop(t + 0.6); } catch { /* stopped */ } this._buzz = null; }
+  }
+
   // ---- v1.5 police cruisers & riot armour ------------------------------------------------------
   /**
    * a cruiser's siren: two-tone American "wail" (slow rising / falling sweep) with a yelp edge. One loop per car,

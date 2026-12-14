@@ -733,6 +733,7 @@ export class ZombieManager {
   // ------------------------------------------------------------------- movement
   #steer(z, target, dt, turnRate) {
     if (!target) return;
+    z.goalY = target.y;                                   // v1.5.1: the anti-stuck failsafe watches floor-changing chases
     if (this.nav) target = this.#navigate(z, target, dt);
     if (!target) return;
     const want = Math.atan2(target.x - z.pos.x, target.z - z.pos.z);
@@ -788,6 +789,19 @@ export class ZombieManager {
       z.stair = null;
     }
     this.#resolve(z);
+    // v1.5.1 anti-stuck failsafe: heading for another floor but < 0.25 m of progress in 1.2 s → onto the stair lane
+    if (this.nav?.unstick && z.goalY !== undefined && Math.abs(z.goalY - z.pos.y) > 1.2 && z.speed > 0.2) {
+      const w = z._prog ??= { t: 0, x: z.pos.x, z: z.pos.z };
+      w.t += dt;
+      if (w.t >= 1.2) {
+        if (Math.hypot(z.pos.x - w.x, z.pos.z - w.z) < 0.25) {
+          const info = this.nav.unstick(z.pos, z.goalY);
+          if (info) { z.stair = info; z._nav = null; z.stuckT = 0; z.unstuck = (z.unstuck ?? 0) + 1; }
+          else { z._nav = null; z.yaw += (Math.random() < 0.5 ? 1 : -1) * 0.9; }   // wedged elsewhere: re-plan + side-step
+        }
+        w.t = 0; w.x = z.pos.x; w.z = z.pos.z;
+      }
+    } else if (z._prog) z._prog = null;
     // stuck detection while wandering / investigating -> pick a new goal
     const moved = Math.hypot(z.pos.x - bx, z.pos.z - bz);
     if (z.speed > 0.3 && moved < z.speed * dt * 0.25) z.stuckT += dt; else z.stuckT = Math.max(0, z.stuckT - dt);
@@ -854,7 +868,13 @@ export class ZombieManager {
       const a = live[i];
       for (let j = i + 1; j < live.length; j++) {
         const b = live[j], dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, d = Math.hypot(dx, dz), min = CFG.radius * 2;
-        if (d > 0.0001 && d < min && Math.abs(b.pos.y - a.pos.y) < 1.2) { const k = (min - d) / d / 2; a.pos.x -= dx * k; a.pos.z -= dz * k; b.pos.x += dx * k; b.pos.z += dz * k; }
+        if (d > 0.0001 && d < min && Math.abs(b.pos.y - a.pos.y) < 1.2) {
+          const k = (min - d) / d / 2, s = a.stair ?? b.stair;
+          if (s) {   // v1.5.1: on a staircase – push only along the flight (they file up), and gently
+            const ax = s.ax ?? 0, az = s.az ?? 0, along = (dx * ax + dz * az) * k * 0.45;
+            a.pos.x -= ax * along; a.pos.z -= az * along; b.pos.x += ax * along; b.pos.z += az * along;
+          } else { a.pos.x -= dx * k; a.pos.z -= dz * k; b.pos.x += dx * k; b.pos.z += dz * k; }
+        }
       }
       const dx = player.x - a.pos.x, dz = player.z - a.pos.z, d = Math.hypot(dx, dz), min = CFG.radius + this.controller.radius;
       if (d > 0.0001 && d < min && Math.abs(player.y - a.pos.y) < 1.2) {

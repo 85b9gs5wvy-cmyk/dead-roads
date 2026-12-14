@@ -22,7 +22,7 @@ import { WeaponSystem } from './WeaponSystem.js';
 import { ZombieManager } from './ZombieManager.js';
 import { ScavengeSystem } from './ScavengeSystem.js';
 // Phase 3
-import { DayNightCycle } from './Environment.js';
+import { DayNightCycle, ReflectionProbe } from './Environment.js';
 import { AudioDirector } from './AudioDirector.js';
 import { FlashlightSystem } from './FlashlightSystem.js';
 import { CommunityManager, TRAITS } from './CommunityManager.js';
@@ -48,9 +48,9 @@ import { PlagueHeartSystem } from './PlagueHeartSystem.js';
 // Quality presets – chosen in the Main Menu (or ?q=low|medium|high when main.js is opened directly)
 // -------------------------------------------------------------------------------------
 const PRESETS = {
-  low:    { shadow: 512,  softShadows: false, grass: 9000,  pines: 160, dust: 250, ao: false, msaa: 0, dpr: 1,   bloom: false, texSize: 512,  far: 240,  fogMul: 1.55, torchShadow: false, extraZombies: false, rain: 1200, wetRoads: false, siegeMax: 5, post: false, cullDist: 75 },
-  medium: { shadow: 1024, softShadows: false, grass: 26000, pines: 380, dust: 600, ao: false, msaa: 2, dpr: 1.5, bloom: true,  texSize: 1024, far: 650,  fogMul: 1.15, torchShadow: false, extraZombies: true,  rain: 3500, wetRoads: true,  siegeMax: 7, post: true,  cullDist: 120 },
-  high:   { shadow: 2048, softShadows: true,  grass: 48000, pines: 600, dust: 900, ao: true,  msaa: 4, dpr: 2,   bloom: true,  texSize: 1024, far: 3000, fogMul: 1.0,  torchShadow: true,  extraZombies: true,  rain: 6000, wetRoads: true,  siegeMax: 9, post: true,  cullDist: 180 },
+  low:    { shadow: 512,  softShadows: false, grass: 9000,  pines: 160, dust: 250, ao: false, msaa: 0, dpr: 1,   bloom: false, texSize: 512,  far: 240,  fogMul: 1.55, torchShadow: false, extraZombies: false, rain: 1200, wetRoads: false, siegeMax: 5, post: false, cullDist: 75, streetLights: 0, lampCones: false, ibl: { size: 64, interval: 6 }, exposure: 1.0 },
+  medium: { shadow: 1024, softShadows: false, grass: 26000, pines: 380, dust: 600, ao: false, msaa: 2, dpr: 1.5, bloom: true,  texSize: 1024, far: 650,  fogMul: 1.15, torchShadow: false, extraZombies: true,  rain: 3500, wetRoads: true,  siegeMax: 7, post: true,  cullDist: 120, streetLights: 5, lampCones: true, ibl: { size: 128, interval: 2.5 }, exposure: 1.0 },
+  high:   { shadow: 2048, softShadows: true,  grass: 48000, pines: 600, dust: 900, ao: true,  msaa: 4, dpr: 2,   bloom: true,  texSize: 1024, far: 3000, fogMul: 1.0,  torchShadow: true,  extraZombies: true,  rain: 6000, wetRoads: true,  siegeMax: 9, post: true,  cullDist: 180, streetLights: 5, lampCones: true, ibl: { size: 256, interval: 1.2 }, exposure: 1.0 },
 };
 const OPTS = window.__GAME_OPTS ?? {};
 const qName = OPTS.quality ?? new URLSearchParams(location.search).get('q') ?? 'high';
@@ -75,7 +75,7 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, Q.dpr));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.0;
+renderer.toneMappingExposure = Q.exposure ?? 1.0;          // v1.5.2: ACES filmic, balanced for the IBL
 renderer.shadowMap.enabled = Q.shadow > 0;
 renderer.shadowMap.type = Q.softShadows ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
 document.body.appendChild(renderer.domElement);
@@ -150,16 +150,11 @@ function makeSky() {
 const sky = makeSky();
 scene.add(sky);
 
-// image-based lighting from the same sky
-{
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const envScene = new THREE.Scene();
-  const envSky = makeSky(); envSky.material.uniforms.cloudCover.value = 0.58;
-  envScene.add(envSky);
-  scene.environment = pmrem.fromScene(envScene, 0, 0.1, 2000).texture;
-  scene.environmentIntensity = 0.55;
-  pmrem.dispose();
-}
+// v1.5.2: image-based lighting from a procedural city reflection probe (Environment.js) - sky, skyline, wet
+// asphalt, streetlight glow - re-filtered through PMREMGenerator whenever day / dusk / storm / night changes it
+const reflections = new ReflectionProbe(renderer, scene, Q.ibl);
+reflections.update(0, { sky, force: true });
+scene.environmentIntensity = 0.55;
 
 // -------------------------------------------------------------------------------------
 // Lights
@@ -173,8 +168,9 @@ sun.castShadow = true;
 sun.shadow.mapSize.set(Q.shadow, Q.shadow);
 Object.assign(sun.shadow.camera, { left: -SHADOW_EXTENT, right: SHADOW_EXTENT, top: SHADOW_EXTENT, bottom: -SHADOW_EXTENT, near: 1, far: 260 });
 sun.shadow.camera.updateProjectionMatrix();
-sun.shadow.bias = -0.00025;
-sun.shadow.normalBias = 0.035;
+// v1.5.2: bias scaled to the shadow texel (no acne, no peter-panning) + soft PCF radius on Medium
+{ const texel = (2 * SHADOW_EXTENT) / Math.max(1, Q.shadow);
+  sun.shadow.bias = -0.00018; sun.shadow.normalBias = Math.min(0.07, texel * 0.62); sun.shadow.radius = Q.softShadows ? 1 : 2.5; }
 scene.add(sun, sun.target);
 
 // keep the shadow frustum centred on the player, snapped to whole shadow texels (no shimmer)
@@ -221,7 +217,7 @@ const env = new Environment(scene, { quality: Q, anisotropy: renderer.capabiliti
 
 const manager = new THREE.LoadingManager();
 manager.onProgress = (url, loaded, total) => setStatus(`Loading models… ${loaded}/${total}`, 0.5 + 0.45 * (loaded / total));
-const models = new ModelLoader({ manager, renderer });
+const models = new ModelLoader({ manager, renderer, maxTextureSize: Q.texSize, lite: qName === 'low' });   // v1.5.2: Low = 512 maps
 
 const SPAWN = new THREE.Vector3(1.6, 0, 21), SPAWN_YAW = 0.28;
 const controller = new FirstPersonController(camera, renderer.domElement, {
@@ -234,6 +230,7 @@ const camFeel = new CameraFeel(camera, controller);   // Phase 8: lean into stra
 let game = null, hud = null, particles = null, zombies = null, weapon = null, scavenge = null;
 // Phase 3 systems
 const audio = new AudioDirector();
+env.audio = audio;                                   // v1.5.1: shorting streetlights buzz
 const interior = new InteriorSystem({ scene, controller, camera, audio, quality: Q, touch: TOUCH });   // v1.2 (hud / zombies wired in boot)
 let flashlight = null, dayNight = null, community = null, base = null;
 let paused = false;            // Community menu / KIA screen freeze the world
@@ -457,6 +454,9 @@ async function boot() {
   dayNight = new DayNightCycle({ scene, sun, hemi, sky, sunDir: SUN_DIR, env, lengthSec: 600, startHour: 16.5, densityMul: Q.fogMul });
   flashlight = new FlashlightSystem({ scene, camera, controller, audio, shadows: Q.torchShadow });
   interior.flashlightOn = () => flashlight.on;
+  // v1.5.1: the torch emitter rides out in front of the gun – this tells it how far the nearest wall is
+  { const ray = new THREE.Raycaster(); flashlight.probe = (o, d, far) => { ray.set(o, d); ray.far = far; const h = ray.intersectObjects(weapon.world, true)[0]; return h ? h.distance : null; }; }
+  flashlight.isolateViewmodel(weapon.root);           // v1.5.1: no torch glare on the viewmodel
   community = new CommunityManager({ game, controller, weapon });
   base = new BaseManager({ game, community, controller, camera, hud, weapon, house, locker, audio });
   base.occluded = (eye, p) => !interior.lineClear(eye, p);
@@ -618,7 +618,7 @@ async function boot() {
   };
   weapon.onDry = () => audio.dryFire();
   weapon.onReload = () => audio.reload();
-  weapon.onSwap = (w) => { audio.weaponSwap(); hud.toast(w === 'pistol' ? `9mm · ${weapon.mag}/${game.cheats.infAmmo ? '∞' : game.resources.ammo}` : w === 'shotgun' ? `12-gauge · ${weapon.shells} loaded` : 'Crowbar'); };
+  weapon.onSwap = (w) => { audio.weaponSwap(); flashlight?.isolateViewmodel(weapon.root); hud.toast(w === 'pistol' ? `9mm · ${weapon.mag}/${game.cheats.infAmmo ? '∞' : game.resources.ammo}` : w === 'shotgun' ? `12-gauge · ${weapon.shells} loaded` : 'Crowbar'); };
   weapon.onPump = () => audio.pump();
   weapon.onShellIn = () => audio.shellIn();
   game.addResource('ammo', 12);   // a little starting ammo (overwritten by a save)
@@ -673,7 +673,7 @@ async function boot() {
   cheats = new CheatMenu({
     game, controller, touch: TOUCH,
     actions: {
-      time: (n) => { dayNight.hour = { day: 12, dusk: 19.4, night: 23 }[n]; dayNight.skip(0); hud.toast(`Time → ${dayNight.clock}`); },
+      time: (n) => { dayNight.hour = { day: 12, dusk: 19.4, night: 23 }[n]; dayNight.skip(0); env.refreshStreetlights?.(camera); reflections.update(0, { sky, dayNight, weather, force: true }); hud.toast(`Time → ${dayNight.clock}`); },   // v1.5.1: lamps switch at once
       weather: (n) => { weather.set(n, true); hud.toast(`Weather → ${weather.label}`); },
       addAll: () => { for (const k of Object.keys(game.resources)) game.addResource(k, 10); },
       refuel: () => { if (vehicle) { for (const v of vehicle.list ?? [vehicle]) v.fuel = 100; hud.toast('Every vehicle refuelled'); } },
@@ -989,7 +989,7 @@ function loop() {
     // flashlight flickers when anything is close – sleepers included
     let nearest = 99;
     for (const z of zombies.zombies) if (z.state !== 'Dead') nearest = Math.min(nearest, Math.hypot(z.pos.x - controller.position.x, z.pos.z - controller.position.z));
-    flashlight.update(dt, THREE.MathUtils.clamp(1 - (nearest - 1.5) / 6, 0, 1), dayNight.night);
+    flashlight.update(dt, THREE.MathUtils.clamp(1 - (nearest - 1.5) / 6, 0, 1), dayNight.night, Math.max(dayNight.night, interior.indoor));
     hud.info.flashlight = flashlight.on; hud.info.clock = dayNight.clock; hud.info.day = dayNight.day; hud.info.phase = dayNight.phase;
     audio.night = dayNight.night;
     audio.update(dt, camera, { zombies: zombies.zombies, healthFrac: game.health / 100, dead: game.dead });
@@ -1008,6 +1008,7 @@ function loop() {
   env.update(dt, t, camera);
   cityProps?.update(dt, t);                            // v1.1: cruiser lightbars
   updateSun(controller.position);
+  reflections.update(dt, { sky, dayNight, weather, lamps: env.lightLevel !== undefined ? 1 - Math.min(1, env.lightLevel * 2) : 1 });   // v1.5.2 IBL
   sky.position.copy(camera.position);
   sky.material.uniforms.time.value = t;
 

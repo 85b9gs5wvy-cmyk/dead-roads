@@ -254,6 +254,20 @@ export class InteriorSystem extends EventTarget {
       for (const st of b.stairs) if (L === st.from || L === st.from + 1) { obs.push({ ...st.rect, y0: 0, y1: 99 }); extra.push(L === st.from ? st.bottom : st.top); }
       if (spec.shaft) { obs.push({ x0: spec.shaft.x0, x1: spec.shaft.x1, z0: spec.shaft.z0, z1: spec.shaft.z1, y0: 0, y1: 99, shaft: true }); extra.push(spec.shaft.landing); }   // v1.4: lift shaft
       const lv = { obs, exp: obs.map((r) => ({ x0: r.x0 - M, x1: r.x1 + M, z0: r.z0 - M, z1: r.z1 + M })), nodes: [], vis: null };
+      // v1.5.1: stairApproach – ~1.2 m straight out from the first (or last) step on the centre line, so agents square up
+      // before they reach the stairwell walls (pulled in a little where a wall is closer than that)
+      for (const st of b.stairs) {
+        if (L !== st.from && L !== st.from + 1) continue;
+        const bot = L === st.from, sgn = bot ? -1 : 1, edge = st.len / 2;
+        let pt = null;
+        for (const out of [1.2, 1.1, 1.0, 0.9, 0.8]) {
+          const t = sgn * (edge + out), q = [st.cx + t * st.ax, st.cz + t * st.az];
+          // keep it well clear of walls (≥ 0.3 m outside the padded obstacles) – a cramped funnel just crowds the agents
+          if (!lv.exp.some((r) => q[0] > r.x0 - 0.3 && q[0] < r.x1 + 0.3 && q[1] > r.z0 - 0.3 && q[1] < r.z1 + 0.3 && !(r.x0 === st.rect.x0 - M && r.z0 === st.rect.z0 - M))) { pt = q; break; }
+        }
+        if (bot) st.stairApproach = pt ?? st.stairBottom; else st.stairApproachTop = pt ?? st.stairTop;
+        extra.push(bot ? st.stairApproach : st.stairApproachTop);
+      }
       if (L === 0) for (const p of spec.portals ?? []) for (const s_ of [-0.75, 0.75]) extra.push([p.c[0] + p.n[0] * s_, p.c[1] + p.n[1] * s_]);
       for (const p of spec.portalsUp?.[L] ?? []) for (const s_ of [-0.75, 0.75]) extra.push([p.c[0] + p.n[0] * s_, p.c[1] + p.n[1] * s_]);
       this.#buildGraph(lv, extra);
@@ -356,13 +370,42 @@ export class InteriorSystem extends EventTarget {
   #stairFrame(st, l) { const rx = l.x - st.cx, rz = l.z - st.cz; return { t: rx * st.ax + rz * st.az, lat: -rx * st.az + rz * st.ax }; }
   /** v1.5: the staircase whose corridor (footprint + a metre off each end) l stands in */
   #stairCorridor(b, l) {
-    for (const st of b.stairs) { const f = this.#stairFrame(st, l); if (Math.abs(f.lat) < st.half + 0.25 && Math.abs(f.t) < st.len / 2 + 1.0) return st; }
+    for (const st of b.stairs) { const f = this.#stairFrame(st, l); if (Math.abs(f.lat) < st.half + 0.25 && Math.abs(f.t) < st.len / 2 + 1.6) return st; }
     return null;
   }
   /** v1.5: route step while climbing / descending: aim through the far waypoint, flag the stair for the agent */
   #stairStep(b, st, up, from) {
     const end = up ? st.stairTop : st.stairBottom;
-    return { point: this.#toWorld(b, end[0], end[1], from.y ?? 0), door: null, blocked: false, stair: { b, st, up } };
+    if (st.wax === undefined) {   // world-space run direction (zombie separation files them along it)
+      const o = this.#toWorld(b, st.cx, st.cz), a = this.#toWorld(b, st.cx + st.ax, st.cz + st.az);
+      st.wax = a.x - o.x; st.waz = a.z - o.z;
+    }
+    return { point: this.#toWorld(b, end[0], end[1], from.y ?? 0), door: null, blocked: false, stair: { b, st, up, ax: st.wax, az: st.waz } };
+  }
+
+  /**
+   * v1.5.1 anti-stuck failsafe: an agent wedged near the foot (or head) of the staircase it needs is centred toward
+   * the stair lane, advanced 0.4 m into the flight and handed the stair flag (stairAssist then lifts it smoothly).
+   * Returns that stair info, or null when no staircase of its building is within reach.
+   */
+  unstick(p, goalY) {
+    for (const b of this.buildings) {
+      if (!b.stairs?.length) continue;
+      const l = this.#local(b, p, {});
+      if (!inRect(b.spec.inner, l.x, l.z, 0.5)) continue;
+      const ls = this.#levelOf(b, p), lg = this.#levelOf(b, { x: p.x, y: goalY, z: p.z });
+      if (ls === lg) return null;
+      const up = ls < lg, st = up ? b.stairs.find((q) => q.from === ls) : b.stairs.find((q) => q.from === ls - 1);
+      if (!st) return null;
+      const f = this.#stairFrame(st, l), edge = st.len / 2;
+      if (Math.abs(f.lat) > st.half + 1.6) return null;
+      if (up ? (f.t < -edge - 2.6 || f.t > edge) : (f.t > edge + 2.6 || f.t < -edge)) return null;
+      const nt = up ? Math.max(f.t + 0.4, -edge - 0.9) : Math.min(f.t - 0.4, edge + 0.9), nl = f.lat * 0.5;
+      const w = this.#toWorld(b, st.cx + nt * st.ax - nl * st.az, st.cz + nt * st.az + nl * st.ax);
+      p.x = w.x; p.z = w.z;
+      return this.#stairStep(b, st, up, p).stair;
+    }
+    return null;
   }
 
   /**
@@ -373,12 +416,13 @@ export class InteriorSystem extends EventTarget {
   stairAssist(p, info, dt) {
     const { b, st } = info;
     const l = this.#local(b, p, {}), f = this.#stairFrame(st, l);
-    if (Math.abs(f.t) > st.len / 2 + 1.1 || Math.abs(f.lat) > st.half + 0.6) return null;
+    if (Math.abs(f.t) > st.len / 2 + 1.7 || Math.abs(f.lat) > st.half + 0.6) return null;
     let lat = f.lat * Math.exp(-12 * dt);
     if (Math.abs(f.t) <= st.len / 2 + 0.05) { const m = Math.max(0.02, st.half - 0.3); lat = Math.max(-m, Math.min(m, lat)); }
     const w = this.#toWorld(b, st.cx + f.t * st.ax - lat * st.az, st.cz + f.t * st.az + lat * st.ax);
     p.x = w.x; p.z = w.z;
-    const u = Math.max(0, Math.min(1, (f.t + st.len / 2) / st.len));
+    // v1.5.1: the ramp starts 0.5 m before the first step (feet never catch the bottom riser) and ends at the top edge
+    const u = Math.max(0, Math.min(1, (f.t + st.len / 2 + 0.5) / (st.len + 0.5)));
     return b.root.position.y + st.y0 + u * (st.y1 - st.y0);
   }
   /** v1.4: public floor index of world point p in building b (towers / ElevatorSystem) */
@@ -484,9 +528,11 @@ export class InteriorSystem extends EventTarget {
       if (ls !== lg) {
         const st = ls < lg ? b.stairs.find((q) => q.from === ls) : b.stairs.find((q) => q.from === ls - 1);
         if (st) {
-          const entry = ls < lg ? st.stairBottom : st.stairTop;
-          if (Math.hypot(s.x - entry[0], s.z - entry[1]) < 0.75) return this.#stairStep(b, st, ls < lg, from);
-          g = { x: entry[0], z: entry[1] };
+          // v1.5.1 approach funnel: stairApproach (1.2 m out, on the centre line) → stairBottom (trigger 1.15 m) → climb
+          const up = ls < lg, entry = up ? st.stairBottom : st.stairTop, appr = (up ? st.stairApproach : st.stairApproachTop) ?? entry;
+          const lat = Math.abs(this.#stairFrame(st, s).lat);     // only in front of the flight – never from beside the railing
+          if ((Math.hypot(s.x - entry[0], s.z - entry[1]) < 1.15 && lat < st.half + 0.35) || Math.hypot(s.x - appr[0], s.z - appr[1]) < 0.6) return this.#stairStep(b, st, up, from);
+          g = { x: appr[0], z: appr[1] };
         }
       }
     }
@@ -706,6 +752,8 @@ export class InteriorSystem extends EventTarget {
   /** DayNightCycle.post hook (after weather): darker ambient indoors, thinner fog, dimmer lightning wash */
   applyLighting(dn, weather) {
     const k = this.indoor; if (k < 0.002) return;
+    const nf = dn.nightFloor;                               // v1.5.1: no outdoor moonlight floor inside – interiors stay dark
+    if (nf) { dn.hemi.intensity = Math.max(0, dn.hemi.intensity - nf.hemi * k); dn.sun.intensity = Math.max(0, dn.sun.intensity - nf.sun * k); dn.scene.environmentIntensity = Math.max(0, dn.scene.environmentIntensity - nf.env * k); }
     dn.hemi.intensity *= 1 - 0.82 * k;
     dn.scene.environmentIntensity *= 1 - 0.8 * k;
     dn.scene.fog.density *= 1 - 0.55 * k;

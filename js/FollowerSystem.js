@@ -119,6 +119,13 @@ export class NpcActor {
       target = this._wp;
       if (this._waitDoor && Math.hypot(target.x - this.pos.x, target.z - this.pos.z) < 0.5) { this.speed = 0; this.place(); return; }   // door swinging open
     }
+    // v1.5.1 anti-stuck failsafe (same as the zombies): no progress toward another floor for 1.2 s → onto the stair lane
+    const goalY = this._goal?.y ?? target.y;
+    if (nav?.unstick && Math.abs(goalY - this.pos.y) > 1.2 && !this._stair) {
+      const w = this._prog ??= { t: 0, x: this.pos.x, z: this.pos.z };
+      w.t += dt;
+      if (w.t >= 1.2) { if (Math.hypot(this.pos.x - w.x, this.pos.z - w.z) < 0.25) { const info = nav.unstick(this.pos, goalY); if (info) { this._stair = info; this._wp = null; } } w.t = 0; w.x = this.pos.x; w.z = this.pos.z; }
+    } else this._prog = null;
     if (this._stair && nav?.stairAssist) {   // v1.5: on a staircase – straight up / down the centre line, no wall snags
       this.yaw = Math.atan2(target.x - this.pos.x, target.z - this.pos.z); this.speed = Math.min(speed, 2.6); this.sideT = 0;
       this.pos.x += Math.sin(this.yaw) * this.speed * dt; this.pos.z += Math.cos(this.yaw) * this.speed * dt;

@@ -290,7 +290,7 @@ export class Environment {
     const poleGeo = mergeGeometries([pole, arm, base]);
     const headGeo = new THREE.BoxGeometry(0.75, 0.14, 0.32); headGeo.translate(2.3, 7.36, 0);
     const lensGeo = new THREE.BoxGeometry(0.6, 0.03, 0.24); lensGeo.translate(2.3, 7.28, 0);
-    const spots = CITY.streetlightSpots();
+    const spots = CITY.streetlightStates();              // v1.5.1: deterministic on / flicker / off + tint + head position
     const poles = new THREE.InstancedMesh(poleGeo, poleMat, spots.length);
     const heads = new THREE.InstancedMesh(headGeo, poleMat, spots.length);
     const lensMat = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: true });
@@ -302,8 +302,9 @@ export class Environment {
       Q.setFromEuler(E.set((r() - 0.5) * 0.04, yaw, (r() - 0.5) * 0.04));
       M.compose(P.set(sp.x, groundHeight(sp.x, sp.z), sp.z), Q, S);
       poles.setMatrixAt(i, M); heads.setMatrixAt(i, M); lenses.setMatrixAt(i, M);
-      const k = r();
-      states.push({ dead: k < 0.3, flicker: k > 0.72, phase: r() * 10 });
+      r();
+      states.push({ dead: sp.state === 'off', flicker: sp.state === 'flicker', phase: sp.phase, white: sp.white, sp, k: 0,
+        gy: groundHeight(sp.head.x, sp.head.z), hy: groundHeight(sp.x, sp.z) + sp.head.y });
       lenses.setColorAt(i, new THREE.Color(0.1, 0.1, 0.1));
     });
     for (const m of [poles, heads, lenses]) { m.instanceMatrix.needsUpdate = true; m.computeBoundingSphere(); }
@@ -338,21 +339,124 @@ export class Environment {
       c.position.set(sp.x, groundHeight(sp.x, sp.z) + 3, sp.z); c.visible = false; c.name = 'PoleCollider';
       this.scene.add(c); this.colliderRoots.push(c);
     }
-    // night-time behaviour
-    const col = new THREE.Color(), warm = new THREE.Color(1.0, 0.72, 0.42);
-    let acc = 0;
-    this.updatables.push((dt, t) => {
-      acc += dt; if (acc < 1 / 30) return; acc = 0;
-      const night = 1 - this.lightLevel;                      // 0 day .. 1 night
+    this.#lampGlow(states, lenses, tLensMat);
+  }
+
+  /**
+   * v1.5.1: streetlights at night. Lit / shorting lamps get a glowing head (HDR → bloom), a soft additive light pool on
+   * the asphalt (every quality, no shadows, one draw call) and, on Medium / High, a faint light cone. A pool of 5
+   * non-shadow PointLights hops to the nearest active lamps within 35 m so cars, zombies and facades catch real light.
+   * A shorting lamp buzzes and crackles when you stand under it.
+   */
+  #lampGlow(states, lenses, tLensMat) {
+    const Q = this.quality ?? {};
+    const SODIUM = new THREE.Color(1.0, 0.62, 0.3), LED = new THREE.Color(0.82, 0.9, 1.0);
+    const live = states.filter((st) => !st.dead);
+    // radial falloff texture shared by the pools and the cones
+    const cv = document.createElement('canvas'); cv.width = cv.height = 64;
+    const g = cv.getContext('2d'); const grd = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grd.addColorStop(0, 'rgba(255,255,255,1)'); grd.addColorStop(0.35, 'rgba(255,255,255,.55)'); grd.addColorStop(0.7, 'rgba(255,255,255,.14)'); grd.addColorStop(1, 'rgba(255,255,255,0)');
+    g.fillStyle = grd; g.fillRect(0, 0, 64, 64);
+    const glowTex = new THREE.CanvasTexture(cv); glowTex.colorSpace = THREE.SRGBColorSpace;
+    const poolMat = new THREE.MeshBasicMaterial({ map: glowTex, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: true, toneMapped: true, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    const poolGeo = new THREE.PlaneGeometry(1, 1); poolGeo.rotateX(-Math.PI / 2);
+    const pools = new THREE.InstancedMesh(poolGeo, poolMat, Math.max(1, live.length));
+    const M = new THREE.Matrix4(), Qn = new THREE.Quaternion(), P = new THREE.Vector3(), S = new THREE.Vector3();
+    live.forEach((st, j) => {
+      const R = st.white ? 12 : 13.5;
+      M.compose(P.set(st.sp.head.x, st.gy + 0.045, st.sp.head.z), Qn, S.set(R, 1, R)); pools.setMatrixAt(j, M);
+      pools.setColorAt(j, new THREE.Color(0, 0, 0));
+    });
+    pools.instanceMatrix.needsUpdate = true; pools.computeBoundingSphere(); pools.name = 'LampPools_NoCol'; pools.renderOrder = 2; pools.frustumCulled = false;
+    this.scene.add(pools);
+    let cones = null;
+    if (Q.lampCones !== false && live.length) {
+      // faint haze under the head: open cone, brightest at the lamp, fading to nothing at the ground
+      const cg = new THREE.ConeGeometry(1, 1, 18, 1, true); cg.translate(0, -0.5, 0);
+      const cc = document.createElement('canvas'); cc.width = 4; cc.height = 64;
+      const g2 = cc.getContext('2d'); const lg = g2.createLinearGradient(0, 0, 0, 64);
+      lg.addColorStop(0, 'rgba(255,255,255,0)'); lg.addColorStop(0.55, 'rgba(255,255,255,.25)'); lg.addColorStop(1, 'rgba(255,255,255,1)');
+      g2.fillStyle = lg; g2.fillRect(0, 0, 4, 64);
+      const coneMat = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cc), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: true, side: THREE.DoubleSide });
+      cones = new THREE.InstancedMesh(cg, coneMat, live.length);
+      live.forEach((st, j) => {
+        const h = st.hy - st.gy - 0.1;
+        M.compose(P.set(st.sp.head.x, st.hy - 0.08, st.sp.head.z), Qn, S.set(3.4, h, 3.4)); cones.setMatrixAt(j, M);
+        cones.setColorAt(j, new THREE.Color(0, 0, 0));
+      });
+      cones.instanceMatrix.needsUpdate = true; cones.computeBoundingSphere(); cones.name = 'LampCones_NoCol'; cones.renderOrder = 3; cones.frustumCulled = false;
+      this.scene.add(cones);
+    }
+    // the dynamic light pool (Medium / High): constant light count → no shader recompiles while you walk
+    const NL = Q.streetLights ?? 5;
+    const lights = [];
+    for (let k = 0; k < NL; k++) {
+      const L = new THREE.PointLight(0xffa860, 0, 28, 1.35); L.castShadow = false; L.name = 'StreetLamp'; L.position.set(0, -100, 0);
+      this.scene.add(L); lights.push({ L, st: null, cur: 0 });
+    }
+    this.lampLights = lights;
+
+    // ---- per-frame
+    const col = new THREE.Color(), cam = new THREE.Vector3();
+    let acc = 0, assignT = 0, buzzOn = false;
+    const flick = (st, t) => {   // 0..1 brightness of a shorting lamp: stutters, brown-outs and dead spells
+      const a = Math.sin(t * 23 + st.phase) * Math.sin(t * 7.3 + st.phase * 3);
+      if (Math.sin(t * 0.37 + st.phase) > 0.86) return 0.04;                          // a few seconds out
+      if (a > 0.5) return 0.05 + 0.1 * Math.random();                                  // dropout
+      if (Math.sin(t * 1.9 + st.phase * 2) > 0.7) return 0.45 + 0.5 * Math.random();  // brown-out stutter
+      return 1;
+    };
+    const step = (dt, t, camera) => {
+      const night = smoothstep(0.25, 0.75, 1 - this.lightLevel);   // dusk ramp → full at night
+      // lens heads + flicker levels
       states.forEach((st, i) => {
-        let k = st.dead ? 0.02 : 0.08 + 2.6 * night;
-        if (st.flicker && !st.dead) { const f = Math.sin(t * 23 + st.phase) * Math.sin(t * 7.3 + st.phase * 3); if (f > 0.55 || (Math.sin(t * 0.7 + st.phase) > 0.8 && Math.random() < 0.5)) k *= 0.08; }
-        lenses.setColorAt(i, col.copy(warm).multiplyScalar(k));
+        let k = st.dead ? 0.015 : 0.06 + 3.4 * night;
+        st.k = st.dead ? 0 : (st.flicker ? flick(st, t) : 1) * night;
+        if (st.flicker && !st.dead) k *= Math.max(0.05, st.k / Math.max(night, 1e-3));
+        lenses.setColorAt(i, col.copy(st.white ? LED : SODIUM).multiplyScalar(k));
       });
       lenses.instanceColor.needsUpdate = true;
+      live.forEach((st, j) => {
+        pools.setColorAt(j, col.copy(st.white ? LED : SODIUM).multiplyScalar(0.42 * st.k));
+        cones?.setColorAt(j, col.copy(st.white ? LED : SODIUM).multiplyScalar(0.07 * st.k));
+      });
+      pools.instanceColor.needsUpdate = true; if (cones) cones.instanceColor.needsUpdate = true;
+      pools.visible = night > 0.01; if (cones) cones.visible = night > 0.01;
       const blink = Math.sin(t * Math.PI * 1.1) > 0 ? 1 : 0;
       tLensMat.color.setRGB(1.6 * blink, 0.7 * blink, 0.05 * blink);
+      if (!camera) return;
+      camera.getWorldPosition(cam);
+      // re-pick the nearest active lamps a few times a second
+      assignT -= dt;
+      if (lights.length && (assignT <= 0 || this._lampForce)) {
+        assignT = 0.25; this._lampForce = false;
+        const near = live.map((st) => ({ st, d: Math.hypot(st.sp.head.x - cam.x, st.sp.head.z - cam.z) })).filter((o) => o.d < 35).sort((a, b) => a.d - b.d).slice(0, lights.length);
+        const keep = new Set(near.map((o) => o.st));
+        for (const l of lights) if (l.st && !keep.has(l.st)) l.st = null;
+        for (const o of near) if (!lights.some((l) => l.st === o.st)) { const free = lights.find((l) => !l.st); if (free) { free.st = o.st; free.cur = 0; free.L.position.set(o.st.sp.head.x, o.st.hy - 0.35, o.st.sp.head.z); free.L.color.copy(o.st.white ? LED : SODIUM); } }
+      }
+      for (const l of lights) {
+        let want = 0;
+        if (l.st && night > 0.01) {
+          const d = Math.hypot(l.st.sp.head.x - cam.x, l.st.sp.head.z - cam.z);
+          want = 26 * l.st.k * smoothstep(0, 9, 35 - d);            // fades in / out at the 35 m edge
+        }
+        l.cur += (want - l.cur) * Math.min(1, dt * (l.st?.flicker ? 30 : 6));
+        l.L.intensity = l.cur < 0.02 ? 0 : l.cur;
+      }
+      // electrical buzz under a shorting lamp
+      let best = null, bd = 7;
+      for (const st of live) { if (!st.flicker) continue; const d = Math.hypot(st.sp.head.x - cam.x, st.sp.head.z - cam.z, (st.hy - cam.y) * 0.5); if (d < bd) { bd = d; best = st; } }
+      const lvl = best && night > 0.2 ? (1 - bd / 7) * night : 0;
+      if (lvl > 0.01 || buzzOn) { this.audio?.lampBuzz?.(lvl, best ? best.k < 0.3 : false); buzzOn = lvl > 0.01; }
+    };
+    let last = 0;
+    this.updatables.push((dt, t, camera) => {
+      acc += dt; last = t; if (acc < 1 / 30 && !this._lampForce) return;
+      const d = acc; acc = 0; step(d, t, camera);
     });
+    /** cheat / time skip: update the lamps and the light pool right now */
+    this.refreshStreetlights = (camera) => { this._lampForce = true; step(1, last, camera); for (const l of lights) l.cur = l.L.intensity; };
   }
 
   /** distant city skyline outside the district – silhouettes in the fog (one draw call) */
@@ -645,6 +749,7 @@ export class Environment {
 // Phase 3 – Day → Dusk → Night cycle
 // =====================================================================================
 const C = (hex) => new THREE.Color(hex);
+const MOON_SKY = new THREE.Color(0x56637d), MOON_GND = new THREE.Color(0x1d1f25), MOON_FOG = new THREE.Color(0x0d1119);   // v1.5.1 night floor
 // keyframes by clock hour; colours are sRGB hex (converted to linear by THREE.Color)
 const SKY_KEYS = [
   { h: 0.0,  sun: 0.06, sunCol: C(0x8fa4d8), elev: 28, hemi: 0.03, hemiSky: C(0x2a3550), hemiGnd: C(0x0a0a0c), fog: C(0x05070b), den: 0.034, zen: C(0x010208), hor: C(0x05080f), glow: [0.10, 0.12, 0.2], env: 0.015, cloud: 0.6 },
@@ -737,7 +842,130 @@ export class DayNightCycle extends EventTarget {
     u.sunColor.value.setRGB(L(a.glow[0], b.glow[0]), L(a.glow[1], b.glow[1]), L(a.glow[2], b.glow[2]));
     u.cloudCover.value = L(a.cloud, b.cloud);
     this.scene.environmentIntensity = L(a.env, b.env);
+    // v1.5.1: a readable night floor – cool moonlight on the hemisphere, a touch more moon and IBL, the fog lifted a
+    // little – so road edges, cars and zombie silhouettes read without a flashlight. InteriorSystem.applyLighting takes
+    // this floor back out indoors, so unpowered interiors stay as dark as they were.
+    const n = 1 - smoothstep(0.02, 0.3, this.sun.intensity / 3.5);
+    this.nightFloor = { n, hemi: 0.2 * n, sun: 0.06 * n, env: 0.03 * n };
+    if (n > 0.001) {
+      this.hemi.intensity += this.nightFloor.hemi;
+      this.hemi.color.lerp(MOON_SKY, 0.65 * n); this.hemi.groundColor.lerp(MOON_GND, 0.6 * n);
+      this.sun.intensity += this.nightFloor.sun;
+      this.scene.environmentIntensity += this.nightFloor.env;
+      fog.color.lerp(MOON_FOG, 0.5 * n); fog.density *= 1 - 0.12 * n;
+    }
     if (this.env) this.env.lightLevel = this.daylight;
     this.post?.();   // Phase 5: WeatherSystem layers clouds / rain / lightning on top
   }
+}
+
+// =====================================================================================
+// v1.5.2  PROCEDURAL IBL: a city reflection probe, re-filtered through PMREMGenerator as the light changes
+// =====================================================================================
+// A dome shader paints what a street-level reflection should contain: the live sky (gradient, sun, clouds and
+// storm cover, copied from the visible sky), a ring of building silhouettes with lit windows after dark, wet
+// asphalt that mirrors the sky in the rain, and sodium-amber streetlight pools along the horizon at night.
+// PMREMGenerator turns it into a pre-filtered cube UV map for scene.environment, so metal slides, car paint and
+// glass, wet roads and slimy flesh catch matching reflections at every roughness. It only re-filters when the
+// look has really changed (day <-> dusk <-> storm <-> night), throttled per quality preset, never mid-lightning.
+const PROBE_VS = /* glsl */`
+  varying vec3 vDir;
+  void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const PROBE_FS = /* glsl */`
+  uniform vec3 sunDir, zenith, horizon, fogColor, sunColor;
+  uniform float cloudCover, night, storm, rain, lamps;
+  varying vec3 vDir;
+  float hash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+  float noise(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash(i), hash(i + vec2(1, 0)), f.x), mix(hash(i + vec2(0, 1)), hash(i + vec2(1, 1)), f.x), f.y); }
+  float fbm(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { s += a * noise(p); p = p * 2.03 + 1.7; a *= 0.5; } return s; }
+  vec3 skyCol(vec3 d) {
+    float h = clamp(d.y, 0.0, 1.0), sd = max(dot(d, sunDir), 0.0);
+    vec3 col = mix(horizon, zenith, pow(h, 0.5));
+    col += sunColor * (pow(sd, 5.0) * 0.45 + pow(sd, 48.0) * 0.8);
+    if (d.y > 0.0) {
+      float n = fbm(d.xz / (d.y + 0.1) * 1.1);
+      float cover = smoothstep(cloudCover - 0.16, cloudCover + 0.24, n) * smoothstep(0.0, 0.1, d.y);
+      vec3 cloud = mix(vec3(0.17, 0.155, 0.15), vec3(0.78, 0.6, 0.46), 0.5) * (0.55 + 0.45 * h) * (1.0 - 0.6 * storm);
+      col = mix(col, cloud * (1.0 - 0.85 * night), cover);
+      col += sunColor * smoothstep(0.9993, 0.9997, sd) * 8.0 * (1.0 - cover);       // capped disc: no fireflies
+    }
+    return col;
+  }
+  void main() {
+    vec3 d = normalize(vDir);
+    float az = atan(d.z, d.x);
+    // skyline: 72 slabs of hashed height, a taller downtown cluster to the north (+Z)
+    float seg = floor((az + 3.14159) / 6.28318 * 72.0);
+    float tall = 0.05 + 0.22 * hash(vec2(seg, 3.0)) + 0.25 * smoothstep(0.6, 1.0, sin(az)) * hash(vec2(seg, 7.0));
+    vec3 col;
+    if (d.y > tall) {
+      col = skyCol(d);
+    } else if (d.y > -0.015) {
+      vec3 facade = mix(fogColor * 0.55, horizon * 0.32, 0.5) * (0.65 + 0.35 * hash(vec2(seg, 11.0)));
+      facade *= 1.0 - 0.75 * night;
+      vec2 cell = vec2(floor(az * 160.0), floor(d.y * 90.0));
+      float lit = step(0.72, hash(cell + seg)) * step(0.3, fract(az * 160.0)) * step(0.35, fract(d.y * 90.0));
+      facade += vec3(1.0, 0.72, 0.42) * lit * night * 0.55 * lamps;
+      col = mix(facade, fogColor, 0.35 * (1.0 - smoothstep(0.0, tall, d.y)));      // aerial haze at the base
+    } else {
+      vec3 asphalt = horizon * 0.16 * (1.0 - 0.85 * night) + vec3(0.006);
+      vec3 mirror = skyCol(reflect(d, vec3(0.0, 1.0, 0.0))) * 0.55;
+      col = mix(asphalt, mirror, 0.15 + 0.55 * rain);                               // wet streets mirror the sky
+    }
+    // streetlight pools + amber haze along the horizon after dark
+    float k = (az + 3.14159) / 6.28318 * 14.0;
+    float pole = exp(-pow((fract(k) - 0.5) * 9.0, 2.0)) * step(0.35, hash(vec2(floor(k), 5.0)));
+    float band = exp(-pow((d.y - 0.03) * 22.0, 2.0));
+    float pool = exp(-pow((d.y + 0.06) * 14.0, 2.0)) * exp(-pow((fract(k) - 0.5) * 4.0, 2.0));
+    col += vec3(1.0, 0.56, 0.22) * night * lamps * (pole * band * 2.6 + pool * 0.55 + exp(-abs(d.y) * 9.0) * 0.06);
+    gl_FragColor = vec4(col, 1.0);
+  }`;
+
+export class ReflectionProbe {
+  /**
+   * @param {THREE.WebGLRenderer} renderer
+   * @param {THREE.Scene} scene          receives scene.environment
+   * @param {object} opts { size: cube face size (64 / 128 / 256), interval: min seconds between re-filters }
+   */
+  constructor(renderer, scene, { size = 256, interval = 1.5 } = {}) {
+    this.renderer = renderer; this.scene = scene; this.size = size; this.interval = interval;
+    this.pmrem = new THREE.PMREMGenerator(renderer);
+    this.uniforms = {
+      sunDir: { value: new THREE.Vector3(0.5, 0.3, -0.8).normalize() }, zenith: { value: new THREE.Color(0x4e5866) },
+      horizon: { value: new THREE.Color(0xc79f7c) }, fogColor: { value: new THREE.Color(0x9c8a79) }, sunColor: { value: new THREE.Color(1, 0.62, 0.33) },
+      cloudCover: { value: 0.55 }, night: { value: 0 }, storm: { value: 0 }, rain: { value: 0 }, lamps: { value: 1 },
+    };
+    this.envScene = new THREE.Scene();
+    this.dome = new THREE.Mesh(new THREE.SphereGeometry(50, 48, 24),
+      new THREE.ShaderMaterial({ uniforms: this.uniforms, vertexShader: PROBE_VS, fragmentShader: PROBE_FS, side: THREE.BackSide, depthWrite: false }));
+    this.envScene.add(this.dome);
+    this.target = null; this._t = 0; this._sig = ''; this.refreshes = 0;
+  }
+
+  /** copy the live look; re-filter when it changed enough. state: { sky, dayNight, weather, lamps, force } */
+  update(dt, { sky, dayNight, weather, lamps = 1, force = false } = {}) {
+    this._t -= dt;
+    if (!force && (this._t > 0 || (weather?.flashLevel ?? 0) > 0.02)) return false;   // never bake a lightning flash
+    const u = this.uniforms, su = sky?.material?.uniforms;
+    if (su) {
+      u.sunDir.value.copy(su.sunDir.value); u.zenith.value.copy(su.zenith.value); u.horizon.value.copy(su.horizon.value);
+      u.fogColor.value.copy(su.fogColor.value); u.sunColor.value.copy(su.sunColor.value); u.cloudCover.value = su.cloudCover.value;
+    }
+    u.night.value = dayNight?.night ?? 0; u.storm.value = weather?.cur?.storm ?? 0; u.rain.value = weather?.cur?.rain ?? 0; u.lamps.value = lamps;
+    const q = (x) => Math.round(x * 24);
+    const c = u.horizon.value, z = u.zenith.value;
+    const sig = [q(c.r), q(c.g), q(c.b), q(z.r), q(z.g), q(z.b), q(u.cloudCover.value), q(u.night.value), q(u.storm.value), q(u.rain.value), q(u.sunDir.value.y)].join(',');
+    this._t = this.interval;
+    if (!force && sig === this._sig) return false;
+    this._sig = sig;
+    const rt = this.pmrem.fromScene(this.envScene, 0, 0.1, 100, { size: this.size });
+    const old = this.target; this.target = rt;
+    this.scene.environment = rt.texture;
+    old?.dispose();
+    this.refreshes++;
+    return true;
+  }
+
+  dispose() { this.target?.dispose(); this.pmrem.dispose(); this.dome.geometry.dispose(); this.dome.material.dispose(); }
 }
