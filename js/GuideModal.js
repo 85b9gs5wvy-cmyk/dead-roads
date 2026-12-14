@@ -49,7 +49,7 @@ const PC = `
   <h3>Interacting</h3><div class="keys">
     <span>hold ${k('E')}</span><span>Search a crate quietly</span>
     <span>${k('Shift')}+${k('E')}</span><span>Fast search (may crash loudly)</span>
-    <span>${k('E')}</span><span>Use: locker, truck door / bed / hood, people, traders</span>
+    <span>${k('E')}</span><span>Use: doors, locker, truck door / bed / hood, people, traders</span>
     <span>${k('Tab')}</span><span>Community & Base: switch survivors, followers, upgrades, crafting</span></div>
   <h3>Driving</h3><div class="keys">
     <span>${k('W')} ${k('S')}</span><span>Gas · brake / reverse</span>
@@ -85,12 +85,15 @@ const GUIDE = `
 <p>Zombies hunt by sound and sight. Sprinting, gunfire, engines, fast searches and smashing things all make <b>noise</b> – watch the meter. Gunshots carry across the whole valley. At night they see your flashlight.</p>
 <div class="tip"><b>Slow vs. fast search.</b> Holding Use searches a crate quietly (4 s). Fast search takes 1.5 s but can <b>crash loudly</b> and drag every zombie nearby onto you – sometimes one is already behind you.</div>
 <h3>Rucksacks & the stockpile</h3>
-<p>Crates sometimes hold a heavy <b>rucksack</b> of one resource. It slows you down until you drop it in the <b>locker on the safehouse porch</b> (or the truck bed). A follower can carry a second one. Only stored supplies count for the community.</p>
+<p>Crates sometimes hold a heavy <b>rucksack</b> of one resource. It slows you down until you drop it in the <b>supply locker inside the safehouse</b> (or the truck bed). A follower can carry a second one. Only stored supplies count for the community.</p>
 <h3>Your community & permadeath</h3>
 <p>You play one survivor at a time; the others rest at the safehouse and stand guard. Every survivor has a trait. <b>Death is permanent</b> – if your survivor dies, you continue as someone else. Lose everyone and the save is gone. Radio distress calls let you recruit replacements.</p>
 <div class="tip red"><b>Trauma & fatigue</b> lower your maximum health and stamina. Switch survivors and let the hurt ones rest at base.</div>
 <h3>The base</h3>
 <p>Each dawn the community eats Food and facilities need Materials. Upgrade the Sleeping Area, Infirmary and Workshop, and craft Molotovs, Firecrackers and Vehicle Toolkits in the <b>Tab / ≡ menu</b>. Noise near home builds toward a <b>siege</b> – be ready to defend.</p>
+<h3>Buildings & doors</h3>
+<p>The <b>safehouse</b>, the <b>Corner Market</b> and the <b>Clinic</b> can be entered – press Use on a door to open or shut it. The market is full of food and materials, the clinic of meds, and both have sleepers inside. It is dark indoors: bring the flashlight.</p>
+<div class="tip red"><b>Shut the door behind you.</b> Zombies that want in will pound on a closed door until it splinters and bursts open (then it is jammed for a while). During a siege they go for the safehouse door – peek through the gaps in the boarded windows and shoot them off it.</div>
 <h3>Plague Hearts</h3>
 <p>Three pulsing hearts sit behind the gas station, beside the Route 9 Garage and far down the road. Hurting one makes it <b>shriek</b> and send waves of the dead (Sprinters included). Bring the shotgun, Molotovs and firecrackers – and a plan to get out.</p>
 <h3>Tips</h3>

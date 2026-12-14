@@ -13,6 +13,14 @@ const LOOT_TABLE = [
   { type: 'ammo', label: 'Ammo', weight: 10 },        // Phase 5: 9mm rounds
 ];
 
+// v1.2: shelves, coolers and cabinets inside buildings lean hard toward one kind of loot
+const BIAS = {
+  food: { food: 70, materials: 18, meds: 4, fuel: 0, ammo: 4 },
+  materials: { food: 18, materials: 66, meds: 4, fuel: 4, ammo: 8 },
+  meds: { food: 6, materials: 8, meds: 78, fuel: 0, ammo: 4 },
+  mixed: { food: 42, materials: 40, meds: 8, fuel: 2, ammo: 8 },
+};
+
 export class ScavengeSystem {
   /**
    * @param {object} o
@@ -35,6 +43,7 @@ export class ScavengeSystem {
     this.onCrash = null;           // (container, ambush:boolean) => void
     this.onLoot = null;            // (kind) => void   – audio hooks
     this.altCarrier = null;        // Phase 6: { name, canTake(), take(r) } – a follower with a free back
+    this.occluded = null;          // v1.2: (eye, point) => true when a wall / closed door is in the way
     this._ePrev = false;
     this.containers = [];
     this.meshes = [];
@@ -45,10 +54,13 @@ export class ScavengeSystem {
     if (weapon) weapon.busy = () => this.progress > 0;
   }
 
-  /** @param {object} [opts] { premium: true } – Phase 5 gas-station crates: fuel & ammo, bigger hauls */
+  /**
+   * @param {object} [opts] { premium: true } – Phase 5 gas-station crates: fuel & ammo, bigger hauls
+   *                        { bias: 'food'|'meds'|'materials'|'mixed', label } – v1.2 shelves / cabinets inside buildings
+   */
   add(object, opts = {}) {
     const box = new THREE.Box3().setFromObject(object);
-    const c = { object, searched: false, center: box.getCenter(new THREE.Vector3()), lid: object.getObjectByName('Lid'), rucksack: null, premium: !!opts.premium };
+    const c = { object, searched: false, center: box.getCenter(new THREE.Vector3()), lid: object.getObjectByName('Lid'), rucksack: null, premium: !!opts.premium, bias: opts.bias ?? null, label: opts.label ?? null };
     c.id = this.containers.length;
     // primitives only in userData (Object3D.clone JSON-copies it); look the crate up by index
     object.traverse((o) => { if (o.isMesh) { o.userData.containerId = c.id; this.meshes.push(o); } });
@@ -60,6 +72,7 @@ export class ScavengeSystem {
     this.camera.getWorldPosition(this._org); this.camera.getWorldDirection(this._dir);
     this._ray.set(this._org, this._dir); this._ray.far = this.reach;
     const hit = this._ray.intersectObjects(this.meshes, false)[0];
+    if (hit && this.occluded?.(this._org, hit.point)) return null;     // no looting through walls
     return hit ? this.containers[hit.object.userData.containerId] ?? null : null;
   }
 
@@ -86,7 +99,7 @@ export class ScavengeSystem {
     const shift = k.has('ShiftLeft') || k.has('ShiftRight');
     if (!holdingE) {
       this.#cancel();
-      this.hud.prompt('<kbd>E</kbd> hold — search quietly', '<kbd>Shift</kbd>+<kbd>E</kbd> — fast search (noisy)', 'crate');
+      this.hud.prompt(`<kbd>E</kbd> hold — search ${target.label ?? 'quietly'}`, '<kbd>Shift</kbd>+<kbd>E</kbd> — fast search (noisy)', 'crate');
       return;
     }
     if (this.active !== target) { this.active = target; this.progress = 0; this.mode = shift ? 'fast' : 'slow'; }
@@ -108,10 +121,10 @@ export class ScavengeSystem {
     c.searched = true;
     this.#cancel();
     // loot: 1-3 rolls; fast search grabs a bit less
-    const rolls = 1 + Math.floor(Math.random() * (mode === 'fast' ? 2 : 3)) + (c.premium ? 1 : 0);
+    const rolls = 1 + Math.floor(Math.random() * (mode === 'fast' ? 2 : 3)) + (c.premium || c.bias ? 1 : 0);
     const found = {};
     for (let i = 0; i < rolls; i++) {
-      const pick = this.#roll(c.premium);
+      const pick = this.#roll(c.premium, c.bias);
       const n = pick.type === 'meds' ? 1 : pick.type === 'ammo' ? 4 + Math.floor(Math.random() * 6) : 1 + Math.floor(Math.random() * 2);
       found[pick.type] = (found[pick.type] ?? 0) + n;
     }
@@ -133,8 +146,8 @@ export class ScavengeSystem {
     this.onLoot?.('items');
 
     // Phase 3: a heavy rucksack of one resource type
-    if (Math.random() < (c.premium ? 0.75 : this.rucksackChance)) {
-      const pick = this.#roll(c.premium);
+    if (Math.random() < (c.premium ? 0.75 : c.bias ? 0.45 : this.rucksackChance)) {
+      const pick = this.#roll(c.premium, c.bias);
       const small = pick.type === 'meds' || pick.type === 'fuel';
       const amount = pick.type === 'ammo' ? 18 + Math.floor(Math.random() * 13) : small ? 3 + Math.floor(Math.random() * 2) : 5 + Math.floor(Math.random() * 4);
       c.rucksack = { type: pick.type, label: pick.label, amount: c.premium && pick.type === 'fuel' ? amount + 2 : amount };
@@ -176,8 +189,9 @@ export class ScavengeSystem {
     });
   }
 
-  #roll(premium = false) {
-    const table = premium ? LOOT_TABLE.map((l) => ({ ...l, weight: l.type === 'fuel' || l.type === 'ammo' ? 45 : 5 })) : LOOT_TABLE;
+  #roll(premium = false, bias = null) {
+    const table = premium ? LOOT_TABLE.map((l) => ({ ...l, weight: l.type === 'fuel' || l.type === 'ammo' ? 45 : 5 }))
+      : bias ? LOOT_TABLE.map((l) => ({ ...l, weight: (BIAS[bias] ?? BIAS.mixed)[l.type] ?? 0 })) : LOOT_TABLE;
     const total = table.reduce((s, l) => s + l.weight, 0);
     let r = Math.random() * total;
     for (const l of table) { if ((r -= l.weight) < 0) return l; }

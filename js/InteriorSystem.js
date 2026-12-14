@@ -1,0 +1,535 @@
+// InteriorSystem.js – v1.2 enterable buildings: the safehouse, the Corner Market and the Clinic.
+//
+//   • Hinged doors: E / mobile Use opens or closes them (creak). Closed doors are real colliders. Zombies that want
+//     to get through bang on them; each blow splinters the door until it bursts open and jams for a while.
+//   • Navigation: every building's "Col_*" boxes become a tiny visibility graph (expanded corners + portal points),
+//     so zombies, followers and base guards walk round furniture and through doorways instead of into walls.
+//     route() is used by ZombieManager and FollowerSystem; canReach() stops attacks through walls / closed doors.
+//   • Indoor atmosphere: muffled rain & wind, darker ambient light (the flashlight matters), no rain under roofs.
+//   • Mobile culling: interior props and the shared interior PointLight only exist within 18 m of a building.
+//
+// Models: see tools/build_models_v12.py (Shell_NoCol / Interior_NoCol / Col_* / Door_Hinge / Loot_* / LightAnchor).
+import * as THREE from 'three';
+
+/** Per-model data in building-local coordinates (front = +Z). Must match tools/build_models_v12.py. */
+export const INTERIOR_SPECS = {
+  safehouse: {
+    name: 'Safehouse', home: true,
+    inner: { x0: -4.86, x1: 4.86, z0: -3.86, z1: 3.86 },
+    roof: { x0: -5.6, x1: 5.6, z0: -4.6, z1: 7.0, y: 2.6 },
+    door: { hp: 100, c: [0, 4.0], n: [0, 1], w: 1.0 },
+    portals: [{ c: [0, 4.0], n: [0, 1] }, { c: [1.75, -0.7], n: [0, 1] }, { c: [0, 6.33], n: [0, 1] }],
+    light: { color: 0xffad62, intensity: 7, distance: 10, decay: 1.5, kind: 'warm' },
+    teleport: { x: 0, z: 8.7 },
+  },
+  store: {
+    name: 'Corner Market',
+    inner: { x0: -5.24, x1: 5.24, z0: -9.74, z1: -0.26 },
+    roof: { x0: -5.5, x1: 5.5, z0: -10, z1: 0, y: 3.4 },
+    door: { hp: 45, c: [3.1, 0], n: [0, 1], w: 1.0 },
+    portals: [{ c: [3.1, 0], n: [0, 1] }, { c: [0.05, -7.2], n: [0, 1] }],
+    light: null,
+    sleepers: [{ x: -2.8, z: -5.2, yaw: -Math.PI / 2 }, { x: 1.0, z: -9.35, yaw: 0 }],
+    teleport: { x: 3.1, z: 1.7 },
+  },
+  clinic: {
+    name: 'Clinic',
+    inner: { x0: -5.74, x1: 5.74, z0: -10.74, z1: -0.26 },
+    roof: { x0: -6, x1: 6, z0: -11, z1: 1.3, y: 3.1 },
+    door: { hp: 45, c: [0, 0], n: [0, 1], w: 1.0 },
+    portals: [{ c: [0, 0], n: [0, 1] }, { c: [-3, -4.8], n: [0, 1] }, { c: [3, -4.8], n: [0, 1] }],
+    light: { color: 0xdcecff, intensity: 6, distance: 12, decay: 1.4, kind: 'fluoro', panel: 'LightPanel' },
+    sleepers: [{ x: -4.6, z: -9.8, yaw: 0 }, { x: -1.2, z: -4.25, yaw: 0 }],
+    walker: { x: 3.4, z: -6.4 },
+    teleport: { x: 0, z: 1.8 },
+  },
+};
+
+const M = 0.4;            // nav clearance around obstacles (agent radius 0.36 + a hair)
+const EPS = 1e-3;
+const CULL = 18;          // m – interior props / lights only near the building
+const LOOT_BIAS = { food: 'food', meds: 'meds', mat: 'materials', mixed: 'mixed' };
+
+const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _m = new THREE.Matrix4();
+
+// ---- 2D helpers (building-local x/z) -----------------------------------------------------
+function inRect(r, x, z, pad = 0) { return x > r.x0 - pad && x < r.x1 + pad && z > r.z0 - pad && z < r.z1 + pad; }
+/** does segment a→b pass through the open interior of rect r? (Liang–Barsky) */
+function segHitsRect(ax, az, bx, bz, r) {
+  const x0 = r.x0 + EPS, x1 = r.x1 - EPS, z0 = r.z0 + EPS, z1 = r.z1 - EPS;
+  let t0 = 0, t1 = 1; const dx = bx - ax, dz = bz - az;
+  const clip = (p, q) => {
+    if (Math.abs(p) < 1e-12) return q > 0;
+    const t = q / p;
+    if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; }
+    return true;
+  };
+  if (!clip(-dx, ax - x0) || !clip(dx, x1 - ax) || !clip(-dz, az - z0) || !clip(dz, z1 - az)) return false;
+  return t1 - t0 > 1e-6;
+}
+function segsCross(ax, az, bx, bz, cx, cz, dx, dz) {
+  const d = (bx - ax) * (dz - cz) - (bz - az) * (dx - cx); if (Math.abs(d) < 1e-12) return false;
+  const t = ((cx - ax) * (dz - cz) - (cz - az) * (dx - cx)) / d, u = ((cx - ax) * (bz - az) - (cz - az) * (bx - ax)) / d;
+  return t > 0 && t < 1 && u >= -0.05 && u <= 1.05;
+}
+
+export class InteriorSystem extends EventTarget {
+  /**
+   * @param {object} o { scene, controller, camera, hud, audio, zombies, game, quality, touch }
+   */
+  constructor({ scene, controller, camera, hud, audio = null, zombies = null, game, quality = {}, touch = false }) {
+    super();
+    Object.assign(this, { scene, controller, camera, hud, audio, zombies, game, quality, touch });
+    this.buildings = [];
+    this.doors = [];
+    this.indoor = 0; this.inside = null; this._hinted = new Set();
+    this._ray = new THREE.Raycaster(); this._ePrev = false;
+    this.light = new THREE.PointLight(0xffb070, 0, 10, 1.5); this.light.castShadow = false; this.light.visible = false; this.light.name = 'InteriorLight';
+    scene.add(this.light);
+    this.onShake = null;          // (k) => void – weapon shake when a door bursts nearby
+    this.onNoise = null;          // (pos, radius) – siege noise hook
+  }
+
+  // ======================================================================== setup
+  /**
+   * Register a placed building (already in the scene with its world transform).
+   * @param {string} id  'safehouse' | 'store' | 'clinic'
+   */
+  add(id, root) {
+    const spec = INTERIOR_SPECS[id]; if (!spec || !root) return null;
+    root.updateMatrixWorld(true);
+    const inv = root.matrixWorld.clone().invert();
+    const b = { id, spec, root, inv, name: spec.name, obs: [], walk: [], nodes: [], vis: null, door: null, interior: root.getObjectByName('Interior_NoCol'), panels: [] };
+    // 1) collider boxes -> controller colliders + nav obstacles, then drop the boxes from the scene
+    const cols = [];
+    root.traverse((o) => { if (o.isMesh && /^Col_/.test(o.parent?.name ?? '') || (o.isMesh && /^Col_/.test(o.name))) cols.push(o); });
+    this.controller.addColliders(root);              // every non-NoCol mesh = the Col_ boxes
+    for (const o of cols) {
+      const name = /^Col_/.test(o.name) ? o.name : o.parent.name;
+      if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
+      _m.multiplyMatrices(inv, o.matrixWorld);
+      const bb = o.geometry.boundingBox.clone().applyMatrix4(_m);
+      const r = { x0: bb.min.x, x1: bb.max.x, z0: bb.min.z, z1: bb.max.z, y0: bb.min.y, y1: bb.max.y };
+      if (/^Col_(floor|deck|step)_/.test(name)) b.walk.push(r);
+      else if (r.y0 < 1.9) b.obs.push(r);               // headers above doorways never block feet
+    }
+    for (const o of cols) o.parent?.remove(o);
+    // footprint + hull (local)
+    const all = [...b.obs, ...b.walk];
+    b.bounds = { x0: Math.min(...all.map((r) => r.x0)), x1: Math.max(...all.map((r) => r.x1)), z0: Math.min(...all.map((r) => r.z0)), z1: Math.max(...all.map((r) => r.z1)) };
+    b.hull = { x0: b.bounds.x0 - 1.5, x1: b.bounds.x1 + 1.5, z0: b.bounds.z0 - 1.5, z1: b.bounds.z1 + 1.5 };
+    b.exp = b.obs.map((r) => ({ x0: r.x0 - M, x1: r.x1 + M, z0: r.z0 - M, z1: r.z1 + M }));
+    this.#buildGraph(b);
+    // 2) interior group: no shadows from furniture (cheap), culled by distance
+    if (b.interior) b.interior.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = true; } });
+    // 3) loot fixtures
+    b.loot = [];
+    const isLoot = (o) => /^Loot_[a-z]+_/.test(o.name);
+    root.traverse((o) => {
+      const m = /^Loot_([a-z]+)_/.exec(o.name); if (!m) return;
+      for (let q = o.parent; q; q = q.parent) if (isLoot(q)) return;      // child meshes of a multi-material fixture
+      b.loot.push({ node: o, bias: LOOT_BIAS[m[1]] ?? 'mixed' });
+    });
+    // 4) light anchor + flickering panel material
+    b.anchor = root.getObjectByName('LightAnchor');
+    if (spec.light?.panel) root.traverse((o) => { if (o.isMesh && o.material?.name === spec.light.panel) b.panels.push(o.material); });
+    // 5) the door
+    const hinge = root.getObjectByName('Door_Hinge');
+    if (hinge && spec.door) b.door = this.#makeDoor(b, hinge);
+    // world-space helpers
+    b.center = root.localToWorld(new THREE.Vector3((spec.inner.x0 + spec.inner.x1) / 2, 0, (spec.inner.z0 + spec.inner.z1) / 2));
+    this.buildings.push(b);
+    return b;
+  }
+
+  #makeDoor(b, hinge) {
+    const leaf = hinge.getObjectByName('DoorLeaf_NoCol') ?? hinge.children[0];
+    const meshes = []; leaf?.traverse((o) => { if (o.isMesh) meshes.push(o); });
+    const box = new THREE.Box3(); for (const m of meshes) { if (!m.geometry.boundingBox) m.geometry.computeBoundingBox(); box.union(m.geometry.boundingBox.clone().applyMatrix4(m.matrix)); }
+    const w = box.max.x - box.min.x, h = box.max.y - box.min.y;
+    const spec = b.spec.door;
+    const d = {
+      id: b.id, b, hinge, leaf, meshes, angle: 0, target: 0, speed: 3.0, hp: spec.hp, maxHp: spec.hp, jamT: 0, quietT: 0,
+      npcOpened: false, npcT: 0, bangers: 0, bangTold: -1e9, warned: false,
+      c: { x: spec.c[0], z: spec.c[1] }, n: { x: spec.n[0], z: spec.n[1] }, half: spec.w / 2,
+      col: { box: new THREE.Box3(new THREE.Vector3(0, 0, -0.035), new THREE.Vector3(w, h, 0.035)), matrix: new THREE.Matrix4(), inverse: new THREE.Matrix4(), top: 0, bottom: 0, cx: 0, cz: 0, reach: w + 0.6 },
+    };
+    for (const m of meshes) m.userData.doorId = this.doors.length;
+    d.world = b.root.localToWorld(new THREE.Vector3(d.c.x, 0, d.c.z));
+    this.#syncCollider(d);
+    this.controller.colliders.push(d.col);
+    this.doors.push(d);
+    return d;
+  }
+
+  #syncCollider(d) {
+    d.hinge.rotation.y = d.angle;
+    d.hinge.updateMatrixWorld(true);
+    const c = d.col;
+    c.matrix.copy(d.hinge.matrixWorld); c.inverse.copy(c.matrix).invert();
+    d.hinge.getWorldPosition(_v);
+    c.bottom = _v.y; c.top = _v.y + c.box.max.y; c.cx = _v.x; c.cz = _v.z;
+  }
+
+  /** nav graph: expanded obstacle corners + portal points, with precomputed visibility */
+  #buildGraph(b) {
+    const pts = [];
+    const free = (x, z) => !b.exp.some((r) => x > r.x0 + EPS && x < r.x1 - EPS && z > r.z0 + EPS && z < r.z1 - EPS);
+    for (const r of b.exp) for (const [x, z] of [[r.x0, r.z0], [r.x1, r.z0], [r.x0, r.z1], [r.x1, r.z1]]) if (free(x, z)) pts.push([x, z]);
+    for (const p of b.spec.portals ?? []) for (const s of [-0.75, 0.75]) { const x = p.c[0] + p.n[0] * s, z = p.c[1] + p.n[1] * s; if (free(x, z)) pts.push([x, z]); }
+    // dedupe
+    b.nodes = pts.filter((p, i) => pts.findIndex((q) => Math.abs(q[0] - p[0]) < 0.05 && Math.abs(q[1] - p[1]) < 0.05) === i);
+    const n = b.nodes.length;
+    b.vis = Array.from({ length: n }, () => []);
+    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+      const [ax, az] = b.nodes[i], [bx, bz] = b.nodes[j];
+      if (!b.exp.some((r) => segHitsRect(ax, az, bx, bz, r))) { const d = Math.hypot(bx - ax, bz - az); b.vis[i].push([j, d]); b.vis[j].push([i, d]); }
+    }
+  }
+
+  // ======================================================================== queries
+  #local(b, p, out = { x: 0, z: 0 }) { _v.set(p.x, p.y ?? 0, p.z).applyMatrix4(b.inv); out.x = _v.x; out.z = _v.z; return out; }
+  #toWorld(b, x, z, y = 0) { return b.root.localToWorld(new THREE.Vector3(x, y, z)); }
+
+  /** building whose hull contains world point p (or null) */
+  buildingAt(p) {
+    for (const b of this.buildings) { const l = this.#local(b, p); if (inRect(b.hull, l.x, l.z)) return b; }
+    return null;
+  }
+  /** is world point p inside building `id`'s rooms? */
+  isInside(id, p) { const b = this.buildings.find((x) => x.id === id); if (!b) return false; const l = this.#local(b, p); return inRect(b.spec.inner, l.x, l.z); }
+  insideWhich(p) { for (const b of this.buildings) { const l = this.#local(b, p); if (inRect(b.spec.inner, l.x, l.z)) return b; } return null; }
+
+  /** a save position is fine if it is not inside a wall / furniture of any building */
+  standOk(x, z) {
+    for (const b of this.buildings) {
+      const l = this.#local(b, { x, z }); if (!inRect(b.hull, l.x, l.z)) continue;
+      if (b.obs.some((r) => inRect(r, l.x, l.z, 0.3))) return false;
+    }
+    return true;
+  }
+
+  #blocked(b, ax, az, bx, bz, ignore) {
+    for (let i = 0; i < b.exp.length; i++) { if (ignore.has(i)) continue; if (segHitsRect(ax, az, bx, bz, b.exp[i])) return true; }
+    return false;
+  }
+
+  /** first closed door the polyline crosses: { door, seg } */
+  #doorOnPath(b, path, maxSeg = 3) {
+    const d = b.door; if (!d || d.angle > 0.9) return null;
+    const A = d.c.x - d.n.z * d.half, Az = d.c.z + d.n.x * d.half, B = d.c.x + d.n.z * d.half, Bz = d.c.z - d.n.x * d.half;
+    for (let i = 0; i < Math.min(path.length - 1, maxSeg); i++) {
+      if (segsCross(path[i][0], path[i][1], path[i + 1][0], path[i + 1][1], A, Az, B, Bz)) return { door: d, seg: i };
+    }
+    return null;
+  }
+
+  /** nudge a point that sits in an obstacle's clearance margin out to the margin's edge (so walls stay solid);
+   *  points truly inside an obstacle (shouldn't happen) just ignore that obstacle */
+  #unpin(b, pt, ignore) {
+    for (let it = 0; it < 4; it++) {
+      let moved = false;
+      for (let i = 0; i < b.exp.length; i++) {
+        const r = b.exp[i]; if (ignore.has(i) || !inRect(r, pt.x, pt.z)) continue;
+        if (inRect(b.obs[i], pt.x, pt.z)) { ignore.add(i); continue; }
+        const dx0 = pt.x - r.x0, dx1 = r.x1 - pt.x, dz0 = pt.z - r.z0, dz1 = r.z1 - pt.z, m = Math.min(dx0, dx1, dz0, dz1);
+        if (m === dx0) pt.x = r.x0 - 0.01; else if (m === dx1) pt.x = r.x1 + 0.01; else if (m === dz0) pt.z = r.z0 - 0.01; else pt.z = r.z1 + 0.01;
+        moved = true;
+      }
+      if (!moved) break;
+    }
+    return pt;
+  }
+
+  #plan(b, s0, g0) {
+    const ignore = new Set();
+    const s = this.#unpin(b, { x: s0.x, z: s0.z }, ignore), g = this.#unpin(b, { x: g0.x, z: g0.z }, ignore);
+    if (!this.#blocked(b, s.x, s.z, g.x, g.z, ignore)) return [[s.x, s.z], [g.x, g.z]];
+    const n = b.nodes.length, S = n, G = n + 1;
+    const dist = new Float64Array(n + 2).fill(Infinity), prev = new Int32Array(n + 2).fill(-1), done = new Uint8Array(n + 2);
+    const goalEdges = new Map();
+    for (let i = 0; i < n; i++) { const [x, z] = b.nodes[i]; if (!this.#blocked(b, x, z, g.x, g.z, ignore)) goalEdges.set(i, Math.hypot(g.x - x, g.z - z)); }
+    dist[S] = 0;
+    const nbrs = (u) => {
+      if (u === S) { const out = []; for (let i = 0; i < n; i++) { const [x, z] = b.nodes[i]; if (!this.#blocked(b, s.x, s.z, x, z, ignore)) out.push([i, Math.hypot(x - s.x, z - s.z)]); } return out; }
+      const out = b.vis[u].slice(); const ge = goalEdges.get(u); if (ge !== undefined) out.push([G, ge]); return out;
+    };
+    for (let it = 0; it < n + 2; it++) {
+      let u = -1, best = Infinity;
+      for (let i = 0; i < n + 2; i++) if (!done[i] && dist[i] < best) { best = dist[i]; u = i; }
+      if (u < 0 || u === G) break;
+      done[u] = 1;
+      for (const [v, w] of nbrs(u)) if (dist[u] + w < dist[v]) { dist[v] = dist[u] + w; prev[v] = u; }
+    }
+    if (!Number.isFinite(dist[G])) return null;
+    const path = []; for (let u = G; u >= 0; u = prev[u]) path.push(u === G ? [g.x, g.z] : u === S ? [s.x, s.z] : b.nodes[u]);
+    return path.reverse();
+  }
+
+  /**
+   * Next waypoint from world `from` toward world `to`.
+   * @returns {{ point: THREE.Vector3, door: object|null, blocked: boolean }}  blocked = a closed door is in the way here
+   */
+  route(from, to, { opener = false } = {}) {
+    // which building matters: the one we're in / heading into, else the first whose hull the straight line crosses
+    let b = null, rank = 9;
+    const lf = {}, lt = {};
+    for (const c of this.buildings) {
+      this.#local(c, from, lf); this.#local(c, to, lt);
+      const r = inRect(c.hull, lf.x, lf.z) ? 0 : inRect(c.hull, lt.x, lt.z) ? 1 : segHitsRect(lf.x, lf.z, lt.x, lt.z, c.hull) ? 2 : 9;
+      if (r < rank) { rank = r; b = c; }
+    }
+    if (!b) return { point: to, door: null, blocked: false };
+    const s = this.#local(b, from, {}), g = this.#local(b, to, {});
+    const path = this.#plan(b, s, g);
+    if (!path) return { point: to, door: null, blocked: false };
+    let k = 1; if (path.length > 2 && Math.hypot(path[1][0] - s.x, path[1][1] - s.z) < 0.35) k = 2;
+    const hit = this.#doorOnPath(b, path);
+    if (hit && hit.seg <= k - 1) {
+      const d = hit.door;
+      const side = (s.x - d.c.x) * d.n.x + (s.z - d.c.z) * d.n.z >= 0 ? 1 : -1;
+      const ax = d.c.x + d.n.x * side * 0.75, az = d.c.z + d.n.z * side * 0.75;
+      const near = Math.hypot(s.x - ax, s.z - az) < 0.95;
+      if (opener && Math.hypot(s.x - d.c.x, s.z - d.c.z) < 1.7 && d.jamT <= 0) this.#setOpen(d, true, 'npc');
+      return { point: this.#toWorld(b, ax, az, from.y ?? 0), door: d, blocked: near && d.angle < 0.9 };
+    }
+    const p = path[Math.min(k, path.length - 1)];
+    return { point: this.#toWorld(b, p[0], p[1], from.y ?? 0), door: null, blocked: false };
+  }
+
+  /** can an attack from a land on b? (no wall / closed door / big furniture between them) */
+  canReach(a, bpos, minH = 0.75) {
+    for (const b of this.buildings) {
+      const la = this.#local(b, a, {}), lb = this.#local(b, bpos, {});
+      if (!inRect(b.hull, la.x, la.z) && !inRect(b.hull, lb.x, lb.z) && !segHitsRect(la.x, la.z, lb.x, lb.z, b.hull)) continue;
+      // raw (unexpanded) obstacles taller than a crouch block a swipe
+      for (const r of b.obs) {
+        if (r.y1 - r.y0 < minH) continue;
+        if (inRect(r, la.x, la.z) || inRect(r, lb.x, lb.z)) continue;
+        if (segHitsRect(la.x, la.z, lb.x, lb.z, r)) return false;
+      }
+      if (this.#doorOnPath(b, [[la.x, la.z], [lb.x, lb.z]], 1)) return false;
+    }
+    return true;
+  }
+
+  /** clear line from the eye to something you want to use (walls & closed doors block; counters/tables don't) */
+  lineClear(eye, point) { return this.canReach(eye, point, 1.2); }
+
+  // ======================================================================== doors
+  #setOpen(d, open, by = 'player') {
+    if (open) { if (d.target > 0) return; d.target = 1.5; d.speed = by === 'force' ? 7 : 2.8; d.npcOpened = by === 'npc'; d.npcT = 0; }
+    else { if (d.target === 0) return; d.target = 0; d.speed = 3.2; d.npcOpened = false; }
+    const dist = this.#hearDist(d);
+    if (by === 'force') this.audio?.doorBreak?.(dist);
+    else this.audio?.doorCreak?.(open, dist);
+    this.dispatchEvent(new CustomEvent('door', { detail: { id: d.id, open, by } }));
+  }
+  #hearDist(d) { return Math.min(1, Math.hypot(d.world.x - this.controller.position.x, d.world.z - this.controller.position.z) / 45); }
+
+  /** called by ZombieManager each time a zombie hits a closed door */
+  bang(d, z) {
+    if (!d || d.angle > 0.9 || d.jamT > 0) return;
+    const dmg = z?.type === 'sprinter' ? 9 : 11;
+    d.hp = Math.max(0, d.hp - dmg); d.quietT = 0;
+    const dist = this.#hearDist(d);
+    this.audio?.doorBang?.(dist, d.hp / d.maxHp);
+    d.shakeT = 0.25;
+    this.onNoise?.(d.world, 22);
+    const p = this.controller.position;
+    if (dist < 0.4 && performance.now() - d.bangTold > 8000) {
+      d.bangTold = performance.now();
+      const inside = this.insideWhich(p) === d.b;
+      this.hud.toast(inside ? `Something is pounding on the ${d.b.name.toLowerCase()} door!` : `Zombies are breaking into the ${d.b.name}`, true);
+    }
+    if (d.hp <= 0) {
+      d.jamT = d.b.spec.home ? 25 : 20;
+      this.#setOpen(d, true, 'force');
+      this.onShake?.(Math.max(0, 0.8 - dist));
+      if (dist < 0.6) this.hud.toast(`The ${d.b.name} door gave way!`, true);
+    }
+  }
+
+  /** zombies standing in a doorway (so the door can't be shut) */
+  #doorwayBusy(d) {
+    for (const z of this.zombies?.zombies ?? []) if (z.state !== 'Dead' && z.root.visible && Math.hypot(z.pos.x - d.world.x, z.pos.z - d.world.z) < 0.9) return 'zombie';
+    for (const n of this.zombies?.npcs ?? []) if (n.alive && !n.riding && Math.hypot(n.pos.x - d.world.x, n.pos.z - d.world.z) < 0.75) return 'npc';
+    const p = this.controller.position; if (Math.hypot(p.x - d.world.x, p.z - d.world.z) < 0.55) return 'player';
+    return null;
+  }
+
+  #lookDoor() {
+    if (!this.doors.length) return null;
+    const meshes = [];
+    const p = this.controller.position;
+    for (const d of this.doors) if (Math.hypot(d.world.x - p.x, d.world.z - p.z) < 4) meshes.push(...d.meshes);
+    if (!meshes.length) return null;
+    this.camera.getWorldPosition(_v); this.camera.getWorldDirection(_w);
+    this._ray.set(_v, _w); this._ray.far = 2.6;
+    const hit = this._ray.intersectObjects(meshes, false)[0];
+    return hit ? this.doors[hit.object.userData.doorId] : null;
+  }
+
+  // ======================================================================== frame
+  update(dt, { paused = false, driving = false } = {}) {
+    const p = this.controller.position;
+    // doors: swing, jam timers, slow repair, npc auto-close
+    for (const d of this.doors) {
+      if (d.jamT > 0) { d.jamT -= dt; if (d.jamT <= 0) { d.hp = Math.max(d.hp, d.maxHp * 0.35); } }
+      if (Math.abs(d.angle - d.target) > 1e-3) {
+        const step = d.speed * dt; d.angle += Math.max(-step, Math.min(step, d.target - d.angle));
+        if (d.target === 0 && d.angle <= 0.001) { d.angle = 0; this.audio?.doorShut?.(this.#hearDist(d)); }
+        this.#syncCollider(d);
+      }
+      if (d.shakeT > 0) { d.shakeT -= dt; d.hinge.rotation.y = d.angle + Math.sin(d.shakeT * 90) * 0.03 * Math.max(0, d.shakeT / 0.25); d.hinge.updateMatrixWorld(true); }
+      d.quietT += dt;
+      if (d.quietT > 12 && d.angle < 0.05 && d.hp < d.maxHp && d.jamT <= 0) d.hp = Math.min(d.maxHp, d.hp + dt * 2);
+      if (d.npcOpened && d.target > 0 && d.jamT <= 0) {
+        let near = Math.hypot(p.x - d.world.x, p.z - d.world.z) < 2.2;
+        for (const n of this.zombies?.npcs ?? []) if (n.alive && !n.riding && Math.hypot(n.pos.x - d.world.x, n.pos.z - d.world.z) < 1.8) near = true;
+        d.npcT = near ? 0 : d.npcT + dt;
+        if (d.npcT > 1.2 && !this.#doorwayBusy(d)) this.#setOpen(d, false, 'npc');
+      }
+    }
+
+    // player: look at a door, E to open / close
+    if (!paused && !driving && this.controller.enabled && !this.game.dead) {
+      const e = this.controller.keys.has('KeyE'), pressed = e && !this._ePrev; this._ePrev = e;
+      const d = this.#lookDoor();
+      if (d) {
+        const open = d.target > 0, cond = d.hp < d.maxHp ? ` · door ${Math.round((100 * d.hp) / d.maxHp)}%` : '';
+        if (d.jamT > 0) this.hud.prompt(`${d.b.name} door — smashed open`, `Jammed: you can shut it again in ${Math.ceil(d.jamT)} s`, null);
+        else {
+          this.hud.prompt(`<kbd>E</kbd> — ${open ? 'close' : 'open'} door`, `${d.b.name}${cond}`, 'interact');
+          if (pressed) {
+            if (open) {
+              const busy = this.#doorwayBusy(d);
+              if (busy) this.hud.toast(busy === 'player' ? 'Step out of the doorway first' : busy === 'npc' ? 'Someone is in the doorway' : 'Something is in the way!', busy === 'zombie');
+              else this.#setOpen(d, false, 'player');
+            } else this.#setOpen(d, true, 'player');
+          }
+        }
+      }
+    } else this._ePrev = this.controller.keys.has('KeyE');
+
+    // indoor state (player)
+    const b = driving ? null : this.insideWhich(p);
+    if (b !== this.inside) {
+      this.inside = b;
+      if (b && !b.spec.light && !this._hinted.has(b.id)) {
+        this._hinted.add(b.id);
+        if (!this.flashlightOn?.()) this.hud.toast(`It's pitch black in here — ${this.touch ? 'tap the torch button' : 'press F for the flashlight'}`);
+      }
+      this.dispatchEvent(new CustomEvent('indoor', { detail: b?.id ?? null }));
+    }
+    this.indoor += ((b ? 1 : 0) - this.indoor) * (1 - Math.exp(-4 * dt));
+    this.audio?.setIndoor?.(this.indoor);
+
+    // culling + the shared interior light
+    let lightB = null, lightD = Infinity;
+    for (const c of this.buildings) {
+      const l = this.#local(c, p, {});
+      const dx = Math.max(c.bounds.x0 - l.x, 0, l.x - c.bounds.x1), dz = Math.max(c.bounds.z0 - l.z, 0, l.z - c.bounds.z1);
+      const d = Math.hypot(dx, dz);
+      const near = d < CULL || c === b;
+      if (c.interior && c.interior.visible !== near) c.interior.visible = near;
+      if (near && c.spec.light && c.anchor && (c === b ? -1 : d) < lightD) { lightD = c === b ? -1 : d; lightB = c; }
+    }
+    this.#updateLight(lightB, dt);
+  }
+
+  #updateLight(b, dt) {
+    const L = this.light;
+    if (!b) { if (L.visible) L.visible = false; return; }
+    const s = b.spec.light;
+    if (!L.visible || this._lightB !== b) {
+      L.visible = true; L.color.setHex(s.color); L.distance = s.distance; L.decay = s.decay;
+      b.anchor.getWorldPosition(L.position); this._lightB = b; this._fl = { t: 0, off: 0, level: 1 };
+    }
+    const f = this._fl; f.t += dt;
+    let level = 1;
+    if (s.kind === 'warm') level = 0.92 + 0.08 * Math.sin(f.t * 7.1) * Math.sin(f.t * 3.3);
+    else {   // dying fluorescent tube: mostly on, stutters, sometimes dark for a second or two
+      if (f.off > 0) { f.off -= dt; level = Math.random() < 0.06 ? 0.6 : 0.03; }
+      else {
+        level = Math.random() < 0.035 ? 0.08 : 0.85 + Math.random() * 0.15;
+        if (Math.random() < dt * 0.12) { f.off = 0.6 + Math.random() * 1.8; this.audio?.click?.(); }
+      }
+    }
+    f.level += (level - f.level) * (s.kind === 'warm' ? 1 - Math.exp(-6 * dt) : 0.85);
+    L.intensity = s.intensity * f.level;
+    for (const m of b.panels) m.emissiveIntensity = f.level * 1.3;
+  }
+
+  /** DayNightCycle.post hook (after weather): darker ambient indoors, thinner fog, dimmer lightning wash */
+  applyLighting(dn, weather) {
+    const k = this.indoor; if (k < 0.002) return;
+    dn.hemi.intensity *= 1 - 0.82 * k;
+    dn.scene.environmentIntensity *= 1 - 0.8 * k;
+    dn.scene.fog.density *= 1 - 0.55 * k;
+    if (weather?.lightning) weather.lightning.intensity *= 1 - 0.6 * k;
+  }
+
+  /** prewarm shaders for both interior-light states + visible interiors (no hitch walking up to a building) */
+  prewarm(renderer, scene, camera) {
+    const vis = this.buildings.map((b) => b.interior?.visible);
+    for (const b of this.buildings) if (b.interior) b.interior.visible = true;
+    const lb = this.buildings.find((b) => b.spec.light && b.anchor);
+    if (lb) { this.light.visible = true; this.light.intensity = 0.01; lb.anchor.getWorldPosition(this.light.position); renderer.compile(scene, camera); }
+    this.light.visible = false; renderer.compile(scene, camera);
+    this.buildings.forEach((b, i) => { if (b.interior) b.interior.visible = vis[i]; });
+  }
+
+  // ======================================================================== world data for other systems
+  /** rain must not fall under these roofs: [{x0,x1,z0,z1,y}] world AABBs */
+  roofs() {
+    return this.buildings.map((b) => {
+      const r = b.spec.roof, a = this.#toWorld(b, r.x0, r.z0), c = this.#toWorld(b, r.x1, r.z1);
+      return { x0: Math.min(a.x, c.x), x1: Math.max(a.x, c.x), z0: Math.min(a.z, c.z), z1: Math.max(a.z, c.z), y: r.y + b.root.position.y };
+    });
+  }
+
+  /** map outlines: [{ id, name, corners:[[x,z]×4], door:{x,z}, home }] */
+  mapShapes() {
+    return this.buildings.map((b) => {
+      const r = b.bounds, pts = [[r.x0, r.z0], [r.x1, r.z0], [r.x1, r.z1], [r.x0, r.z1]].map(([x, z]) => { const w = this.#toWorld(b, x, z); return [w.x, w.z]; });
+      const ir = b.spec.inner, ipts = [[ir.x0, ir.z0], [ir.x1, ir.z0], [ir.x1, ir.z1], [ir.x0, ir.z1]].map(([x, z]) => { const w = this.#toWorld(b, x, z); return [w.x, w.z]; });
+      return { id: b.id, name: b.name, corners: pts, inner: ipts, door: b.door ? { x: b.door.world.x, z: b.door.world.z } : null, home: !!b.spec.home };
+    });
+  }
+
+  /** world spots for sleepers / walkers in building `id` */
+  spawns(id) {
+    const b = this.buildings.find((x) => x.id === id); if (!b) return { sleepers: [], walker: null };
+    const ry = b.root.rotation.y, F = b.walk.find((r) => r.x0 < 0 && r.x1 > 0)?.y1 ?? 0;
+    const sleepers = (b.spec.sleepers ?? []).map((s) => ({ pos: this.#toWorld(b, s.x, s.z, F), yaw: s.yaw + ry }));
+    const walker = b.spec.walker ? this.#toWorld(b, b.spec.walker.x, b.spec.walker.z, F) : null;
+    return { sleepers, walker };
+  }
+
+  /** cheat teleport: just outside the front door, facing it (controller yaw: forward = (−sin, −cos)) */
+  teleportSpot(id) {
+    const b = this.buildings.find((x) => x.id === id); if (!b) return null;
+    const t = b.spec.teleport;
+    const pos = this.#toWorld(b, t.x, t.z);
+    const door = b.door ? b.door.world : b.center;
+    return { pos, yaw: Math.atan2(-(door.x - pos.x), -(door.z - pos.z)), name: b.name };
+  }
+
+  // ======================================================================== save / load (plain JSON)
+  serialize() {
+    const doors = {};
+    for (const d of this.doors) doors[d.id] = { o: d.target > 0 ? 1 : 0, hp: Math.round(d.hp), j: d.jamT > 0 ? Math.ceil(d.jamT) : 0 };
+    return { doors };
+  }
+  restore(data) {
+    const doors = data?.doors; if (!doors) return;
+    for (const d of this.doors) {
+      const s = doors[d.id]; if (!s) continue;
+      d.hp = Math.max(1, Math.min(d.maxHp, Number(s.hp) || d.maxHp));
+      d.jamT = Math.max(0, Number(s.j) || 0);
+      d.target = d.angle = s.o ? 1.5 : 0;
+      this.#syncCollider(d);
+    }
+  }
+}

@@ -29,9 +29,12 @@ function rainMesh(count) {
   const mat = new THREE.ShaderMaterial({
     transparent: true, depthWrite: false, fog: false,
     uniforms: { uTime: { value: 0 }, uCam: { value: new THREE.Vector3() }, uBox: { value: new THREE.Vector2(BX, BY) },
-      uSpeed: { value: 16 }, uLen: { value: 0.9 }, uWind: { value: new THREE.Vector2(0.18, 0.06) }, uOpacity: { value: 0 }, uColor: { value: new THREE.Color(0.7, 0.75, 0.8) } },
+      uSpeed: { value: 16 }, uLen: { value: 0.9 }, uWind: { value: new THREE.Vector2(0.18, 0.06) }, uOpacity: { value: 0 }, uColor: { value: new THREE.Color(0.7, 0.75, 0.8) },
+      // v1.2: no rain under roofs – up to 6 world AABBs (x0, z0, x1, z1) with their roof height
+      uRoof: { value: Array.from({ length: 6 }, () => new THREE.Vector4(1, 1, 0, 0)) }, uRoofY: { value: new Array(6).fill(0) } },
     vertexShader: /* glsl */`
       attribute float aEnd; uniform float uTime, uSpeed, uLen; uniform vec3 uCam; uniform vec2 uBox, uWind; varying float vA;
+      uniform vec4 uRoof[6]; uniform float uRoofY[6];
       void main() {
         vec3 p = position;
         float fall = uTime * uSpeed + p.x * 13.1;
@@ -41,6 +44,10 @@ function rainMesh(count) {
         p.y += aEnd * uLen; p.xz -= aEnd * uWind * uLen * 3.0;
         float d = length(p.xz - uCam.xz);
         vA = (1.0 - aEnd * 0.7) * (1.0 - smoothstep(uBox.x * 0.45, uBox.x, d));
+        for (int i = 0; i < 6; i++) {
+          vec4 r = uRoof[i];
+          if (p.x > r.x && p.x < r.z && p.z > r.y && p.z < r.w && p.y < uRoofY[i]) vA = 0.0;
+        }
         gl_Position = projectionMatrix * viewMatrix * vec4(p, 1.0);
       }`,
     fragmentShader: /* glsl */`
@@ -82,6 +89,15 @@ export class WeatherSystem extends EventTarget {
   }
 
   get label() { return WEATHER_LABEL[this.state]; }
+
+  /** v1.2: roofs that keep the rain out – [{ x0, x1, z0, z1, y }] (world, max 6) */
+  setRoofs(list = []) {
+    const u = this.rain.material.uniforms;
+    for (let i = 0; i < 6; i++) {
+      const r = list[i];
+      if (r) { u.uRoof.value[i].set(r.x0, r.z0, r.x1, r.z1); u.uRoofY.value[i] = r.y; } else { u.uRoof.value[i].set(1, 1, 0, 0); u.uRoofY.value[i] = 0; }
+    }
+  }
 
   /** Switch weather. instant=true snaps (cheat menu), otherwise it rolls in over ~20 s. */
   set(name, instant = false) {

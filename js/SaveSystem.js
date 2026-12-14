@@ -8,7 +8,8 @@
 // crowbar condition, looted crates, vehicle (position, fuel, condition, trunk), outposts, time of day, player position,
 // and (Phase 5) current weapon + magazine, weather, base-noise / siege counters,
 // and (Phase 6) radio recruits, who is following you + their rucksack, the map waypoint, an active radio event,
-// and (Phase 7) carried gear (shotgun, Molotovs, firecrackers, toolkits), loaded shells, Plague Hearts' health / victory.
+// and (Phase 7) carried gear (shotgun, Molotovs, firecrackers, toolkits), loaded shells, Plague Hearts' health / victory,
+// and (v1.2) whether each enterable building's door is open, its condition and how long it stays jammed.
 // Truck condition is part of the vehicle record.
 
 const KEY = 'deadroads.save.v1';
@@ -67,6 +68,8 @@ export class SaveManager {
       // Phase 7 – plain values only
       inventory: { ...(game.inventory ?? {}) },
       hearts: this.hearts?.serialize() ?? null,
+      // v1.2 – door states of the enterable buildings: { doors: { id: { o: 0|1, hp, j } } }
+      interiors: this.interior?.serialize() ?? null,
     };
   }
 
@@ -121,6 +124,7 @@ export class SaveManager {
     this.followers?.restore(d.followers);
     this.map?.restore(d.waypoint);
     this.radio?.restore(d.radio);
+    this.interior?.restore(d.interiors);
     // v1.1: a save from the old rural map (or any spot that is now inside a building / off the map) is moved
     // somewhere safe instead of trapping the player or the truck in a wall
     const oldWorld = d.world !== WORLD, ok = (x, z) => !this.isValidPos || this.isValidPos(x, z);

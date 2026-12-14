@@ -21,6 +21,7 @@ export class SiegeManager extends EventTarget {
     this.wave = []; this.counted = new Set();
     this.maxWave = quality.siegeMax ?? 8;
     this.pool = null; this._poolLoading = null; this.siegeCount = 0;
+    this.isInside = null;          // v1.2: (pos) => bool – a breach is a zombie that gets INSIDE the safehouse
     dayNight.addEventListener('phase', (e) => {
       if (e.detail !== 'Night') return;
       this.nightsSince++;
@@ -48,7 +49,7 @@ export class SiegeManager extends EventTarget {
     if (this.state !== 'idle') return false;
     this.state = 'warning'; this.countdown = 60; this.noise = 0; this.nightsSince = 0;
     this.audio?.siegeDrums(6);
-    this.hud.banner('Base siege', [reason === 'night' ? 'Something is moving in the dark — a horde is coming' : 'All that noise drew a horde to the safehouse', 'Defend the house · 60 seconds']);
+    this.hud.banner('Base siege', [reason === 'night' ? 'Something is moving in the dark — a horde is coming' : 'All that noise drew a horde to the safehouse', 'Shut the front door — they will try to smash it in · 60 seconds']);
     this.#ensurePool();
     this.dispatchEvent(new CustomEvent('warning'));
     return true;
@@ -88,9 +89,10 @@ export class SiegeManager extends EventTarget {
       const c = this.center;
       for (const z of this.wave) {
         if (z.state === 'Dead' || this.counted.has(z)) continue;
-        if (Math.hypot(z.pos.x - c.x, z.pos.z - c.z) < this.breachRadius) {
+        const inside = this.isInside ? this.isInside(z.pos) : Math.hypot(z.pos.x - c.x, z.pos.z - c.z) < this.breachRadius;
+        if (inside) {
           this.counted.add(z); this.breaches++;
-          this.hud.toast(`They're at the house! (${this.breaches}/${this.maxBreaches})`, true);
+          this.hud.toast(`They're inside the house! (${this.breaches}/${this.maxBreaches})`, true);
         }
       }
       const alive = this.wave.filter((z) => z.state !== 'Dead').length;

@@ -35,7 +35,9 @@ export function lookFor(id = '') {
 }
 
 // guard posts in safehouse-local space (porch faces local +Z)
-const POSTS = [[1.8, 0.56, 4.5], [5.4, 0, 7.8], [-4.8, 0, 8.2], [6.8, 0, -1.6], [-5.0, 0, -1.2], [1.0, 0, 10.2], [-3.2, 0, 10.0]];   // v1.1: clear of the yard barricades
+// v1.2: the enterable safehouse – two guards watch through the boarded front windows from inside, two hold the porch,
+// the rest cover the side and back yards (clear of the barricades)
+const POSTS = [[2.8, 0.6, 3.25], [-2.8, 0.6, 3.25], [3.8, 0.56, 5.3], [-3.8, 0.56, 5.3], [7.0, 0, 1.0], [6.2, 0, -5.4], [-5.9, 0, -5.2]];
 const ONCE = new Set(['Melee', 'Hit', 'Death']);
 const _v = new THREE.Vector3(), _w = new THREE.Vector3();
 
@@ -104,6 +106,18 @@ export class NpcActor {
 
   /** walk toward `target` at `speed` with obstacle push-out + simple unstick sidestep */
   moveToward(target, speed, dt) {
+    // v1.2: walk round furniture and through doorways (opening closed doors on the way)
+    const nav = this.zombies.nav;
+    if (nav) {
+      this.navT = (this.navT ?? 0) - dt;
+      if (this.navT <= 0 || !this._wp || Math.hypot(target.x - this._goal.x, target.z - this._goal.z) > 0.6) {
+        const r = nav.route(this.pos, target, { opener: true });
+        this._wp = (this._wp ?? new THREE.Vector3()).copy(r.point); this._goal = (this._goal ?? new THREE.Vector3()).copy(target);
+        this.navT = 0.3; this._waitDoor = r.blocked;
+      }
+      target = this._wp;
+      if (this._waitDoor && Math.hypot(target.x - this.pos.x, target.z - this.pos.z) < 0.5) { this.speed = 0; this.place(); return; }   // door swinging open
+    }
     if (this.sideT > 0) { this.sideT -= dt; this.yaw += this.sideDir * dt * 1.6; }
     else this.face(target, dt, 7);
     this.speed = speed;

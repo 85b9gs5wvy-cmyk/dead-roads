@@ -392,7 +392,7 @@ export class Environment {
     // Phase 8: three branching tree shapes drawn as InstancedMeshes (3 draw calls instead of one per tree)
     const r = rng(7);
     const mat = this.#mat(this.tex.bark, { bumpScale: 2.5 });
-    const spots = [[-24.6, -20.5], [-13.5, -21.2], [23, -40], [-23.2, 28], [23.4, -150], [-23.5, -118], [24.4, -84], [23.6, -182], [-40, -146], [22.8, 48], [-23, -70]];   // v1.1: lots & back yards
+    const spots = [[-24.6, -20.5], [-13.5, -21.2], [23, -40], [-23.2, 28], [23.4, -150], [-23.5, -118], [24.4, -84], [23.6, -182], [-40, -146], [22.8, 48], [-24.6, -86]];   // v1.2: [-23,-70] moved – the clinic's back wall is there now   // v1.1: lots & back yards
     const group = new THREE.Group(); group.name = 'DeadTrees';
     const makeTree = () => {
       const geos = [];

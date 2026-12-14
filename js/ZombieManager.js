@@ -99,6 +99,8 @@ export class ZombieManager {
     // Phase 8 performance: zombies beyond cullDist are hidden and not animated; beyond shadowDist they cast no shadow
     this.cullDist = 150; this.shadowDist = 40;
     this.snap = null;          // v1.1: (Vector3) => void – moves a spawn point onto walkable city ground
+    // v1.2: InteriorSystem – route(from, to) through doorways round furniture, canReach(a, b), bang(door, zombie)
+    this.nav = null;
     this._slump = null;
   }
 
@@ -229,7 +231,7 @@ export class ZombieManager {
   /** Bring a pooled zombie in at `pos`, rushing toward `target` (siege). */
   deploy(z, pos, target) {
     this.snap?.(pos);                 // v1.1: never inside a building / outside the district
-    z.hp = z.cfg.health; z.flinch = 0; z.fly = null; z.deadT = 0; z.screamCd = 2;
+    z.hp = z.cfg.health; z.flinch = 0; z.fly = null; z.deadT = 0; z.screamCd = 2; z.banging = null; z._nav = null;
     z.mixer?.stopAllAction(); z.anim = null; z.root.visible = true;
     z.state = STATE.IDLE; z.home.copy(target);
     z.pos.copy(pos); z.yaw = Math.atan2(target.x - pos.x, target.z - pos.z);
@@ -489,7 +491,7 @@ export class ZombieManager {
           this.#investigate(z, z.lastSeen ?? player, false); break;
         }
         const d = z.dist;
-        if (d < z.cfg.attackRange && z.attackCd <= 0) { this.#setState(z, STATE.ATTACK); break; }
+        if (d < z.cfg.attackRange && z.attackCd <= 0 && !z.banging && this.nav?.canReach(z.pos, player) !== false) { this.#setState(z, STATE.ATTACK); break; }
         if (z.lungeT > 0) z.lungeT -= dt;
         else if (sees && z.lungeCd <= 0 && d > z.cfg.lungeMin && d < z.cfg.lungeMax) { z.lungeT = z.cfg.lungeTime; z.lungeCd = z.cfg.lungeCooldown; }
         z.speed = z.lungeT > 0 ? z.cfg.lungeSpeed : (d < 1.0 ? 0 : z.cfg.chaseSpeed);
@@ -504,7 +506,7 @@ export class ZombieManager {
           z.hitDone = true;
           const fwdX = Math.sin(z.yaw), fwdZ = Math.cos(z.yaw);
           const dx = player.x - z.pos.x, dz = player.z - z.pos.z, d = Math.hypot(dx, dz) || 1;
-          if (d < z.cfg.attackHitRange && (dx * fwdX + dz * fwdZ) / d > 0.45) {
+          if (d < z.cfg.attackHitRange && (dx * fwdX + dz * fwdZ) / d > 0.45 && this.nav?.canReach(z.pos, player) !== false) {
             if (z.npc) { if (z.npc.alive) z.npc.hurt(z.cfg.attackDamage, z); }
             else if (!this.game.dead && !this.ignorePlayer) this.game.damage(z.cfg.attackDamage * this.damageMul, z.pos.clone());
           }
@@ -580,13 +582,14 @@ export class ZombieManager {
       const fov = z.state === STATE.CHASE ? -0.2 : z.cfg.fovCos;   // once chasing, tracks almost all around
       if (cos < fov) return false;
     }
+    if (this.nav && !this.nav.lineClear(head, eye)) return false;     // v1.2: enterable buildings' walls / closed doors (cheap 2D test)
     if (!this.blockers.length) return true;
     this._ray.set(head, to.normalize()); this._ray.far = dist - 0.3;
     return this._ray.intersectObjects(this.blockers, true).length === 0;
   }
 
   #kill(z, dir) {
-    z.hp = 0; z.speed = 0; z.flinch = 0;
+    z.hp = 0; z.speed = 0; z.flinch = 0; z.banging = null; z._nav = null;
     z.yaw = Math.atan2(dir.x, dir.z);    // face along the blow: the Death clip falls forward, away from the player
     z.state = STATE.DEAD; z.deadT = 0;
     this.#play(z, 'Death', 0.1, true);
@@ -624,6 +627,7 @@ export class ZombieManager {
   }
 
   #respawn(z, at) {
+    z.banging = null; z._nav = null;
     z.hp = z.cfg.health; z.state = z.sleeper ? STATE.SLEEP : STATE.IDLE; z.timer = 0; z.target = null; z.rush = false; z.lastSeen = null;
     z.flinch = 0; z.deadT = 0; z.unseen = 0; z.home.copy(at); z.litT = 0; z.fly = null; z.screamCd = 0.6; z.screamT = 0;
     if (z.sleeper) { z.yaw = z.sleeper.yaw; at = z.sleeper.pos; }
@@ -665,9 +669,38 @@ export class ZombieManager {
   // ------------------------------------------------------------------- movement
   #steer(z, target, dt, turnRate) {
     if (!target) return;
+    if (this.nav) target = this.#navigate(z, target, dt);
+    if (!target) return;
     const want = Math.atan2(target.x - z.pos.x, target.z - z.pos.z);
     let d = want - z.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
     z.yaw += THREE.MathUtils.clamp(d, -turnRate * dt, turnRate * dt);
+  }
+
+  /** v1.2: next waypoint toward `target` (cached ~0.35 s); stops and bangs when a closed door is in the way */
+  #navigate(z, target, dt) {
+    z.navT = (z.navT ?? 0) - dt;
+    const moved = z._navGoal ? Math.hypot(target.x - z._navGoal.x, target.z - z._navGoal.z) : 99;
+    if (z.navT <= 0 || moved > 0.6 || !z._nav) {
+      z._nav = this.nav.route(z.pos, target);
+      z._navGoal = (z._navGoal ?? new THREE.Vector3()).set(target.x, 0, target.z);
+      z.navT = 0.3 + Math.random() * 0.15;
+    }
+    const r = z._nav;
+    const wantsIn = z.state === STATE.CHASE || z.state === STATE.INVESTIGATE || z.state === STATE.ATTACK;
+    if (r.blocked && r.door && r.door.angle < 0.9) {
+      if (!wantsIn) { z.target = null; z._nav = null; z.banging = null; return null; }   // wanderers turn away from closed doors
+      z.speed = 0;
+      if (!z.banging) { z.banging = r.door; z.bangT = 0.3 + Math.random() * 0.5; }
+      z.bangT -= dt;
+      if (z.bangT <= 0) {
+        z.bangT = 1.0 + Math.random() * 0.35;
+        this.#play(z, 'Attack', 0.12, true);
+        setTimeout(() => { if (z.banging && z.state !== STATE.DEAD) this.nav.bang(z.banging, z); }, 480);
+      }
+      return r.door.world;                                  // face the door
+    }
+    if (z.banging) { z.banging = null; this.#syncAnim(z, 0.2); }
+    return r.point;
   }
 
   #arrived(z, t, r) { return t && Math.hypot(t.x - z.pos.x, t.z - z.pos.z) < r; }
@@ -689,7 +722,7 @@ export class ZombieManager {
       else if (z.state === STATE.INVESTIGATE) z.target = z.pos.clone().add(new THREE.Vector3((Math.random() - 0.5) * 4, 0, (Math.random() - 0.5) * 4));
       z.yaw += (Math.random() < 0.5 ? 1 : -1) * 0.9;
     }
-    if (z.state === STATE.IDLE || z.state === STATE.INVESTIGATE) this.#syncAnim(z, 0.35);
+    if ((z.state === STATE.IDLE || z.state === STATE.INVESTIGATE) && !z.banging) this.#syncAnim(z, 0.35);
     if (z.anim === 'Shamble') this.#syncAnimSpeed(z);
     this.#place(z, z.pos);
   }

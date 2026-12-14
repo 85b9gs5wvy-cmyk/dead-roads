@@ -66,6 +66,8 @@ export class CheatMenu {
         <div class="lbl">Teleport</div>
         <div class="row"><button class="b" data-tp="safehouse">Safehouse</button><button class="b" data-tp="outpost">Outpost</button><button class="b" data-tp="gas">Gas station</button></div>
         <div class="row"><button class="b" data-tp="heart">Next Plague Heart</button></div>
+        <div class="lbl">Teleport to enterable building</div>
+        <div class="row"><button class="b" data-tp="enter:safehouse">Safehouse door</button><button class="b" data-tp="enter:store">Corner Market</button><button class="b" data-tp="enter:clinic">Clinic</button></div>
       </div></details>
       <div class="foot">F9 or \` to close · cheats are not saved</div>`;
     document.body.appendChild(el);

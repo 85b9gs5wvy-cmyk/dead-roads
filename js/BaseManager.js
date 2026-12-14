@@ -48,11 +48,11 @@ export class BaseManager extends EventTarget {
 
     const register = (root, kind) => root?.traverse((o) => { if (o.isMesh) { o.userData.baseKind = kind; this.meshes.push(o); } });
     register(locker, 'locker');
-    register(house?.getObjectByName('Door_NoCol'), 'door');
+    register(house?.getObjectByName('Door_NoCol'), 'door');   // v1.1 models only – v1.2's front door opens (InteriorSystem)
 
     this.center = new THREE.Vector3(); if (house) house.getWorldPosition(this.center);
-    // where survivors come out when you switch / respawn: on the porch, facing the road
-    this.spawn = house ? house.localToWorld(new THREE.Vector3(0, 0.6, 4.9)) : new THREE.Vector3();
+    // where survivors come out when you switch / respawn: v1.2 – inside the main room by the work lamp, facing the front door
+    this.spawn = house ? house.localToWorld(new THREE.Vector3(0.8, 0.6, 1.8)) : new THREE.Vector3();
     this.spawnYaw = house ? house.rotation.y + Math.PI : 0;
   }
 
@@ -153,7 +153,8 @@ export class BaseManager extends EventTarget {
     // look at the locker / door
     this.camera.getWorldPosition(this._o); this.camera.getWorldDirection(this._d);
     this._ray.set(this._o, this._d); this._ray.far = 2.8;
-    const hit = this.meshes.length ? this._ray.intersectObjects(this.meshes, false)[0] : null;
+    let hit = this.meshes.length ? this._ray.intersectObjects(this.meshes, false)[0] : null;
+    if (hit && this.occluded?.(this._o, hit.point)) hit = null;          // v1.2: not through the safehouse walls
     const e = c.keys.has('KeyE'), pressed = e && !this._ePrev; this._ePrev = e;
     if (!hit) return;
     if (g.rucksack) {

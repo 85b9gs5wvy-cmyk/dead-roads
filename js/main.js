@@ -7,6 +7,8 @@ import { SettingsMenu } from './SettingsMenu.js';
 // v1.1: urban city district
 import * as CITY from './CityLayout.js';
 import { CityProps } from './CityProps.js';
+// v1.2: enterable buildings, doors, indoor atmosphere
+import { InteriorSystem } from './InteriorSystem.js';
 
 import { ModelLoader } from './ModelLoader.js';
 import { FirstPersonController } from './FirstPersonController.js';
@@ -197,8 +199,9 @@ const postfx = new PostFX({ renderer, scene, camera, quality: Q, qualityName: qN
 // -------------------------------------------------------------------------------------
 // v1.1 Urban City District (see CityLayout.js): Main Avenue runs north–south at x = 0, 1st Street crosses at z = 6,
 // Mill Street at z = −132. The safehouse is the fortified building on the SW corner of 1st & Main.
-const HOUSE = { x: -19, z: -8, ry: Math.PI / 2 };   // corner lot, porch faces Main Avenue (+X)
+const HOUSE = { x: CITY.ENTERABLE.safehouse.x, z: CITY.ENTERABLE.safehouse.z, ry: CITY.ENTERABLE.safehouse.ry };   // corner lot, porch faces Main Avenue (+X)
 addFlatPad(HOUSE.x, HOUSE.z, 8.5, 12);
+const STORE = CITY.ENTERABLE.store, CLINIC = CITY.ENTERABLE.clinic;   // v1.2 enterable scavenge buildings
 const OUTPOST = { x: 16, z: -72, ry: -Math.PI / 2 };       // the gated depot in the east block, door facing the avenue
 const TRUCK = { x: -5.4, z: -14, yaw: Math.PI / 2 };        // parallel-parked at the curb outside the safehouse, nose north
 addFlatPad(OUTPOST.x, OUTPOST.z, 7, 11);
@@ -229,9 +232,10 @@ const camFeel = new CameraFeel(camera, controller);   // Phase 8: lean into stra
 let game = null, hud = null, particles = null, zombies = null, weapon = null, scavenge = null;
 // Phase 3 systems
 const audio = new AudioDirector();
+const interior = new InteriorSystem({ scene, controller, camera, audio, quality: Q, touch: TOUCH });   // v1.2 (hud / zombies wired in boot)
 let flashlight = null, dayNight = null, community = null, base = null;
 let paused = false;            // Community menu / KIA screen freeze the world
-const LOCKER_LOCAL = new THREE.Vector3(3.5, 0.56, 3.85);   // on the porch, right of the door
+const LOCKER_LOCAL = new THREE.Vector3(-4.45, 0.6, 3.0);   // v1.2: inside the main room, against the left wall (faces into the room)
 const ZOMBIE_SPAWNS = [[-4, 32], [5, -22], [-3, -48], [28, 22], [-20, 6], [28, -30], [3, -42],   // v1.1: streets & alleys
   [-12, -90], [9, -80], [24, -80],     // the depot
   [-24, -138], [-8, -164],             // the gas station
@@ -267,12 +271,23 @@ async function placeModels() {
   const [truck, shed] = await Promise.all([load('./models/pickup_truck.glb'), load('./models/outpost_shed.glb')]);   // Phase 4
   setStatus('Loading models… gas station', 0.86);
   const [gas, ...gasCrateInst] = await Promise.all([load('./models/gas_station.glb'), load(crateUrl), load(crateUrl), load(crateUrl)]);   // Phase 5
+  setStatus('Loading models… the corner market & the clinic', 0.87);
+  const [store, clinic] = await Promise.all([load('./models/corner_store.glb'), load('./models/clinic_interior.glb')]);   // v1.2
 
   if (house) {
     const h = house.scene;
     h.position.set(HOUSE.x, terrainHeight(HOUSE.x, HOUSE.z), HOUSE.z); h.rotation.y = HOUSE.ry;
     scene.add(h); h.updateMatrixWorld(true);
-    controller.addColliders(h); exclusions.push(rectOf(h, 0.1));
+    interior.add('safehouse', h);              // v1.2: colliders, door, nav graph, interior culling
+    exclusions.push(rectOf(h, 0.1));
+  }
+  for (const [inst, E, id] of [[store, STORE, 'store'], [clinic, CLINIC, 'clinic']]) {
+    if (!inst) continue;
+    const r = inst.scene;
+    r.position.set(E.x, groundHeight(E.x - Math.sin(E.ry) * 3, E.z - Math.cos(E.ry) * 3), E.z); r.rotation.y = E.ry;   // lot level
+    scene.add(r); r.updateMatrixWorld(true);
+    interior.add(id, r);
+    exclusions.push(rectOf(r, 0.2));
   }
   if (car) {
     const c = car.scene;
@@ -283,7 +298,7 @@ async function placeModels() {
   const crates = [];
   if (crateA) { crateA.scene.position.set(2.7, groundHeight(2.7, 0.8), 0.8); crateA.scene.rotation.y = 0.55; crates.push(crateA.scene); }
   if (crateB && house) {
-    const p = house.scene.localToWorld(new THREE.Vector3(2.7, 0, 7.9));
+    const p = house.scene.localToWorld(new THREE.Vector3(3.0, 0, 8.0));
     crateB.scene.position.set(p.x, terrainHeight(p.x, p.z), p.z); crateB.scene.rotation.y = 1.9; crates.push(crateB.scene);
   }
   if (crateC && house) {
@@ -294,8 +309,8 @@ async function placeModels() {
   const extraSpots = [];
   if (car) extraSpots.push([car.scene.localToWorld(new THREE.Vector3(-3.2, 0, 0.5)), 0.3]);
   if (house) {
-    extraSpots.push([house.scene.localToWorld(new THREE.Vector3(-2.2, 0, -5.5)), 2.4]);
-    extraSpots.push([house.scene.localToWorld(new THREE.Vector3(5.7, 0, -1.2)), -0.7]);
+    extraSpots.push([house.scene.localToWorld(new THREE.Vector3(-2.2, 0, -5.6)), 2.4]);
+    extraSpots.push([house.scene.localToWorld(new THREE.Vector3(6.4, 0, -1.0)), -0.7]);
   }
   extraSpots.push([new THREE.Vector3(-13.1, 0, 4.7), 1.1]);   // on 1st Street
   extraSpots.forEach(([p, ry], i) => {
@@ -307,9 +322,9 @@ async function placeModels() {
   if (!house && !car && !crateA) {
     setStatus('Models failed to load – serve the folder over http (see README).');
   }
-  if (locker && house) {   // Phase 3: deposit / character-swap station on the porch
+  if (locker && house) {   // Phase 3: deposit / character-swap station – v1.2: inside, against the main-room wall
     const p = house.scene.localToWorld(LOCKER_LOCAL.clone());
-    locker.scene.position.copy(p); locker.scene.rotation.y = HOUSE.ry;
+    locker.scene.position.copy(p); locker.scene.rotation.y = HOUSE.ry + Math.PI / 2;
     scene.add(locker.scene); locker.scene.updateMatrixWorld(true); controller.addColliders(locker.scene);
   }
   if (shed) {   // Phase 4 outpost building
@@ -335,7 +350,9 @@ async function placeModels() {
   setStatus('Building the city blocks…', 0.88);
   cityProps = await new CityProps({ scene, loader: models, quality: Q, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m) }).build();
   for (const r of cityProps.footprints()) exclusions.push(r);
-  return { exclusions, crates, blockers: [house?.scene, car?.scene, shed?.scene, gas?.scene, ...cityProps.colliders].filter(Boolean), house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene, gas: gas?.scene, gasCrates };
+  // v1.2: the enterable buildings are not zombie line-of-sight blockers (InteriorSystem does that in 2D, far cheaper
+  // than raycasting their merged meshes) but bullets still hit their walls and boards
+  return { exclusions, crates, blockers: [car?.scene, shed?.scene, gas?.scene, ...cityProps.colliders].filter(Boolean), enterRoots: [house?.scene, store?.scene, clinic?.scene].filter(Boolean), house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene, gas: gas?.scene, gasCrates };
 }
 // -------------------------------------------------------------------------------------
 // Boot
@@ -345,7 +362,7 @@ async function boot() {
   await env.build();
   for (const r of env.colliderRoots) controller.addColliders(r);
   setStatus('Loading models…', 0.5);
-  const { exclusions, crates, blockers, house, car, locker, truck, shed, gas, gasCrates } = await placeModels();
+  const { exclusions, crates, blockers, enterRoots, house, car, locker, truck, shed, gas, gasCrates } = await placeModels();
   setStatus('Growing grass…', 0.9);
   await new Promise((r) => requestAnimationFrame(r));
   env.buildGrass(exclusions);
@@ -358,10 +375,16 @@ async function boot() {
   zombies = new ZombieManager({ scene, loader: models, game, controller, heightAt: groundHeight, blockers: [...blockers, ...env.colliderRoots] });
   zombies.cullDist = Q.cullDist ?? 150;   // Phase 8: hide far zombies (fog hides them anyway)
   zombies.snap = (p) => { const [x, z] = CITY.snapWalkable(p.x, p.z); p.x = x; p.z = z; };   // v1.1
+  // v1.2: doors + navigation through doorways for zombies and NPCs
+  Object.assign(interior, { hud, zombies, game });
+  zombies.nav = interior;
+  interior.onNoise = (p, r) => game.emitNoise(p, r, { loudness: 0.45, source: 'door' });
   await zombies.spawn(ZOMBIE_SPAWNS);
-  weapon = new WeaponSystem({ camera, loader: models, controller, game, particles, zombies, world: [...blockers, ...crates, ...env.colliderRoots] });
+  weapon = new WeaponSystem({ camera, loader: models, controller, game, particles, zombies, world: [...blockers, ...enterRoots, ...crates, ...env.colliderRoots] });
   await weapon.init();
   scavenge = new ScavengeSystem({ camera, controller, game, hud, crates, weapon });
+  interior.onShake = (k) => weapon.addShake(k);
+  scavenge.occluded = (eye, p) => !interior.lineClear(eye, p);
 
   game.addEventListener('damaged', () => weapon.addShake(0.7));
 
@@ -369,8 +392,10 @@ async function boot() {
   setStatus('Gathering survivors…', 0.97);
   dayNight = new DayNightCycle({ scene, sun, hemi, sky, sunDir: SUN_DIR, env, lengthSec: 600, startHour: 16.5, densityMul: Q.fogMul });
   flashlight = new FlashlightSystem({ scene, camera, controller, audio, shadows: Q.torchShadow });
+  interior.flashlightOn = () => flashlight.on;
   community = new CommunityManager({ game, controller, weapon });
   base = new BaseManager({ game, community, controller, camera, hud, weapon, house, locker, audio });
+  base.occluded = (eye, p) => !interior.lineClear(eye, p);
   for (const [k, n] of [['food', 4], ['meds', 1], ['materials', 4]]) game.addResource(k, n);   // starting stock
   hud.setSurvivor(community.active);
   community.addEventListener('switched', (e) => hud.setSurvivor(e.detail));
@@ -380,7 +405,7 @@ async function boot() {
     const sleepers = [
       { pos: car.localToWorld(new THREE.Vector3(0.4, 0, -1.3)), yaw: car.rotation.y + Math.PI },
       { pos: house.localToWorld(new THREE.Vector3(-3.6, 0.56, 5.45)), yaw: HOUSE.ry + Math.PI },   // beside the porch crate
-      { pos: house.localToWorld(new THREE.Vector3(0.8, 0, -4.4)), yaw: HOUSE.ry + Math.PI },
+      { pos: house.localToWorld(new THREE.Vector3(0.8, 0, -5.2)), yaw: HOUSE.ry + Math.PI },
     ];
     await zombies.addSleepers(sleepers);
   }
@@ -436,7 +461,7 @@ async function boot() {
     vehicle.addEventListener('exit', () => {
       weapon.root.visible = true;
       // the E press that got us out must not also trigger the locker / crate / outpost next frame
-      for (const sys of [base, scavenge, outpost]) if (sys) sys._ePrev = true;
+      for (const sys of [base, scavenge, outpost, interior]) if (sys) sys._ePrev = true;
       saves?.saveNow('vehicle');
     });
     vehicle.addEventListener('crash', (e) => weapon.addShake(Math.min(1, e.detail / 12)));
@@ -467,7 +492,10 @@ async function boot() {
   // ---- Phase 5 ----------------------------------------------------------------------
   setStatus('Loading world… weather & the gas station', 0.992);
   weather = new WeatherSystem({ scene, camera, dayNight, audio, game, quality: Q });
+  weather.setRoofs(interior.roofs());                                            // v1.2: dry under the roofs
+  { const wpost = dayNight.post; dayNight.post = () => { wpost?.(); interior.applyLighting(dayNight, weather); }; }   // v1.2: dark interiors
   siege = new SiegeManager({ game, zombies, base, community, dayNight, hud, audio, quality: Q });
+  siege.isInside = (p) => interior.isInside('safehouse', p);                     // v1.2: a breach = one gets inside
   hud.weapon = weapon; hud.siege = siege;
   weather.addEventListener('change', (e) => { if (e.detail === 'storm') hud.toast('A storm is rolling in…'); });
   base.addEventListener('upgraded', () => siege.addNoise(18, 'construction'));
@@ -480,6 +508,15 @@ async function boot() {
       { pos: gas.localToWorld(new THREE.Vector3(-3.4, 0.12, -0.35)), yaw: GAS.ry },
     ]);
     await zombies.addSpecial('screamer', gas.localToWorld(new THREE.Vector3(1.2, 0, 4.5)));
+  }
+  // v1.2: searchable shelves / coolers / cabinets inside the enterable buildings (added after every crate so the
+  // save's crate order stays stable) + their sleepers
+  const LABEL = { food: 'the shelves', materials: 'the stock', meds: 'the cabinet', mixed: 'the shelves' };
+  for (const b of interior.buildings) for (const l of b.loot) scavenge.add(l.node, { bias: l.bias, label: LABEL[l.bias] });
+  for (const id of ['store', 'clinic']) {
+    const sp = interior.spawns(id);
+    if (sp.sleepers.length) await zombies.addSleepers(sp.sleepers);
+    if (sp.walker && Q.extraZombies) await zombies.addSpecial('walker', sp.walker);
   }
   // weapons: audio, siege noise, ADS
   weapon.toast = (m) => hud.toast(m);
@@ -501,6 +538,10 @@ async function boot() {
     if (name === 'safehouse') { p = base.spawn.clone(); yaw = base.spawnYaw; }
     else if (name === 'outpost' && shed) { p = shed.localToWorld(new THREE.Vector3(0, 0, 6.5)); yaw = -Math.PI / 2; }
     else if (name === 'gas' && gas) { p = gas.localToWorld(new THREE.Vector3(0, 0, 13)); yaw = Math.PI / 2; }
+    else if (name.startsWith('enter:')) {   // v1.2: right outside an enterable building's front door, facing it
+      const t = interior.teleportSpot(name.slice(6)); if (!t) return;
+      p = t.pos; yaw = t.yaw; name = t.name;
+    }
     else if (name === 'heart') {   // Phase 7: 10 m from the nearest living heart, facing it
       const h = hearts?.nextAlive(); if (!h) { hud.toast('No Plague Hearts left'); return; }
       const a = Math.atan2(controller.position.x - h.pos.x, controller.position.z - h.pos.z);
@@ -547,8 +588,13 @@ async function boot() {
   vehicle?.addEventListener('exit', () => followers.onVehicleExit());
   const V = (x, y, z) => new THREE.Vector3(x, y, z);
   const pois = [{ name: 'Safehouse', kind: 'home', x: HOUSE.x, z: HOUSE.z }, { name: 'Depot', kind: 'outpost', x: OUTPOST.x, z: OUTPOST.z }, { name: 'Gas Station', kind: 'gas', x: GAS.x, z: GAS.z }];
+  for (const sh of interior.mapShapes()) if (!sh.home) {   // v1.2: the enterable scavenge buildings
+    const cx = sh.inner.reduce((a, q) => a + q[0], 0) / 4, cz = sh.inner.reduce((a, q) => a + q[1], 0) / 4;
+    pois.push({ name: sh.name, kind: 'enter', x: cx, z: cz });
+  }
   map = new MapSystem({
     scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: outpost ? [outpost] : [], pois, heightAt: groundHeight, touch: TOUCH, city: CITY,
+    enterables: interior.mapShapes(),
     canOpen: () => !!community && controller.enabled && !hud.menuOpen && !kiaOpen && !cheats?.isOpen && !radio?.isTrading && !game.dead,
     onOpen: () => { overlayOpen(mapSt); hud.prompt(null); },
     onClose: () => overlayClose(mapSt),
@@ -612,8 +658,9 @@ async function boot() {
   saves.weapon = weapon; saves.weather = weather; saves.siege = siege;
   saves.followers = followers; saves.map = map; saves.radio = radio;
   saves.hearts = hearts;
+  saves.interior = interior;   // v1.2: door states
   // v1.1: saves from before the city overhaul (or spots now inside a building) are moved somewhere safe
-  saves.isValidPos = (x, z) => CITY.isValidStandPoint(x, z);
+  saves.isValidPos = (x, z) => CITY.isValidStandPoint(x, z) && interior.standOk(x, z);
   saves.relocate = (what) => {
     if (what === 'vehicle') vehicle?.placeAt(TRUCK.x, TRUCK.z, TRUCK.yaw);
     else placeAtBase();
@@ -629,6 +676,7 @@ async function boot() {
 
   // warm up: compile shaders + first shadow pass before showing the scene
   controller.update(0.016); updateSun(controller.position);
+  interior.prewarm(renderer, scene, camera);           // v1.2: no hitch when the interior light / props first appear
   renderer.compile(scene, camera);
   postfx.render(0);
 
@@ -807,6 +855,7 @@ function loop() {
   if (community && !paused) {
     community.update(dt, { atBase: base.atBase, levels: base.levels });
     if (!driving) base.update(dt, { paused }); else { controller.speedMul = 1; }
+    interior.update(dt, { paused, driving });           // v1.2: doors, indoor atmosphere, interior culling
     outpost?.update(dt, t, !driving);
     followers?.update(dt, { paused, driving });          // Phase 6 (after crates/locker so its prompt wins when you look at someone)
     radio?.update(dt, { paused, driving });
@@ -844,8 +893,9 @@ function loop() {
   ui.stamina.classList.toggle('exhausted', controller.exhausted);
 
   // Phase 8: screen effects follow the weather and your health
-  if (hud) { hud.postEnabled = postfx.enabled; hud.rain = driving ? 0 : (weather?.cur?.rain ?? 0); }
-  if (game) postfx.update(dt, { rain: driving ? 0 : (weather?.cur?.rain ?? 0), healthFrac: game.health / Math.max(1, game.maxHealth || 100), dead: game.dead });
+  const lensRain = driving ? 0 : (weather?.cur?.rain ?? 0) * (1 - interior.indoor);   // v1.2: dry indoors
+  if (hud) { hud.postEnabled = postfx.enabled; hud.rain = lensRain; }
+  if (game) postfx.update(dt, { rain: lensRain, healthFrac: game.health / Math.max(1, game.maxHealth || 100), dead: game.dead });
   postfx.render(dt);
 
   fpsAcc += dt; fpsFrames++;

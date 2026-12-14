@@ -148,6 +148,16 @@ export class MapSystem {
       else for (let z = c.z0 + 0.4; z < c.z1 - 0.4; z += 1.1) R({ x0: c.x0 + 0.3, x1: c.x1 - 0.3, z0: z, z1: z + 0.55 }, 'rgba(230,225,210,.55)');
     }
     for (const b of C.buildingSlots()) R(C.slotRect(b), '#241f1b', 'rgba(150,120,95,.55)');   // buildings
+    // v1.2: enterable buildings – walls, floor you can walk on, and the front door
+    const poly = (pts, fill, stroke, lw = 1) => {
+      g.beginPath(); pts.forEach(([x, z], i) => { const [px, py] = this.toMap(x, z); if (i) g.lineTo(px, py); else g.moveTo(px, py); }); g.closePath();
+      if (fill) { g.fillStyle = fill; g.fill(); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = lw * s; g.stroke(); }
+    };
+    for (const e of this.enterables ?? []) {
+      poly(e.corners, '#2c241d', null);
+      poly(e.inner, e.home ? '#5d4a33' : '#4d4234', e.home ? 'rgba(227,201,140,.9)' : 'rgba(201,162,92,.85)', 1.6);
+      if (e.door) { const [dx, dy] = this.toMap(e.door.x, e.door.z); g.fillStyle = '#f2e6c8'; g.fillRect(dx - 2.2 * s, dy - 2.2 * s, 4.4 * s, 4.4 * s); }
+    }
     g.fillStyle = 'rgba(230,140,40,.9)';                                               // barricades
     for (const b of C.barricadeSpots()) { const [x, y] = this.toMap(b.x, b.z); g.save(); g.translate(x, y); g.rotate(-b.ry + this.turn); g.fillRect(-1.5 * this.scale, -0.35 * this.scale, 3 * this.scale, 0.7 * this.scale); g.restore(); }
     // street names
@@ -223,6 +233,10 @@ export class MapSystem {
       g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 1.5 * s;
       const r = 6 * s;
       if (p.kind === 'home') { g.beginPath(); g.moveTo(x, y - r * 1.2); g.lineTo(x + r, y - r * 0.2); g.lineTo(x + r, y + r); g.lineTo(x - r, y + r); g.lineTo(x - r, y - r * 0.2); g.closePath(); g.fill(); g.stroke(); }
+      else if (p.kind === 'enter') {   // v1.2: a doorway icon – you can go inside
+        g.fillStyle = '#b98c52'; g.fillRect(x - r, y - r, r * 2, r * 2); g.strokeRect(x - r, y - r, r * 2, r * 2);
+        g.fillStyle = '#1c1712'; g.fillRect(x - r * 0.38, y - r * 0.35, r * 0.76, r * 1.35);
+      }
       else { g.fillRect(x - r, y - r * 0.8, r * 2, r * 1.6); g.strokeRect(x - r, y - r * 0.8, r * 2, r * 1.6); }
       const crowded = (this.radio?.mapMarkers?.() ?? []).some((m) => Math.hypot(m.x - p.x, m.z - p.z) < 25);   // radio marker sits here: name goes above
       label(p.name + (claimed ? ' ✓' : ''), x, crowded ? y - r * 1.3 - 5 * s : y + r + 12 * s);

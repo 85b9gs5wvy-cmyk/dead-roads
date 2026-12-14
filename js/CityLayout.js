@@ -37,6 +37,19 @@ export const LOTS = {
   gasHeart:  { x0: -43, x1: -31, z0: -162, z1: -138 },
   depot:     { x0: 10.2, x1: 26, z0: -86, z1: -58 },
   farHeart:  { x0: 10.2, x1: 26, z0: -201, z1: -178 },
+  // v1.2 enterable scavenge buildings (front rows, facing the avenue)
+  store:     { x0: 10.2, x1: 22, z0: -14.5, z1: -1.5 },
+  clinic:    { x0: -23, x1: -10.2, z0: -78.5, z1: -60 },
+};
+
+/**
+ * v1.2: enterable buildings – model origin = middle of the front wall at street level (corner_store / clinic) or the
+ * house centre (safehouse); ry turns the model's +Z front toward the avenue.
+ */
+export const ENTERABLE = {
+  safehouse: { model: 'safehouse', name: 'Safehouse', x: -19, z: -9, ry: Math.PI / 2 },
+  store:     { model: 'corner_store', name: 'Corner Market', x: 10.2, z: -8, ry: -Math.PI / 2 },
+  clinic:    { model: 'clinic_interior', name: 'Clinic', x: -10.2, z: -71, ry: Math.PI / 2 },
 };
 
 const inR = (r, x, z, pad = 0) => x > r.x0 - pad && x < r.x1 + pad && z > r.z0 - pad && z < r.z1 + pad;
@@ -80,8 +93,8 @@ export function buildingSlots() {
   const out = [];
   const segs = [[STREET_SW[0].z1, AVENUE.z1 - 3], [STREET_SW[1].z1, STREET_SW[0].z0], [AVENUE.z0 + 3, STREET_SW[1].z0]];   // [z0, z1]
   const rows = [
-    { side: -1, front: -10.2, row: 'front', obstacles: [LOTS.safehouse, LOTS.gas, ...ALLEYS.filter((a) => a.x1 <= -10.2 && a.x0 >= -26)] },
-    { side: 1, front: 10.2, row: 'front', obstacles: [LOTS.depot, LOTS.farHeart, ...ALLEYS.filter((a) => a.x0 >= 10.2 && a.x1 <= 26)] },
+    { side: -1, front: -10.2, row: 'front', obstacles: [LOTS.safehouse, LOTS.gas, LOTS.clinic, ...ALLEYS.filter((a) => a.x1 <= -10.2 && a.x0 >= -26)] },
+    { side: 1, front: 10.2, row: 'front', obstacles: [LOTS.depot, LOTS.farHeart, LOTS.store, ...ALLEYS.filter((a) => a.x0 >= 10.2 && a.x1 <= 26)] },
     { side: -1, front: -30, row: 'back', obstacles: [LOTS.gasHeart, LOTS.gas] },
     { side: 1, front: 30, row: 'back', obstacles: [ALLEYS.find((a) => a.name === 'Depot Lane')] },
   ];

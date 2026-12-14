@@ -11,7 +11,8 @@ const rand = (a, b) => a + Math.random() * (b - a);
 // procedural version automatically – no code changes. An optional ./audio/index.json (["gunshot.mp3", …]) skips probing.
 export const SAMPLE_NAMES = ['gunshot', 'gunshot_far', 'shotgun', 'pump', 'reload', 'dry_fire', 'shell_in', 'swing', 'hit_flesh', 'clang', 'crash',
   'thud', 'zombie_moan', 'zombie_snarl', 'zombie_attack', 'sprinter_shriek', 'screamer', 'zombie_death', 'heart_shriek', 'thunder', 'rain_loop',
-  'wind_loop', 'engine_loop', 'tire_screech', 'molotov', 'fire_loop', 'firecracker', 'radio', 'stinger', 'siren'];
+  'wind_loop', 'engine_loop', 'tire_screech', 'molotov', 'fire_loop', 'firecracker', 'radio', 'stinger', 'siren',
+  'door_open', 'door_close', 'door_bang', 'door_break'];   // v1.2
 
 export class AudioDirector {
   constructor() {
@@ -40,7 +41,12 @@ export class AudioDirector {
     this.wet = ctx.createGain(); this.wet.gain.value = 0.55;
     this.reverb.connect(this.wet).connect(this.master);
 
-    this.ambBus = this.#bus(0.9, 0.5);
+    // v1.2: everything "outdoors" (wind, rain, city bed, thunder) runs through a filter that closes when you go inside
+    this.outdoor = ctx.createBiquadFilter(); this.outdoor.type = 'lowpass'; this.outdoor.frequency.value = 20000; this.outdoor.Q.value = 0.4;
+    this.outdoorGain = ctx.createGain(); this.outdoorGain.gain.value = 1;
+    this.outdoor.connect(this.outdoorGain).connect(this.master);
+    const outWet = ctx.createGain(); outWet.gain.value = 0.5; this.outdoorGain.connect(outWet).connect(this.reverb);
+    this.ambBus = ctx.createGain(); this.ambBus.gain.value = 0.9; this.ambBus.connect(this.outdoor);
     this.sfxBus = this.#bus(1.0, 0.25);
     this.zBus = this.#bus(1.0, 0.35);
     // v1.1: urban street echo – two slap-back taps off the building fronts, darkened, feeding the reverb
@@ -426,9 +432,9 @@ export class AudioDirector {
   /** thunder: `distance` 0 (overhead crack) .. 1 (far rumble) – v1.1: crack, then rolling low-frequency claps */
   thunder(distance = 0.5) {
     if (!this.ready) return;
-    if (this.#sample('thunder', { dest: this.master, gain: 1.3 - distance * 0.7, rate: 1 - distance * 0.15 })) return;
+    if (this.#sample('thunder', { dest: this.outdoor, gain: 1.3 - distance * 0.7, rate: 1 - distance * 0.15 })) return;
     const ctx = this.ctx, t = ctx.currentTime, dur = 4 + distance * 4;
-    const out = ctx.createGain(); out.gain.value = 1; out.connect(this.master);
+    const out = ctx.createGain(); out.gain.value = 1; out.connect(this.outdoor);
     const wet = ctx.createGain(); wet.gain.value = 0.7; out.connect(wet).connect(this.reverb);
     if (distance < 0.35) {   // overhead: a tearing crack first
       this.#noiseHit(out, t, 0.18, 'highpass', 1800, 1.2 - distance);
@@ -559,6 +565,79 @@ export class AudioDirector {
     }
     this.skid.gain.setTargetAtTime(Math.min(1, level) * 0.5, t, level > this._skidLevel ? 0.03 : 0.12);
     this._skidLevel = level;
+  }
+
+  // ---- v1.2: indoors + doors ---------------------------------------------------------------------
+  /** k = 0 outside … 1 inside: rain, wind and thunder become a muffled roar through the walls */
+  setIndoor(k) {
+    if (!this.ctx || Math.abs(k - (this._indoor ?? 0)) < 0.004) return;
+    this._indoor = k; const t = this.ctx.currentTime;
+    this.outdoor.frequency.setTargetAtTime(20000 * Math.pow(0.032, k), t, 0.08);
+    this.outdoorGain.gain.setTargetAtTime(1 - 0.5 * k, t, 0.08);
+  }
+
+  #doorOut(distance) {
+    const ctx = this.ctx, g = ctx.createGain(); g.gain.value = Math.max(0.05, 1 - distance) ** 1.3;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 900 + 9000 * (1 - distance) ** 2;
+    g.connect(lp).connect(this.sfxBus);
+    if (distance > 0.15) { const w = ctx.createGain(); w.gain.value = 0.4 * distance; g.connect(w).connect(this.reverb); }
+    return g;
+  }
+
+  /** hinge creak (stick-slip squeal) + latch */
+  doorCreak(open = true, distance = 0) {
+    if (!this.ready) return;
+    const out = this.#doorOut(distance);
+    if (this.#sample(open ? 'door_open' : 'door_close', { dest: out, gain: 0.9 })) return;
+    const ctx = this.ctx, t = ctx.currentTime, dur = rand(0.55, 0.9);
+    if (open) { this.#noiseHit(out, t, 0.03, 'bandpass', 2600, 0.35); this.#noiseHit(out, t + 0.01, 0.06, 'lowpass', 500, 0.3); }
+    const o = ctx.createOscillator(); o.type = 'sawtooth';
+    const f0 = rand(170, 260); o.frequency.setValueAtTime(f0, t + 0.05);
+    o.frequency.linearRampToValueAtTime(f0 * (open ? 1.9 : 0.7), t + 0.05 + dur * 0.6); o.frequency.linearRampToValueAtTime(f0 * (open ? 1.4 : 1.1), t + 0.05 + dur);
+    const jit = ctx.createOscillator(); jit.type = 'square'; jit.frequency.value = rand(23, 38);
+    const am = ctx.createGain(); am.gain.value = 0.5; const jd = ctx.createGain(); jd.gain.value = 0.5; jit.connect(jd).connect(am.gain);
+    const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1100; bp.Q.value = 6;
+    const bp2 = ctx.createBiquadFilter(); bp2.type = 'bandpass'; bp2.frequency.value = 2400; bp2.Q.value = 9;
+    const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.16, t + 0.12); g.gain.setValueAtTime(0.16, t + dur * 0.7); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05 + dur);
+    o.connect(am); am.connect(bp).connect(g); am.connect(bp2).connect(g); g.connect(out);
+    o.start(t + 0.04); jit.start(t + 0.04); o.stop(t + dur + 0.2); jit.stop(t + dur + 0.2);
+  }
+
+  /** door meets the frame */
+  doorShut(distance = 0) {
+    if (!this.ready) return; const ctx = this.ctx, t = ctx.currentTime, out = this.#doorOut(distance);
+    const o = ctx.createOscillator(); o.frequency.setValueAtTime(120, t); o.frequency.exponentialRampToValueAtTime(45, t + 0.15);
+    const g = ctx.createGain(); this.#env(g.gain, t, 0.002, 0.7, 0.18); o.connect(g).connect(out); o.start(t); o.stop(t + 0.3);
+    this.#noiseHit(out, t, 0.12, 'lowpass', 700, 0.6); this.#noiseHit(out, t + 0.03, 0.03, 'bandpass', 3000, 0.25);
+  }
+
+  /** a zombie slamming into a closed door – splinters more as the door weakens (frac = hp left) */
+  doorBang(distance = 0, frac = 1) {
+    if (!this.ready) return;
+    const out = this.#doorOut(distance);
+    if (this.#sample('door_bang', { dest: out, gain: 1, rate: 0.9 + Math.random() * 0.2 })) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const o = ctx.createOscillator(); o.frequency.setValueAtTime(rand(85, 110), t); o.frequency.exponentialRampToValueAtTime(34, t + 0.28);
+    const g = ctx.createGain(); this.#env(g.gain, t, 0.003, 1.2, 0.36);
+    const sh = this.#shaper(4); o.connect(g).connect(sh).connect(out); o.start(t); o.stop(t + 0.45);
+    this.#noiseHit(out, t, 0.32, 'lowpass', 600, 1.0);
+    this.#noiseHit(out, t + 0.005, 0.08, 'bandpass', 1500, 0.45);
+    const crack = 1 - frac;                                            // wood starts to give
+    if (crack > 0.2) for (let i = 0; i < 1 + Math.floor(crack * 4); i++) this.#noiseHit(out, t + 0.02 + i * rand(0.02, 0.05), 0.04, 'bandpass', rand(1800, 3800), 0.25 + 0.4 * crack);
+    this.#noiseHit(out, t + 0.06, 0.25, 'highpass', 4000, 0.06);       // dust / rattle
+  }
+
+  /** the door bursts in */
+  doorBreak(distance = 0) {
+    if (!this.ready) return;
+    const out = this.#doorOut(distance);
+    if (this.#sample('door_break', { dest: out, gain: 1.1 })) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const o = ctx.createOscillator(); o.frequency.setValueAtTime(140, t); o.frequency.exponentialRampToValueAtTime(28, t + 0.5);
+    const g = ctx.createGain(); this.#env(g.gain, t, 0.002, 1.5, 0.6); o.connect(g).connect(this.#shaper(6)).connect(out); o.start(t); o.stop(t + 0.7);
+    this.#noiseHit(out, t, 0.7, 'lowpass', 1200, 1.2);
+    for (let i = 0; i < 7; i++) this.#noiseHit(out, t + i * rand(0.015, 0.06), rand(0.03, 0.08), 'bandpass', rand(1500, 4500), rand(0.4, 0.8));
+    this.#noiseHit(out, t + 0.35, 0.18, 'lowpass', 500, 0.5);          // door hits the wall
   }
 
   /** heavy body / wall impact */
