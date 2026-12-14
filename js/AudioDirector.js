@@ -12,7 +12,8 @@ const rand = (a, b) => a + Math.random() * (b - a);
 export const SAMPLE_NAMES = ['gunshot', 'gunshot_far', 'shotgun', 'pump', 'reload', 'dry_fire', 'shell_in', 'swing', 'hit_flesh', 'clang', 'crash',
   'thud', 'zombie_moan', 'zombie_snarl', 'zombie_attack', 'sprinter_shriek', 'screamer', 'zombie_death', 'heart_shriek', 'thunder', 'rain_loop',
   'wind_loop', 'engine_loop', 'tire_screech', 'molotov', 'fire_loop', 'firecracker', 'radio', 'stinger', 'siren',
-  'door_open', 'door_close', 'door_bang', 'door_break'];   // v1.2
+  'door_open', 'door_close', 'door_bang', 'door_break',   // v1.2
+  'elevator_hum', 'elevator_ding', 'breaker'];             // v1.4
 
 export class AudioDirector {
   constructor() {
@@ -602,6 +603,68 @@ export class AudioDirector {
     o.connect(am); am.connect(bp).connect(g); am.connect(bp2).connect(g); g.connect(out);
     o.start(t + 0.04); jit.start(t + 0.04); o.stop(t + dur + 0.2); jit.stop(t + dur + 0.2);
   }
+
+  // ---- v1.4 elevators ----------------------------------------------------------------------
+  /** mechanical hum + cable whine while a cab moves (on = true starts, false fades out). distance 0..1 */
+  elevatorHum(on, distance = 0) {
+    if (!this.ready) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    if (!on) {
+      const h = this._hum; this._hum = null; if (!h) return;
+      h.g.gain.cancelScheduledValues(t); h.g.gain.setTargetAtTime(0, t, 0.12);
+      for (const n of h.nodes) try { n.stop(t + 0.8); } catch { /* already stopped */ }
+      return;
+    }
+    if (this._hum) { this._hum.g.gain.setTargetAtTime(0.5 * Math.max(0.08, 1 - distance), t, 0.2); return; }
+    const g = ctx.createGain(); g.gain.value = 0; g.connect(this.sfxBus);
+    g.gain.setTargetAtTime(0.5 * Math.max(0.08, 1 - distance), t, 0.25);
+    const nodes = [];
+    const smp = this.#sample('elevator_hum', { dest: g, loop: true });
+    if (smp) nodes.push(smp);
+    else {
+      for (const [f, a, type] of [[49, 0.5, 'sawtooth'], [98.5, 0.22, 'sine'], [147, 0.08, 'triangle']]) {   // motor + mains harmonics
+        const o = ctx.createOscillator(); o.type = type; o.frequency.value = f;
+        const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 320;
+        const og = ctx.createGain(); og.gain.value = a; o.connect(lp).connect(og).connect(g); o.start(t); nodes.push(o);
+      }
+      const n = this.#src(this.brown, true), bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 220; bp.Q.value = 0.8;
+      const ng = ctx.createGain(); ng.gain.value = 0.6; n.connect(bp).connect(ng).connect(g); n.start(t); nodes.push(n);
+      const w = ctx.createOscillator(); w.type = 'sine'; w.frequency.value = 1180;                      // cable / guide-shoe whine
+      const wl = ctx.createOscillator(); wl.frequency.value = 0.35; const wd = ctx.createGain(); wd.gain.value = 60; wl.connect(wd).connect(w.frequency);
+      const wg = ctx.createGain(); wg.gain.value = 0.018; w.connect(wg).connect(g); w.start(t); wl.start(t); nodes.push(w, wl);
+    }
+    this._hum = { g, nodes };
+  }
+
+  /** the arrival chime – a loud two-tone ding that carries (distance 0..1) */
+  elevatorDing(distance = 0) {
+    if (!this.ready) return;
+    const out = this.#doorOut(distance * 0.8);
+    if (this.#sample('elevator_ding', { dest: out, gain: 1 })) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    for (const [f, at] of [[1318.5, 0], [1046.5, 0.32]]) {
+      for (const [m, a, d] of [[1, 0.32, 1.6], [2.76, 0.08, 0.7], [5.4, 0.03, 0.35]]) {
+        const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = f * m;
+        const g = ctx.createGain(); this.#env(g.gain, t + at, 0.003, a, d); o.connect(g).connect(out); o.start(t + at); o.stop(t + at + d + 0.1);
+      }
+    }
+  }
+
+  /** big knife-switch breaker: clunk + a buzz as the circuits come alive */
+  breaker() {
+    if (!this.ready) return;
+    if (this.#sample('breaker', { gain: 1 })) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const o = ctx.createOscillator(); o.frequency.setValueAtTime(160, t); o.frequency.exponentialRampToValueAtTime(50, t + 0.12);
+    const g = ctx.createGain(); this.#env(g.gain, t, 0.002, 0.8, 0.16); o.connect(g).connect(this.sfxBus); o.start(t); o.stop(t + 0.25);
+    this.#noiseHit(this.sfxBus, t, 0.06, 'bandpass', 2400, 0.5);
+    const b = ctx.createOscillator(); b.type = 'sawtooth'; b.frequency.value = 60;
+    const bl = ctx.createBiquadFilter(); bl.type = 'bandpass'; bl.frequency.value = 240; bl.Q.value = 3;
+    const bg = ctx.createGain(); this.#env(bg.gain, t + 0.15, 0.05, 0.12, 0.9); b.connect(bl).connect(bg).connect(this.sfxBus); b.start(t + 0.15); b.stop(t + 1.2);
+  }
+
+  /** elevator buttons */
+  button() { this.#tick(3100, 0.01, 0.2); }
 
   /** door meets the frame */
   doorShut(distance = 0) {

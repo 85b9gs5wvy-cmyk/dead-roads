@@ -40,7 +40,7 @@ export class MapSystem {
    */
   constructor(o) {
     Object.assign(this, o);
-    if (o.city) { const D = o.city.DISTRICT; BOUNDS = { x0: D.x0 - 14, x1: D.x1 + 14, z0: D.z0 - 8, z1: D.z1 + 8 }; }
+    if (o.city) { const D = o.city.BOUNDS ?? o.city.DISTRICT; BOUNDS = { x0: D.x0 - 14, x1: D.x1 + 14, z0: D.z0 - 8, z1: D.z1 + 8 }; }
     this.radio = null;          // set later (RadioSystem) – adds event icons
     this.hearts = null;         // Phase 7: PlagueHeartSystem – pulsing crimson icons
     this.throwables = null;     // Phase 7: fires / firecrackers
@@ -128,17 +128,16 @@ export class MapSystem {
     const line = (xa, za, xb, zb) => { const [a, b] = this.toMap(xa, za), [c, d] = this.toMap(xb, zb); g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); };
     const text = (t, x, z, along) => { const [px, py] = this.toMap(x, z); g.save(); g.translate(px, py); g.rotate((along === 'z' ? Math.PI / 2 : 0) + this.turn); g.fillText(t, 0, 0); g.restore(); };
     g.fillStyle = '#2b2d22'; g.fillRect(0, 0, w, h);                                   // fields / hills outside
-    R(C.DISTRICT, '#3a3832');                                                          // lots & yards
+    for (const z of C.ZONES ?? [C.DISTRICT]) R(z, '#3a3832');                          // lots & yards (v1.4: district + downtown)
     for (const k of Object.values(C.LOTS)) R(k, '#433f35');
-    const A = C.AVENUE, W = C.SIDEWALK;
-    R({ x0: A.x0 - W, x1: A.x1 + W, z0: A.z0, z1: A.z1 }, '#7d786d');                  // sidewalks
-    for (const st of C.STREETS) R({ x0: st.x0, x1: st.x1, z0: st.z - st.half - W, z1: st.z + st.half + W }, '#7d786d');
+    const A = C.AVENUE, AV = C.AVENUES ?? [A];
+    for (const r of C.sidewalkRects()) R(r, '#7d786d');                                // sidewalks
     for (const a of C.ALLEYS) R(a, '#4c4943');                                         // alleys
-    R(A, '#56534d');                                                                   // roads
+    for (const a of AV) R(a, '#56534d');                                               // roads
     for (const st of C.STREETS) R({ x0: st.x0, x1: st.x1, z0: st.z - st.half, z1: st.z + st.half }, '#56534d');
     // lane markings
     g.strokeStyle = 'rgba(214,170,70,.7)'; g.lineWidth = Math.max(1, this.scale * 0.25);
-    line(0, A.z0, 0, A.z1);
+    for (const a of AV) line((a.x0 + a.x1) / 2, a.z0, (a.x0 + a.x1) / 2, a.z1);
     g.setLineDash([this.scale * 3, this.scale * 3]);
     for (const st of C.STREETS) line(st.x0, st.z, st.x1, st.z);
     g.setLineDash([]);
@@ -148,6 +147,10 @@ export class MapSystem {
       else for (let z = c.z0 + 0.4; z < c.z1 - 0.4; z += 1.1) R({ x0: c.x0 + 0.3, x1: c.x1 - 0.3, z0: z, z1: z + 0.55 }, 'rgba(230,225,210,.55)');
     }
     for (const b of C.buildingSlots()) R(C.slotRect(b), '#241f1b', 'rgba(150,120,95,.55)');   // buildings
+    if (C.parkedCarSpots) for (const c of C.parkedCarSpots()) {                        // v1.4: wrecks on the downtown streets
+      const [x, y] = this.toMap(c.x, c.z); g.save(); g.translate(x, y); g.rotate(-c.ry + this.turn);
+      g.fillStyle = 'rgba(120,96,78,.8)'; g.fillRect(-2.5 * this.scale, -1 * this.scale, 5 * this.scale, 2 * this.scale); g.restore();
+    }
     // v1.2: enterable buildings – walls, floor you can walk on, and the front door
     const poly = (pts, fill, stroke, lw = 1) => {
       g.beginPath(); pts.forEach(([x, z], i) => { const [px, py] = this.toMap(x, z); if (i) g.lineTo(px, py); else g.moveTo(px, py); }); g.closePath();
@@ -163,9 +166,12 @@ export class MapSystem {
     // street names
     g.font = `600 ${Math.round(8.5 * s)}px "Segoe UI", sans-serif`; g.fillStyle = 'rgba(233,225,210,.55)';
     text('MAIN AVENUE', A.x1 - 1.2, -60, 'z');
-    for (const st of C.STREETS) text(st.name.toUpperCase(), st.x1 - 26, st.z + 1.4, 'x');
+    for (const a of AV) if (a !== A) text(a.name.toUpperCase(), a.x1 - 1.6, 160, 'z');
+    text('MAIN AVENUE', A.x1 - 1.2, 182, 'z');
+    for (const st of C.STREETS) text(st.name.toUpperCase(), st.x1 > 50 ? 33 : st.x1 - 26, st.z + 1.4, 'x');
     g.font = `600 ${Math.round(7 * s)}px "Segoe UI", sans-serif`; g.fillStyle = 'rgba(233,225,210,.35)';
     text('WEST ALLEY', -28.9, -100, 'z'); text('EAST ALLEY', 27.1, -100, 'z');
+    if (C.DOWNTOWN) { g.fillStyle = 'rgba(233,225,210,.3)'; g.font = `700 ${Math.round(11 * s)}px "Segoe UI", sans-serif`; text('DOWNTOWN', -46, 96, 'x'); }
     // north arrow + scale
     g.fillStyle = 'rgba(233,225,210,.6)'; g.font = `600 ${Math.round(10 * s)}px "Segoe UI", sans-serif`;
     g.fillText(this.rot ? '◀ N' : 'N ▲', 8 * s, 16 * s);
@@ -236,6 +242,13 @@ export class MapSystem {
       else if (p.kind === 'enter') {   // v1.2: a doorway icon – you can go inside
         g.fillStyle = '#b98c52'; g.fillRect(x - r, y - r, r * 2, r * 2); g.strokeRect(x - r, y - r, r * 2, r * 2);
         g.fillStyle = '#1c1712'; g.fillRect(x - r * 0.38, y - r * 0.35, r * 0.76, r * 1.35);
+      }
+      else if (p.kind === 'tower') {   // v1.4: high-rise – a tall slab with lit window rows and a roof antenna
+        const tw = r * 0.95, th = r * 1.9;
+        g.fillStyle = '#8fb4c9'; g.fillRect(x - tw, y - th * 0.6, tw * 2, th * 1.2); g.strokeRect(x - tw, y - th * 0.6, tw * 2, th * 1.2);
+        g.fillStyle = '#1b2329';
+        for (let k = 0; k < 4; k++) for (const sx of [-0.55, 0.15]) g.fillRect(x + sx * tw, y - th * 0.45 + k * th * 0.26, tw * 0.42, th * 0.13);
+        g.strokeStyle = '#8fb4c9'; g.lineWidth = 1.4 * s; g.beginPath(); g.moveTo(x, y - th * 0.6); g.lineTo(x, y - th * 0.95); g.stroke();
       }
       else { g.fillRect(x - r, y - r * 0.8, r * 2, r * 1.6); g.strokeRect(x - r, y - r * 0.8, r * 2, r * 1.6); }
       const crowded = (this.radio?.mapMarkers?.() ?? []).some((m) => Math.hypot(m.x - p.x, m.z - p.z) < 25);   // radio marker sits here: name goes above

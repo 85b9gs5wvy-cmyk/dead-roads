@@ -67,7 +67,8 @@ export class CheatMenu {
         <div class="row"><button class="b" data-tp="safehouse">Safehouse</button><button class="b" data-tp="outpost">Outpost</button><button class="b" data-tp="gas">Gas station</button></div>
         <div class="row"><button class="b" data-tp="heart">Next Plague Heart</button></div>
         <div class="lbl">Teleport to enterable building</div>
-        <div class="row"><button class="b" data-tp="enter:safehouse">Safehouse door</button><button class="b" data-tp="enter:store">Corner Market</button><button class="b" data-tp="enter:clinic">Clinic</button></div>
+        <div class="row"><button class="b" data-tp="enter:next" title="Each press: the next one – safehouse, market, clinic, garage, gas station, house, Miller Building">Next enterable building ▸</button></div>
+        <div class="row"><button class="b" data-tp="tower:next" title="v1.4 – each press: office tower lobby → its rooftop → apartment tower lobby → its rooftop (the lift gets power)">Teleport to High-Rise / Rooftop ▸</button></div>
       </div></details>
       <div class="foot">F9 or \` to close · cheats are not saved</div>`;
     document.body.appendChild(el);

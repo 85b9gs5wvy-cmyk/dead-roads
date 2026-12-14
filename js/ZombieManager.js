@@ -2,6 +2,7 @@
 //   Idle (wander/shamble) → Investigate (walk/rush to a NoiseEvent) → Chase (line of sight, lunges)
 //   → Attack (damages the player on contact) → Dead (collapses; respawns later out of sight)
 import * as THREE from 'three';
+import { rampHeight } from './FirstPersonController.js';   // v1.3: staircases
 
 export const STATE = { IDLE: 'Idle', INVESTIGATE: 'Investigate', CHASE: 'Chase', ATTACK: 'Attack', DEAD: 'Dead', SLEEP: 'Sleep', SCREAM: 'Scream' };
 
@@ -365,7 +366,7 @@ export class ZombieManager {
       const a = base + side * THREE.MathUtils.degToRad(125);
       const p = new THREE.Vector3(playerPos.x + Math.sin(a) * 3.0, playerPos.y, playerPos.z + Math.cos(a) * 3.0);
       const before = p.clone(); z.pos.copy(p); this.#resolve(z);
-      if (z.pos.distanceTo(before) < 0.3) break;     // spot is free
+      if (z.pos.distanceTo(before) < 0.3 && (this.nav?.lineClear(playerPos, z.pos) ?? true)) break;     // spot is free (and not behind a wall)
     }
     if (z.state === STATE.DEAD) { z.hp = z.cfg.health; z.mixer?.stopAllAction(); z.anim = null; }
     z.hp = Math.max(z.hp, z.cfg.health * 0.7);
@@ -463,7 +464,7 @@ export class ZombieManager {
           if (z.target && Math.random() < 0.4) { z.target = null; z.timer = -2 - Math.random() * 3; }  // pause
           else if (z.timer >= 0) {
             const a = Math.random() * Math.PI * 2, r = 2 + Math.random() * 7;
-            z.target = new THREE.Vector3(z.home.x + Math.cos(a) * r, 0, z.home.z + Math.sin(a) * r);
+            z.target = new THREE.Vector3(z.home.x + Math.cos(a) * r, z.home.y, z.home.z + Math.sin(a) * r);
             z.timer = 0;
           }
         }
@@ -553,7 +554,7 @@ export class ZombieManager {
   }
 
   #investigate(z, pos, rush) {
-    z.target = new THREE.Vector3(pos.x + (Math.random() - 0.5) * 2.5, 0, pos.z + (Math.random() - 0.5) * 2.5);
+    z.target = new THREE.Vector3(pos.x + (Math.random() - 0.5) * 2.5, pos.y ?? 0, pos.z + (Math.random() - 0.5) * 2.5);   // v1.3: keep the floor
     z.rush = rush; z.searchT = 0;
     if (z.state === STATE.INVESTIGATE) { this.#syncAnim(z, 0.3); z.timer = 0; }
     else this.#setState(z, STATE.INVESTIGATE);
@@ -564,9 +565,12 @@ export class ZombieManager {
       if (z.state === STATE.DEAD || z.state === STATE.CHASE || z.state === STATE.ATTACK || z.state === STATE.SCREAM) continue;
       if (z.type === 'screamer' && e.source === 'scream') continue;
       if (this.ignorePlayer && !['siege', 'npc', 'firecracker', 'heart', 'fire'].includes(e.source)) continue;   // Ghost Mode only hides *your* sounds
-      const d = Math.hypot(e.position.x - z.pos.x, e.position.z - z.pos.z);
+      // v1.4: 'floors' sounds (tower elevators) are muffled by every slab in between – a ding on the 4th floor
+      // wakes the 4th floor, not the lobby or the roof. Other sounds keep the v1.3 flat (2-D) hearing.
+      const dy = e.floors ? Math.abs((e.position.y ?? z.pos.y) - z.pos.y) : 0;
+      const d = Math.hypot(e.position.x - z.pos.x, e.position.z - z.pos.z) + Math.max(0, dy - 1.8) * 8;
       if (d > e.radius) continue;
-      if (z.state === STATE.SLEEP) { if (d < CFG.sleeperNoiseDist && e.source !== 'footsteps') this.wake(z); continue; }
+      if (z.state === STATE.SLEEP) { if (d < (e.wake ?? CFG.sleeperNoiseDist) && e.source !== 'footsteps') this.wake(z); continue; }
       const rush = e.loudness >= 0.7 || e.source === 'crash';
       this.#investigate(z, e.position, rush);
     }
@@ -679,10 +683,10 @@ export class ZombieManager {
   /** v1.2: next waypoint toward `target` (cached ~0.35 s); stops and bangs when a closed door is in the way */
   #navigate(z, target, dt) {
     z.navT = (z.navT ?? 0) - dt;
-    const moved = z._navGoal ? Math.hypot(target.x - z._navGoal.x, target.z - z._navGoal.z) : 99;
+    const moved = z._navGoal ? Math.hypot(target.x - z._navGoal.x, target.z - z._navGoal.z) + (Math.abs((target.y ?? 0) - z._navGoal.y) > 1.2 ? 9 : 0) : 99;
     if (z.navT <= 0 || moved > 0.6 || !z._nav) {
       z._nav = this.nav.route(z.pos, target);
-      z._navGoal = (z._navGoal ?? new THREE.Vector3()).set(target.x, 0, target.z);
+      z._navGoal = (z._navGoal ?? new THREE.Vector3()).set(target.x, target.y ?? 0, target.z);
       z.navT = 0.3 + Math.random() * 0.15;
     }
     const r = z._nav;
@@ -738,6 +742,7 @@ export class ZombieManager {
   #resolve(z) {
     const p = z.pos, r = CFG.radius, feet = p.y, head = p.y + 1.7;
     for (const c of this.controller.colliders) {
+      if (c.ramp || c.off) continue;
       if (Math.abs(p.x - c.cx) > c.reach + r || Math.abs(p.z - c.cz) > c.reach + r) continue;
       if (c.top <= feet + CFG.stepHeight || c.bottom >= head) continue;
       _l.set(p.x, (Math.max(feet, c.bottom) + Math.min(head, c.top)) / 2, p.z).applyMatrix4(c.inverse);
@@ -756,6 +761,12 @@ export class ZombieManager {
   #ground(x, z, y) {
     let g = this.heightAt(x, z);
     for (const c of this.controller.colliders) {
+      if (c.off) continue;
+      if (c.ramp) {
+        if (Math.abs(x - c.cx) > c.reach || Math.abs(z - c.cz) > c.reach) continue;
+        const h = rampHeight(c, x, z); if (h <= y + CFG.stepHeight && h > g) g = h;
+        continue;
+      }
       if (c.top > y + CFG.stepHeight || c.top <= g) continue;
       if (Math.abs(x - c.cx) > c.reach || Math.abs(z - c.cz) > c.reach) continue;
       _v.set(x, c.top, z).applyMatrix4(c.inverse);
@@ -772,7 +783,7 @@ export class ZombieManager {
       const a = live[i];
       for (let j = i + 1; j < live.length; j++) {
         const b = live[j], dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, d = Math.hypot(dx, dz), min = CFG.radius * 2;
-        if (d > 0.0001 && d < min) { const k = (min - d) / d / 2; a.pos.x -= dx * k; a.pos.z -= dz * k; b.pos.x += dx * k; b.pos.z += dz * k; }
+        if (d > 0.0001 && d < min && Math.abs(b.pos.y - a.pos.y) < 1.2) { const k = (min - d) / d / 2; a.pos.x -= dx * k; a.pos.z -= dz * k; b.pos.x += dx * k; b.pos.z += dz * k; }
       }
       const dx = player.x - a.pos.x, dz = player.z - a.pos.z, d = Math.hypot(dx, dz), min = CFG.radius + this.controller.radius;
       if (d > 0.0001 && d < min && Math.abs(player.y - a.pos.y) < 1.2) {

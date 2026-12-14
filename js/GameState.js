@@ -11,9 +11,11 @@ export class NoiseEvent {
    * @param {number} [opts.loudness] 0..1, drives HUD meter and whether zombies "rush" (>= 0.7)
    * @param {string} [opts.source]   'footsteps' | 'crash' | 'melee' | 'impact' ...
    */
-  constructor(position, radius, { loudness = Math.min(1, radius / 30), source = 'unknown' } = {}) {
+  constructor(position, radius, { loudness = Math.min(1, radius / 30), source = 'unknown', wake = undefined, floors = false } = {}) {
     this.position = position.clone();
     this.radius = radius;
+    this.floors = floors; // v1.4: muffled by floors (vertical distance counts 8×)
+    this.wake = wake;   // v1.4: sleepers within this distance wake (elevator ding) – default ZombieManager.sleeperNoiseDist
     this.loudness = loudness;
     this.source = source;
     this.time = performance.now() / 1000;

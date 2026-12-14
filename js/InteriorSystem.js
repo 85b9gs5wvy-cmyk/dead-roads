@@ -1,4 +1,5 @@
-// InteriorSystem.js – v1.2 enterable buildings: the safehouse, the Corner Market and the Clinic.
+// InteriorSystem.js – v1.2 enterable buildings: the safehouse, the Corner Market and the Clinic (v1.3: multi-floor,
+// v1.4: high-rise towers – elevator shafts in the nav graph, rooftops count as outdoors, per-floor culling & lights).
 //
 //   • Hinged doors: E / mobile Use opens or closes them (creak). Closed doors are real colliders. Zombies that want
 //     to get through bang on them; each blow splinters the door until it bursts open and jams for a while.
@@ -42,6 +43,97 @@ export const INTERIOR_SPECS = {
     sleepers: [{ x: -4.6, z: -9.8, yaw: 0 }, { x: -1.2, z: -4.25, yaw: 0 }],
     walker: { x: 3.4, z: -6.4 },
     teleport: { x: 0, z: 1.8 },
+  },
+  // ---- v1.3: two-storey buildings (floors = local floor-top heights; stairs = ramp footprint + landings) ----
+  house2: {
+    name: 'Two-Storey House',
+    inner: { x0: -4.34, x1: 4.34, z0: -7.84, z1: -0.16 },
+    roof: { x0: -4.6, x1: 4.6, z0: -8.1, z1: 0.1, y: 6.0 },
+    floors: [0.3, 3.3],
+    door: { hp: 45, c: [1.4, 0], n: [0, 1], w: 1.0 },
+    portals: [{ c: [1.4, 0], n: [0, 1] }],
+    portalsUp: { 1: [{ c: [2.0, -2.0], n: [-1, 0] }, { c: [2.0, -5.8], n: [-1, 0] }] },
+    stairs: { rect: { x0: 3.2, x1: 4.34, z0: -6.2, z1: -1.7 }, bottom: [3.77, -1.0], top: [3.77, -6.9] },
+    light: null,
+    sleepers: [{ x: -3.6, z: -4.4, yaw: Math.PI / 2, f: 0 }, { x: -2.2, z: -3.5, yaw: Math.PI, f: 1 }, { x: -1.8, z: -4.55, yaw: Math.PI, f: 1 }],
+    crates: [{ x: 0.8, z: -0.9, ry: 0.2, f: 1 }, { x: 1.0, z: -7.2, ry: -0.1, f: 1 }],   // high-value supply crates upstairs
+    teleport: { x: 1.4, z: 2.0 },
+  },
+  apartment: {
+    name: 'Miller Building',
+    inner: { x0: -5.72, x1: 5.72, z0: -9.72, z1: -0.28 },
+    roof: { x0: -6, x1: 6, z0: -10, z1: 0, y: 7.0 },
+    floors: [0.15, 3.55],
+    door: { hp: 60, c: [-1.2, 0], n: [0, 1], w: 1.0 },
+    portals: [{ c: [-1.2, 0], n: [0, 1] }, { c: [-3.0, -6.55], n: [0, 1] }],
+    portalsUp: { 1: [{ c: [3.3, -2.2], n: [-1, 0] }, { c: [3.3, -7.6], n: [-1, 0] }, { c: [-1.2, 0], n: [0, 1] }] },
+    stairs: { rect: { x0: 4.5, x1: 5.72, z0: -6.4, z1: -1.6 }, bottom: [5.11, -0.9], top: [5.11, -7.1] },
+    light: { color: 0xfff0d8, intensity: 5, distance: 12, decay: 1.4, kind: 'fluoro', panel: 'LightPanel' },
+    sleepers: [{ x: -4.6, z: -5.6, yaw: Math.PI / 2, f: 0 }, { x: -4.4, z: -4.45, yaw: 0, f: 1 }, { x: -1.0, z: -9.3, yaw: 0, f: 1 }],
+    walker: { x: 1.0, z: -8.4, f: 0 },
+    crates: [{ x: 1.8, z: -1.0, ry: 0.1, f: 1 }, { x: 1.4, z: -5.8, ry: -0.2, f: 1 }],
+    teleport: { x: -1.2, z: 2.2 },
+  },
+  // ---- v1.3: existing POIs, now enterable ----
+  gas: {
+    name: 'Gas Station',
+    inner: { x0: -4.24, x1: 4.24, z0: -6.75, z1: -1.125 },
+    roof: { x0: -4.6, x1: 4.6, z0: -7.1, z1: -0.8, y: 3.3 },
+    door: { hp: 45, c: [3.05, -0.875], n: [0, 1], w: 1.0 },
+    portals: [{ c: [3.05, -0.875], n: [0, 1] }, { c: [3.2, -5.0], n: [0, 1] }],
+    light: null,
+    sleepers: [{ x: -2.4, z: -5.3, yaw: 0 }],
+    crates: [{ x: -2.2, z: -6.2, ry: 0.1 }, { x: -0.6, z: -6.2, ry: -0.15 }],   // fuel / ammo
+    teleport: { x: 3.05, z: 1.4 },
+  },
+  outpost: {
+    name: 'Route 9 Garage',
+    inner: { x0: -2.94, x1: 2.94, z0: -2.44, z1: 2.44 },
+    roof: { x0: -3.1, x1: 3.1, z0: -2.6, z1: 2.6, y: 2.95 },
+    door: { hp: 45, c: [-1.6, 2.5], n: [0, 1], w: 1.0 },
+    portals: [{ c: [-1.6, 2.5], n: [0, 1] }],
+    light: { color: 0xffb066, intensity: 5, distance: 8, decay: 1.6, kind: 'warm', gate: true },   // lit once claimed
+    teleport: { x: -1.6, z: 4.4 },
+  },
+  // ---- v1.4: high-rise towers (tools/build_models_v14.py). Floors = lobby, playable upper floor, rooftop; the storeys in
+  // between are a sealed void. Elevator-only (ElevatorSystem) – the stairs are blocked / a fade "transition" door.
+  apartmentTower: {
+    name: 'Riverside Tower', tower: true,
+    inner: { x0: -6.72, x1: 6.72, z0: -12.72, z1: -0.28 },
+    roof: { x0: -7, x1: 7, z0: -13, z1: 0, y: 13.75 },
+    floors: [0.15, 10.35, 13.75], roofLevel: 2,
+    door: { hp: 60, c: [0, 0], n: [0, 1], w: 1.0 },
+    portals: [{ c: [0, 0], n: [0, 1] }],
+    portalsUp: { 1: [{ c: [-1.2, -8.6], n: [1, 0] }, { c: [1.2, -8.6], n: [1, 0] }, { c: [-4.0, -5.6], n: [0, 1] }, { c: [4.0, -5.6], n: [0, 1] }] },
+    shaft: { x0: -1.2, x1: 1.2, z0: -12.72, z1: -10.4, landing: [0, -9.6] },
+    light: { color: 0xfff0d8, intensity: 5, distance: 14, decay: 1.4, kind: 'fluoro', panel: 'LightPanel', gate: true },   // lit once the breaker is on
+    sleepers: [{ x: -5.6, z: -6.4, yaw: Math.PI / 2, f: 0 }, { x: 5.0, z: -10.6, yaw: Math.PI, f: 0 },
+      { x: -2.4, z: -11.4, yaw: 0, f: 1 }, { x: 0.2, z: -3.4, yaw: Math.PI, f: 1 }, { x: 4.2, z: -2.2, yaw: Math.PI / 2, f: 1 },
+      { x: -2.6, z: -7.0, yaw: Math.PI, f: 2 }],
+    walker: { x: 3.0, z: -7.4, f: 2 },
+    crates: [{ x: 3.6, z: -11.9, ry: 0.1, f: 1 }, { x: 4.8, z: -7.0, ry: -0.2, f: 1 },
+      { x: -2.6, z: -3.6, ry: 0.3, f: 2 }, { x: 2.8, z: -4.4, ry: -0.1, f: 2 }],                 // high-tier: the 4th-floor holdout + the sniper roof
+    teleport: { x: 0, z: 2.2 },
+    roofSpot: { x: 0.0, z: -8.6, f: 2 },
+  },
+  officeTower: {
+    name: 'Meridian Medical Plaza', tower: true,
+    inner: { x0: -7.72, x1: 7.72, z0: -12.72, z1: -0.28 },
+    roof: { x0: -8, x1: 8, z0: -13, z1: 0, y: 21.75 },
+    floors: [0.15, 18.15, 21.75], roofLevel: 2,
+    door: { hp: 70, c: [0, 0], n: [0, 1], w: 1.0 },
+    portals: [{ c: [0, 0], n: [0, 1] }, { c: [-6.0, -9.6], n: [0, 1] }],
+    portalsUp: { 1: [{ c: [-3.0, -6.0], n: [1, 0] }, { c: [3.0, -5.0], n: [1, 0] }] },
+    shaft: { x0: -1.2, x1: 1.2, z0: -12.72, z1: -10.4, landing: [0, -9.6] },
+    light: { color: 0xdcecff, intensity: 6, distance: 15, decay: 1.4, kind: 'fluoro', panel: 'LightPanel', gate: true },
+    sleepers: [{ x: -6.2, z: -2.6, yaw: Math.PI / 2, f: 0 }, { x: 5.6, z: -6.6, yaw: Math.PI, f: 0 },
+      { x: -5.0, z: -7.4, yaw: 0, f: 1 }, { x: 4.4, z: -8.2, yaw: Math.PI / 2, f: 1 }, { x: 0.8, z: -1.6, yaw: Math.PI, f: 1 },
+      { x: -6.4, z: -10.0, yaw: 0, f: 2 }, { x: 1.8, z: -8.4, yaw: Math.PI, f: 2 }, { x: 3.6, z: -0.9, yaw: Math.PI, f: 2 }],
+    walker: { x: -0.6, z: -2.4, f: 2 },
+    crates: [{ x: -6.4, z: -6.8, ry: 0.2, f: 1 },
+      { x: -3.0, z: -5.6, ry: 0.4, f: 2 }, { x: -4.9, z: -3.7, ry: -0.3, f: 2 }, { x: -1.8, z: -3.9, ry: 0.1, f: 2 }],   // the crashed supply drop
+    teleport: { x: 0, z: 2.6 },
+    roofSpot: { x: 0.0, z: -8.6, f: 2 },
   },
 };
 
@@ -99,7 +191,7 @@ export class InteriorSystem extends EventTarget {
     const spec = INTERIOR_SPECS[id]; if (!spec || !root) return null;
     root.updateMatrixWorld(true);
     const inv = root.matrixWorld.clone().invert();
-    const b = { id, spec, root, inv, name: spec.name, obs: [], walk: [], nodes: [], vis: null, door: null, interior: root.getObjectByName('Interior_NoCol'), panels: [] };
+    const b = { id, spec, root, inv, name: spec.name, raw: [], walk: [], levels: [], door: null, interior: root.getObjectByName('Interior_NoCol'), panels: [] };
     // 1) collider boxes -> controller colliders + nav obstacles, then drop the boxes from the scene
     const cols = [];
     root.traverse((o) => { if (o.isMesh && /^Col_/.test(o.parent?.name ?? '') || (o.isMesh && /^Col_/.test(o.name))) cols.push(o); });
@@ -110,16 +202,33 @@ export class InteriorSystem extends EventTarget {
       _m.multiplyMatrices(inv, o.matrixWorld);
       const bb = o.geometry.boundingBox.clone().applyMatrix4(_m);
       const r = { x0: bb.min.x, x1: bb.max.x, z0: bb.min.z, z1: bb.max.z, y0: bb.min.y, y1: bb.max.y };
-      if (/^Col_(floor|deck|step)_/.test(name)) b.walk.push(r);
-      else if (r.y0 < 1.9) b.obs.push(r);               // headers above doorways never block feet
+      if (/^Col_(floor|deck|step|ramp)_/.test(name)) b.walk.push(r);
+      else b.raw.push(r);
     }
     for (const o of cols) o.parent?.remove(o);
     // footprint + hull (local)
-    const all = [...b.obs, ...b.walk];
+    const all = [...b.raw, ...b.walk];
     b.bounds = { x0: Math.min(...all.map((r) => r.x0)), x1: Math.max(...all.map((r) => r.x1)), z0: Math.min(...all.map((r) => r.z0)), z1: Math.max(...all.map((r) => r.z1)) };
     b.hull = { x0: b.bounds.x0 - 1.5, x1: b.bounds.x1 + 1.5, z0: b.bounds.z0 - 1.5, z1: b.bounds.z1 + 1.5 };
-    b.exp = b.obs.map((r) => ({ x0: r.x0 - M, x1: r.x1 + M, z0: r.z0 - M, z1: r.z1 + M }));
-    this.#buildGraph(b);
+    // v1.3: one walk graph per floor. A box blocks a floor if it stands between the floor and head height
+    // (headers over doorways and the slabs overhead don't); the staircase footprint blocks every floor and is
+    // crossed only through its bottom / top landings.
+    const floors = spec.floors ?? [b.walk.find((r) => r.x0 < 0 && r.x1 > 0 && /* main floor slab */ r.y1 < 1.2)?.y1 ?? 0];
+    b.floors = floors;
+    // v1.4: staircases are a list ({ from: lower floor index, rect, bottom, top }); a v1.3 single object links floors 0 ↔ 1
+    b.stairs = floors.length < 2 || !spec.stairs ? [] : (Array.isArray(spec.stairs) ? spec.stairs : [{ from: 0, ...spec.stairs }]);
+    floors.forEach((f, L) => {
+      // (thresholds and kerbs lower than a step don't block; on upper floors only what stands on that floor does)
+      const obs = b.raw.filter((r) => r.y0 < f + 1.6 && r.y1 > (L === 0 ? 0.45 : f + 0.3));
+      const extra = [];
+      for (const st of b.stairs) if (L === st.from || L === st.from + 1) { obs.push({ ...st.rect, y0: 0, y1: 99 }); extra.push(L === st.from ? st.bottom : st.top); }
+      if (spec.shaft) { obs.push({ x0: spec.shaft.x0, x1: spec.shaft.x1, z0: spec.shaft.z0, z1: spec.shaft.z1, y0: 0, y1: 99, shaft: true }); extra.push(spec.shaft.landing); }   // v1.4: lift shaft
+      const lv = { obs, exp: obs.map((r) => ({ x0: r.x0 - M, x1: r.x1 + M, z0: r.z0 - M, z1: r.z1 + M })), nodes: [], vis: null };
+      if (L === 0) for (const p of spec.portals ?? []) for (const s_ of [-0.75, 0.75]) extra.push([p.c[0] + p.n[0] * s_, p.c[1] + p.n[1] * s_]);
+      for (const p of spec.portalsUp?.[L] ?? []) for (const s_ of [-0.75, 0.75]) extra.push([p.c[0] + p.n[0] * s_, p.c[1] + p.n[1] * s_]);
+      this.#buildGraph(lv, extra);
+      b.levels.push(lv);
+    });
     // 2) interior group: no shadows from furniture (cheap), culled by distance
     if (b.interior) b.interior.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = true; } });
     // 3) loot fixtures
@@ -130,8 +239,11 @@ export class InteriorSystem extends EventTarget {
       for (let q = o.parent; q; q = q.parent) if (isLoot(q)) return;      // child meshes of a multi-material fixture
       b.loot.push({ node: o, bias: LOOT_BIAS[m[1]] ?? 'mixed' });
     });
-    // 4) light anchor + flickering panel material
+    // 4) light anchor + flickering panel material (v1.4: per-floor anchors + per-floor interior groups for vertical culling)
     b.anchor = root.getObjectByName('LightAnchor');
+    b.anchors = floors.map((_, L) => root.getObjectByName(`LightAnchor_L${L}`) ?? null);
+    b.levelGroups = floors.map((_, L) => root.getObjectByName(`Interior_L${L}_NoCol`) ?? null);
+    if (!b.levelGroups.some(Boolean)) b.levelGroups = null;
     if (spec.light?.panel) root.traverse((o) => { if (o.isMesh && o.material?.name === spec.light.panel) b.panels.push(o.material); });
     // 5) the door
     const hinge = root.getObjectByName('Door_Hinge');
@@ -172,11 +284,11 @@ export class InteriorSystem extends EventTarget {
   }
 
   /** nav graph: expanded obstacle corners + portal points, with precomputed visibility */
-  #buildGraph(b) {
+  #buildGraph(b, extra = []) {
     const pts = [];
     const free = (x, z) => !b.exp.some((r) => x > r.x0 + EPS && x < r.x1 - EPS && z > r.z0 + EPS && z < r.z1 - EPS);
     for (const r of b.exp) for (const [x, z] of [[r.x0, r.z0], [r.x1, r.z0], [r.x0, r.z1], [r.x1, r.z1]]) if (free(x, z)) pts.push([x, z]);
-    for (const p of b.spec.portals ?? []) for (const s of [-0.75, 0.75]) { const x = p.c[0] + p.n[0] * s, z = p.c[1] + p.n[1] * s; if (free(x, z)) pts.push([x, z]); }
+    for (const [x, z] of extra) if (free(x, z)) pts.push([x, z]);
     // dedupe
     b.nodes = pts.filter((p, i) => pts.findIndex((q) => Math.abs(q[0] - p[0]) < 0.05 && Math.abs(q[1] - p[1]) < 0.05) === i);
     const n = b.nodes.length;
@@ -197,14 +309,30 @@ export class InteriorSystem extends EventTarget {
     return null;
   }
   /** is world point p inside building `id`'s rooms? */
-  isInside(id, p) { const b = this.buildings.find((x) => x.id === id); if (!b) return false; const l = this.#local(b, p); return inRect(b.spec.inner, l.x, l.z); }
-  insideWhich(p) { for (const b of this.buildings) { const l = this.#local(b, p); if (inRect(b.spec.inner, l.x, l.z)) return b; } return null; }
+  isInside(id, p) { const b = this.buildings.find((x) => x.id === id); if (!b) return false; const l = this.#local(b, p); return inRect(b.spec.inner, l.x, l.z) && !this.#onRoof(b, p); }
+  insideWhich(p) { for (const b of this.buildings) { const l = this.#local(b, p); if (inRect(b.spec.inner, l.x, l.z) && !this.#onRoof(b, p)) return b; } return null; }
 
-  /** a save position is fine if it is not inside a wall / furniture of any building */
-  standOk(x, z) {
+  /** v1.3: which floor of building b a point is on (lift: how far above the feet the point is, e.g. eyes) */
+  #levelOf(b, p, lift = 0) {
+    if (b.floors.length < 2) return 0;
+    const ly = (p.y ?? 0) - b.root.position.y - lift;
+    let L = 0; for (let i = 1; i < b.floors.length; i++) if (ly > b.floors[i] - 1.2) L = i;
+    return L;
+  }
+  #onStairs(b, l) { return this.#stairAt(b, l) !== null; }
+  #stairAt(b, l) { for (const st of b.stairs) if (inRect(st.rect, l.x, l.z, 0.05)) return st; return null; }
+  /** v1.4: public floor index of world point p in building b (towers / ElevatorSystem) */
+  levelIn(b, p, lift = 0) { return this.#levelOf(b, p, lift); }
+  /** v1.4: the rooftop of a tower is outdoors (rain, no muffling, no 'inside') */
+  #onRoof(b, p) { return b.spec.roofLevel !== undefined && this.#levelOf(b, p) >= b.spec.roofLevel; }
+
+  /** a save position is fine if it is not inside a wall / furniture of any building (y = feet, for upper floors) */
+  standOk(x, z, y = 0) {
     for (const b of this.buildings) {
       const l = this.#local(b, { x, z }); if (!inRect(b.hull, l.x, l.z)) continue;
-      if (b.obs.some((r) => inRect(r, l.x, l.z, 0.3))) return false;
+      const L = this.#levelOf(b, { y });
+      if (this.#onStairs(b, l)) continue;
+      if (b.levels[L].obs.some((r) => !r.shaft && inRect(r, l.x, l.z, 0.3))) return false;   // (standing in a lift cab is fine)
     }
     return true;
   }
@@ -216,7 +344,7 @@ export class InteriorSystem extends EventTarget {
 
   /** first closed door the polyline crosses: { door, seg } */
   #doorOnPath(b, path, maxSeg = 3) {
-    const d = b.door; if (!d || d.angle > 0.9) return null;
+    const d = b.door; if (!d || d.angle > 0.9) return null;   // doors are on the ground floor
     const A = d.c.x - d.n.z * d.half, Az = d.c.z + d.n.x * d.half, B = d.c.x + d.n.z * d.half, Bz = d.c.z - d.n.x * d.half;
     for (let i = 0; i < Math.min(path.length - 1, maxSeg); i++) {
       if (segsCross(path[i][0], path[i][1], path[i + 1][0], path[i + 1][1], A, Az, B, Bz)) return { door: d, seg: i };
@@ -280,11 +408,32 @@ export class InteriorSystem extends EventTarget {
       if (r < rank) { rank = r; b = c; }
     }
     if (!b) return { point: to, door: null, blocked: false };
-    const s = this.#local(b, from, {}), g = this.#local(b, to, {});
-    const path = this.#plan(b, s, g);
+    const s = this.#local(b, from, {});
+    let g = this.#local(b, to, {});
+    // v1.3: floors – on the stairs keep climbing / descending; on the wrong floor head for the staircase first
+    const ls = this.#levelOf(b, from), lg = this.#levelOf(b, to);
+    if (b.stairs.length) {
+      const on = this.#stairAt(b, s);
+      if (on && (ls === on.from || ls === on.from + 1)) {
+        const end = lg > on.from ? on.top : on.bottom;
+        return { point: this.#toWorld(b, end[0], end[1], from.y ?? 0), door: null, blocked: false };
+      }
+      if (ls !== lg) {
+        const st = ls < lg ? b.stairs.find((q) => q.from === ls) : b.stairs.find((q) => q.from === ls - 1);
+        if (st) {
+          const entry = ls < lg ? st.bottom : st.top, exit = ls < lg ? st.top : st.bottom;
+          if (Math.hypot(s.x - entry[0], s.z - entry[1]) < 0.55) return { point: this.#toWorld(b, exit[0], exit[1], from.y ?? 0), door: null, blocked: false };
+          g = { x: entry[0], z: entry[1] };
+        }
+      }
+    }
+    // v1.4: no stairs between these floors (tower: elevator only) → wait at the lift landing on this floor
+    if (ls !== lg && b.spec.shaft && !b.stairs.some((q) => q.from === Math.min(ls, lg))) g = { x: b.spec.shaft.landing[0], z: b.spec.shaft.landing[1] };
+    const lv = b.levels[ls] ?? b.levels[0];
+    const path = this.#plan(lv, s, g);
     if (!path) return { point: to, door: null, blocked: false };
     let k = 1; if (path.length > 2 && Math.hypot(path[1][0] - s.x, path[1][1] - s.z) < 0.35) k = 2;
-    const hit = this.#doorOnPath(b, path);
+    const hit = ls === 0 ? this.#doorOnPath(b, path) : null;
     if (hit && hit.seg <= k - 1) {
       const d = hit.door;
       const side = (s.x - d.c.x) * d.n.x + (s.z - d.c.z) * d.n.z >= 0 ? 1 : -1;
@@ -299,22 +448,33 @@ export class InteriorSystem extends EventTarget {
 
   /** can an attack from a land on b? (no wall / closed door / big furniture between them) */
   canReach(a, bpos, minH = 0.75) {
+    if (Math.abs((a.y ?? 0) - (bpos.y ?? 0)) > 1.4) return false;      // v1.3: no swiping between floors
+    return this.#lineCheck(a, bpos, minH, 0);
+  }
+
+  #lineCheck(a, bpos, minH, lift) {
     for (const b of this.buildings) {
       const la = this.#local(b, a, {}), lb = this.#local(b, bpos, {});
       if (!inRect(b.hull, la.x, la.z) && !inRect(b.hull, lb.x, lb.z) && !segHitsRect(la.x, la.z, lb.x, lb.z, b.hull)) continue;
+      const La = this.#levelOf(b, a, lift), Lb = this.#levelOf(b, bpos, lift);
+      if (La !== Lb) {                                   // different floors: a slab is in the way unless both are outside
+        const I = b.spec.inner;
+        if (inRect(I, la.x, la.z) || inRect(I, lb.x, lb.z) || segHitsRect(la.x, la.z, lb.x, lb.z, I)) return false;
+        continue;
+      }
       // raw (unexpanded) obstacles taller than a crouch block a swipe
-      for (const r of b.obs) {
+      for (const r of b.levels[La].obs) {
         if (r.y1 - r.y0 < minH) continue;
         if (inRect(r, la.x, la.z) || inRect(r, lb.x, lb.z)) continue;
         if (segHitsRect(la.x, la.z, lb.x, lb.z, r)) return false;
       }
-      if (this.#doorOnPath(b, [[la.x, la.z], [lb.x, lb.z]], 1)) return false;
+      if (La === 0 && this.#doorOnPath(b, [[la.x, la.z], [lb.x, lb.z]], 1)) return false;
     }
     return true;
   }
 
-  /** clear line from the eye to something you want to use (walls & closed doors block; counters/tables don't) */
-  lineClear(eye, point) { return this.canReach(eye, point, 1.2); }
+  /** clear line from the eye to something you want to use / see (walls, floors & closed doors block; counters don't) */
+  lineClear(eye, point) { return this.#lineCheck(eye, point, 1.2, 0.8); }
 
   // ======================================================================== doors
   #setOpen(d, open, by = 'player') {
@@ -416,7 +576,7 @@ export class InteriorSystem extends EventTarget {
     const b = driving ? null : this.insideWhich(p);
     if (b !== this.inside) {
       this.inside = b;
-      if (b && !b.spec.light && !this._hinted.has(b.id)) {
+      if (b && (!b.spec.light || (b.spec.light.gate && !this.gates?.[b.id]?.())) && !this._hinted.has(b.id)) {
         this._hinted.add(b.id);
         if (!this.flashlightOn?.()) this.hud.toast(`It's pitch black in here — ${this.touch ? 'tap the torch button' : 'press F for the flashlight'}`);
       }
@@ -432,8 +592,16 @@ export class InteriorSystem extends EventTarget {
       const dx = Math.max(c.bounds.x0 - l.x, 0, l.x - c.bounds.x1), dz = Math.max(c.bounds.z0 - l.z, 0, l.z - c.bounds.z1);
       const d = Math.hypot(dx, dz);
       const near = d < CULL || c === b;
-      if (c.interior && c.interior.visible !== near) c.interior.visible = near;
-      if (near && c.spec.light && c.anchor && (c === b ? -1 : d) < lightD) { lightD = c === b ? -1 : d; lightB = c; }
+      let anchor = c.anchor;
+      if (c.levelGroups) {          // v1.4 towers: only the floor you're on (or the lobby + the floor seen from the street)
+        const pl = this.#levelOf(c, p), out = !inRect(c.spec.inner, l.x, l.z), roof = c.spec.roofLevel ?? 99;
+        c.levelGroups.forEach((g, L) => { if (!g) return; const v = near && (L === pl || (out && pl === 0 && L < roof)); if (g.visible !== v) g.visible = v; });
+        if (c.interior && !c.interior.visible) c.interior.visible = true;
+        anchor = pl >= roof ? null : (c.anchors?.[pl] ?? c.anchor);
+      } else if (c.interior && c.interior.visible !== near) c.interior.visible = near;
+      c._anchor = anchor;
+      const lit = c.spec.light && anchor && (!c.spec.light.gate || !!this.gates?.[c.id]?.());
+      if (near && lit && (c === b ? -1 : d) < lightD) { lightD = c === b ? -1 : d; lightB = c; }
     }
     this.#updateLight(lightB, dt);
   }
@@ -442,9 +610,10 @@ export class InteriorSystem extends EventTarget {
     const L = this.light;
     if (!b) { if (L.visible) L.visible = false; return; }
     const s = b.spec.light;
-    if (!L.visible || this._lightB !== b) {
+    const anchor = b._anchor ?? b.anchor;
+    if (!L.visible || this._lightB !== b || this._lightA !== anchor) {
       L.visible = true; L.color.setHex(s.color); L.distance = s.distance; L.decay = s.decay;
-      b.anchor.getWorldPosition(L.position); this._lightB = b; this._fl = { t: 0, off: 0, level: 1 };
+      anchor.getWorldPosition(L.position); this._lightB = b; this._lightA = anchor; this._fl = { t: 0, off: 0, level: 1 };
     }
     const f = this._fl; f.t += dt;
     let level = 1;
@@ -501,15 +670,25 @@ export class InteriorSystem extends EventTarget {
   /** world spots for sleepers / walkers in building `id` */
   spawns(id) {
     const b = this.buildings.find((x) => x.id === id); if (!b) return { sleepers: [], walker: null };
-    const ry = b.root.rotation.y, F = b.walk.find((r) => r.x0 < 0 && r.x1 > 0)?.y1 ?? 0;
-    const sleepers = (b.spec.sleepers ?? []).map((s) => ({ pos: this.#toWorld(b, s.x, s.z, F), yaw: s.yaw + ry }));
-    const walker = b.spec.walker ? this.#toWorld(b, b.spec.walker.x, b.spec.walker.z, F) : null;
+    const ry = b.root.rotation.y, F = (f = 0) => b.floors[f] ?? b.floors[0];   // v1.3: s.f = floor index
+    const sleepers = (b.spec.sleepers ?? []).map((s) => ({ pos: this.#toWorld(b, s.x, s.z, F(s.f)), yaw: s.yaw + ry }));
+    const walker = b.spec.walker ? this.#toWorld(b, b.spec.walker.x, b.spec.walker.z, F(b.spec.walker.f)) : null;
     return { sleepers, walker };
   }
 
+  /** v1.3: supply-crate spots inside building `id` (world pos + yaw) – main.js drops supply_crate.glb there */
+  crateSpots(id) {
+    const b = this.buildings.find((x) => x.id === id); if (!b) return [];
+    return (b.spec.crates ?? []).map((c) => ({ pos: this.#toWorld(b, c.x, c.z, b.floors[c.f ?? 0] ?? 0), yaw: b.root.rotation.y + (c.ry ?? 0) }));
+  }
+
   /** cheat teleport: just outside the front door, facing it (controller yaw: forward = (−sin, −cos)) */
-  teleportSpot(id) {
+  teleportSpot(id, roof = false) {
     const b = this.buildings.find((x) => x.id === id); if (!b) return null;
+    if (roof && b.spec.roofSpot) {   // v1.4: a tower's rooftop, looking out over the parapet (front)
+      const r = b.spec.roofSpot, pos = this.#toWorld(b, r.x, r.z, b.floors[r.f] + 0.05), ahead = this.#toWorld(b, r.x, 0);
+      return { pos, yaw: Math.atan2(-(ahead.x - pos.x), -(ahead.z - pos.z)), name: `${b.name} rooftop`, roof: true };
+    }
     const t = b.spec.teleport;
     const pos = this.#toWorld(b, t.x, t.z);
     const door = b.door ? b.door.world : b.center;

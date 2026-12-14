@@ -96,7 +96,8 @@ export class Environment {
       for (let x = fine; x <= limit; x += coarseStep) v.push(x);
       return v;
     };
-    const xs = axis(420, 52, 1, 5), zs = axis(420, 225, 1.5, 5);   // v1.1: fine grid over the whole district
+    const xs = axis(420, 92, 1.25, 5);   // v1.4: fine grid over the district and downtown
+    const zs = []; for (let z = -420; z < -225; z += 5) zs.push(z); for (let z = -225; z < 268; z += 1.5) zs.push(z); for (let z = 268; z <= 420; z += 5) zs.push(z);
     const nx = xs.length, nz = zs.length;
     const pos = new Float32Array(nx * nz * 3), uv = new Float32Array(nx * nz * 2), col = new Float32Array(nx * nz * 3);
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
@@ -159,10 +160,7 @@ export class Environment {
   }
 
   #streets() {
-    const A = CITY.AVENUE;
-    const rects = [{ ...A }];
-    for (const s of CITY.STREETS) rects.push({ x0: s.x0, x1: A.x0, z0: s.z - s.half, z1: s.z + s.half }, { x0: A.x1, x1: s.x1, z0: s.z - s.half, z1: s.z + s.half });
-    for (const a of CITY.ALLEYS) rects.push({ ...a });
+    const rects = CITY.roadRects();   // v1.4: all avenues, streets and alleys
     const mat = this.#mat(this.tex.asphalt, { bumpScale: 1.0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
     const road = new THREE.Mesh(this.#quads(rects, () => CITY.ROAD_LIFT), mat);
     road.receiveShadow = true; road.name = 'Road';
@@ -172,19 +170,8 @@ export class Environment {
 
   /** raised concrete sidewalks with curb faces (15 cm) */
   #sidewalks() {
-    const A = CITY.AVENUE, W = CITY.SIDEWALK, H = CITY.CURB;
-    const strips = [];
-    // avenue sidewalks, interrupted by the cross streets
-    const cuts = CITY.STREETS.map((s) => [s.z - s.half, s.z + s.half]).sort((a, b) => b[0] - a[0]);
-    for (const side of [-1, 1]) {
-      let top = A.z1;
-      for (const [c0, c1] of cuts) { strips.push({ x0: side < 0 ? A.x0 - W : A.x1, x1: side < 0 ? A.x0 : A.x1 + W, z0: c1, z1: top }); top = c0; }
-      strips.push({ x0: side < 0 ? A.x0 - W : A.x1, x1: side < 0 ? A.x0 : A.x1 + W, z0: A.z0, z1: top });
-    }
-    for (const s of CITY.STREETS) for (const xs of [-1, 1]) for (const zs of [-1, 1]) {
-      const z0 = zs < 0 ? s.z - s.half - W : s.z + s.half, z1 = zs < 0 ? s.z - s.half : s.z + s.half + W;
-      strips.push(xs < 0 ? { x0: s.x0, x1: A.x0 - W, z0, z1 } : { x0: A.x1 + W, x1: s.x1, z0, z1 });
-    }
+    const H = CITY.CURB;
+    const strips = CITY.sidewalkRects().map((r) => ({ ...r }));   // v1.4: generic (every avenue and street)
     const pos = [], uv = [], idx = [];
     const quad = (pts, uvs) => { const n = pos.length / 3; pts.forEach((p) => pos.push(...p)); uvs.forEach((u) => uv.push(...u)); idx.push(n, n + 1, n + 2, n, n + 2, n + 3); };
     const T = 2.0;
@@ -209,7 +196,7 @@ export class Environment {
 
   /** lane lines, centre lines, stop lines and zebra crosswalks – one merged, vertex-coloured mesh */
   #markings() {
-    const A = CITY.AVENUE, pos = [], col = [], idx = [];
+    const pos = [], col = [], idx = [];
     const Y = CITY.ROAD_LIFT + 0.012;
     const WHITE = [0.78, 0.77, 0.72], YELLOW = [0.78, 0.6, 0.16];
     const rect = (x0, x1, z0, z1, c, worn = 0.25) => {
@@ -219,21 +206,25 @@ export class Environment {
     };
     const inCross = (z, m = 0) => CITY.STREETS.some((s) => Math.abs(z - s.z) < s.half + CITY.SIDEWALK + m);
     // avenue: double yellow centre line, dashed white lane lines
-    for (let z = A.z0 + 2; z < A.z1 - 2; z += 9) {
-      if (inCross(z, 1) || inCross(z + 3, 1)) continue;
-      for (const x of [-0.18, 0.06]) rect(x, x + 0.12, z, z + 9.01, YELLOW, 0.35);
-      for (const x of [-3.66, 3.54]) rect(x, x + 0.12, z, z + 3, WHITE);
+    for (const A of CITY.AVENUES) {
+      const cx = (A.x0 + A.x1) / 2, four = A === CITY.AVENUE;
+      for (let z = A.z0 + 2; z < A.z1 - 2; z += 9) {
+        if (inCross(z, 1) || inCross(z + 3, 1) || inCross(z + 9, 1)) continue;
+        for (const x of [-0.18, 0.06]) rect(cx + x, cx + x + 0.12, z, z + 9.01, YELLOW, 0.35);
+        if (four) for (const x of [-3.66, 3.54]) rect(x, x + 0.12, z, z + 3, WHITE);
+      }
     }
+    const inAve = (x) => CITY.AVENUES.some((A) => x > A.x0 - CITY.SIDEWALK - 1 && x < A.x1 + CITY.SIDEWALK + 1);
     // cross streets: dashed yellow centre line
     for (const s of CITY.STREETS) for (let x = s.x0 + 2; x < s.x1 - 2; x += 6) {
-      if (Math.abs(x) < A.x1 + CITY.SIDEWALK + 1 || Math.abs(x + 3) < A.x1 + CITY.SIDEWALK + 1) continue;
+      if (inAve(x) || inAve(x + 3)) continue;
       rect(x, x + 3, s.z - 0.06, s.z + 0.06, YELLOW, 0.4);
     }
     // zebra crosswalks + stop lines
     for (const c of CITY.crosswalks()) {
       if (c.across === 'x') {
         for (let x = c.x0 + 0.4; x < c.x1 - 0.4; x += 1.1) rect(x, x + 0.55, c.z0 + 0.3, c.z1 - 0.3, WHITE, 0.45);
-        const stopZ = c.z0 < 0 && c.z1 <= CITY.STREETS.find((s) => Math.abs(s.z - (c.z0 + c.z1) / 2) < 12).z ? c.z0 - 0.6 : c.z1 + 0.25;
+        const stopZ = c.side < 0 ? c.z0 - 0.6 : c.z1 + 0.25;
         rect(c.x0 + 0.2, c.x1 - 0.2, stopZ, stopZ + 0.35, WHITE, 0.4);
       } else {
         for (let z = c.z0 + 0.4; z < c.z1 - 0.4; z += 1.1) rect(c.x0 + 0.3, c.x1 - 0.3, z, z + 0.55, WHITE, 0.45);
@@ -366,13 +357,14 @@ export class Environment {
 
   /** distant city skyline outside the district – silhouettes in the fog (one draw call) */
   #skyline() {
-    const r = rng(311), D = CITY.DISTRICT;
+    const r = rng(311), D = CITY.BOUNDS;
     const boxes = [];
-    for (let i = 0; i < 160; i++) {
+    for (let i = 0; i < 200; i++) {
       const side = r() < 0.5 ? -1 : 1, alongX = r() < 0.35;
       let x, z;
-      if (alongX) { x = (r() - 0.5) * 360; z = side < 0 ? D.z0 - 25 - r() * 120 : D.z1 + 25 + r() * 120; }
+      if (alongX) { x = (r() - 0.5) * 400; z = side < 0 ? D.z0 - 25 - r() * 120 : D.z1 + 25 + r() * 120; }
       else { x = side * (D.x1 + 30 + r() ** 0.7 * 150); z = D.z0 - 60 + r() * (D.z1 - D.z0 + 120); }
+      if (CITY.cityMask(x, z, 40) > 0) { i--; continue; }   // v1.4: never inside (or hugging) the playable city
       const w = 10 + r() * 22, d = 10 + r() * 22, h = 12 + r() ** 1.6 * 60;
       boxes.push([x, z, w, d, h]);
     }
@@ -467,6 +459,7 @@ export class Environment {
     while (placed < count && tries < count * 40) {
       tries++;
       const x = (r() < 0.5 ? -1 : 1) * (75 + r() ** 0.7 * 200), z = (r() - 0.5) * 560;   // v1.1: out past the city edge
+      if (CITY.cityMask(x, z, 20) > 0) continue;                                            // v1.4: not in downtown
       if (fbm2D(x * 0.018, z * 0.018, 3, 5) < 0.47) continue; // forest patches
       const sc = 0.8 + r() * 0.9;
       p.set(x, terrainHeight(x, z) - 0.3, z); q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r() * 6.28); s.set(sc, sc * (0.85 + r() * 0.4), sc);
@@ -618,7 +611,7 @@ export class Environment {
     const c = new THREE.Color(), green = new THREE.Color(0x6f7a3a), straw = new THREE.Color(0xa89a62), brown = new THREE.Color(0x6b5a3a);
     // v1.1: lots, back yards and the fields just outside the district; never on the street or inside buildings
     for (const sl of CITY.buildingSlots()) { const q = CITY.slotRect(sl); excl.push({ x0: q.x0 - 0.2, x1: q.x1 + 0.2, z0: q.z0 - 0.2, z1: q.z1 + 0.2 }); }
-    const D = CITY.DISTRICT;
+    const D = CITY.BOUNDS;
     let placed = 0, tries = 0;
     while (placed < count && tries < count * 25) {
       tries++;

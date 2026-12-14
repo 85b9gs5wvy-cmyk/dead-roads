@@ -1,4 +1,4 @@
-// CityLayout.js – v1.1 Urban City District: the single source of truth for streets, sidewalks, alleys, lots and
+// CityLayout.js – v1.1 Urban City District (v1.4: + the dense downtown core to the north): the single source of truth for streets, sidewalks, alleys, lots and
 // building slots. Pure data + helpers (no Three.js) so the terrain, the props, the tactical map, zombie spawning
 // and save validation all agree on exactly the same layout.
 //
@@ -8,26 +8,47 @@
 //   Rear alleys      x ∈ ±[26, 30] behind the avenue blocks, side alleys cut through to the avenue
 //   Sidewalks        3 m, raised 15 cm (CURB); lots and building floors at street level 0
 //   District edge    |x| ≤ 45, z ∈ [−206, 62] – Jersey barriers at every street end, invisible walls behind
+//   v1.4 Downtown    |x| ≤ 82, z ∈ [62, 250]: Main Avenue runs on north, West / East Avenue at x = ∓60,
+//                    Center / Union / Harbor Street at z = 70 / 140 / 210, mid-block cut-throughs, parked wrecks,
+//                    the office tower (Main & Center) and the apartment tower (Main & Union)
 
 export const CURB = 0.15, ROAD_LIFT = 0.03, SIDEWALK = 3;
-export const DISTRICT = { x0: -45, x1: 45, z0: -206, z1: 62 };
-export const AVENUE = { name: 'Main Avenue', x0: -7.2, x1: 7.2, z0: -206, z1: 62 };
+export const DISTRICT = { x0: -45, x1: 45, z0: -206, z1: 62 };          // the original v1.1 district (south)
+// v1.4: the dense downtown core north of the district (towers, three avenues, three cross streets)
+export const DOWNTOWN = { x0: -82, x1: 82, z0: 62, z1: 250 };
+export const ZONES = [DISTRICT, DOWNTOWN];                                 // the playable city = union of these
+export const BOUNDS = { x0: -82, x1: 82, z0: -206, z1: 250 };             // bounding box of the union
+export const AVENUE = { name: 'Main Avenue', x0: -7.2, x1: 7.2, z0: -206, z1: 250 };
+export const AVENUES = [
+  AVENUE,
+  { name: 'West Avenue', x0: -65, x1: -55, z0: 65.5, z1: 250, lanes: 2 },
+  { name: 'East Avenue', x0: 55, x1: 65, z0: 65.5, z1: 250, lanes: 2 },
+];
 export const STREETS = [
   { name: '1st Street', z: 6, half: 4.5, x0: -45, x1: 45 },
   { name: 'Mill Street', z: -132, half: 4.5, x0: -45, x1: 45 },
+  { name: 'Center Street', z: 70, half: 4.5, x0: -82, x1: 82 },
+  { name: 'Union Street', z: 140, half: 4.5, x0: -82, x1: 82 },
+  { name: 'Harbor Street', z: 210, half: 4.5, x0: -82, x1: 82 },
 ];
 const STREET_SW = STREETS.map((s) => ({ z0: s.z - s.half - SIDEWALK, z1: s.z + s.half + SIDEWALK }));   // street + its sidewalks
+/** downtown block bands between the cross streets (z ranges where buildings stand) */
+export const DT_BANDS = [[77.5, 132.5], [147.5, 202.5], [217.5, 247]];
 
 // alleys (asphalt, no sidewalks). side alleys connect the avenue sidewalk to the rear alleys
 export const ALLEYS = [
-  { name: 'West Alley', x0: -30, x1: -26, z0: -206, z1: 62 },
-  { name: 'East Alley', x0: 26, x1: 30, z0: -206, z1: 62 },
+  { name: 'West Alley', x0: -30, x1: -26, z0: -206, z1: 250 },
+  { name: 'East Alley', x0: 26, x1: 30, z0: -206, z1: 250 },
   // west side cut-throughs
   { x0: -26, x1: -10.2, z0: 34, z1: 38 }, { x0: -26, x1: -10.2, z0: -60, z1: -56 }, { x0: -26, x1: -10.2, z0: -100, z1: -96 }, { x0: -26, x1: -10.2, z0: -185, z1: -181 },
   // east side cut-throughs
   { x0: 10.2, x1: 26, z0: 34, z1: 38 }, { x0: 10.2, x1: 26, z0: -30, z1: -26 }, { x0: 10.2, x1: 26, z0: -110, z1: -106 }, { x0: 10.2, x1: 26, z0: -160, z1: -156 },
   // the depot's back lane runs out to the edge of the district
   { name: 'Depot Lane', x0: 26, x1: 44, z0: -74, z1: -70 },
+  // v1.4 downtown mid-block cut-throughs: Main Avenue ↔ rear alleys ↔ West / East Avenue
+  ...[[103, 107], [173, 177]].flatMap(([z0, z1]) => [
+    { x0: -26, x1: -10.2, z0, z1 }, { x0: 10.2, x1: 26, z0, z1 }, { x0: -52, x1: -30, z0, z1 }, { x0: 30, x1: 52, z0, z1 }]),
+  { name: 'Harbor Lane', x0: -52, x1: -30, z0: 236, z1: 240 }, { x0: 30, x1: 52, z0: 230, z1: 234 },
 ];
 
 // open lots (no buildings): POIs and Plague Heart clearings
@@ -40,6 +61,12 @@ export const LOTS = {
   // v1.2 enterable scavenge buildings (front rows, facing the avenue)
   store:     { x0: 10.2, x1: 22, z0: -14.5, z1: -1.5 },
   clinic:    { x0: -23, x1: -10.2, z0: -78.5, z1: -60 },
+  // v1.3 two-storey buildings
+  house2:    { x0: 10.2, x1: 24, z0: -46, z1: -32 },
+  apartment: { x0: -23, x1: -10.2, z0: -50, z1: -34 },
+  // v1.4 high-rise towers on downtown corners (small plazas around them)
+  officeTower:    { x0: 10.2, x1: 26, z0: 77.5, z1: 100 },
+  apartmentTower: { x0: -26, x1: -10.2, z0: 147.5, z1: 170 },
 };
 
 /**
@@ -50,19 +77,70 @@ export const ENTERABLE = {
   safehouse: { model: 'safehouse', name: 'Safehouse', x: -19, z: -9, ry: Math.PI / 2 },
   store:     { model: 'corner_store', name: 'Corner Market', x: 10.2, z: -8, ry: -Math.PI / 2 },
   clinic:    { model: 'clinic_interior', name: 'Clinic', x: -10.2, z: -71, ry: Math.PI / 2 },
+  // v1.3: the house sits 2 m back from the sidewalk behind a little front yard; the apartment's balcony overhangs it
+  house2:    { model: 'house_2story', name: 'Two-Storey House', x: 12.2, z: -39, ry: -Math.PI / 2 },
+  apartment: { model: 'apartment_2story', name: 'Miller Building', x: -10.2, z: -42, ry: Math.PI / 2 },
+  // v1.4 high-rises: front wall 1.5 m behind the sidewalk (entry plaza)
+  officeTower:    { model: 'office_tower', name: 'Meridian Medical Plaza', x: 11.7, z: 88.75, ry: -Math.PI / 2, tower: true },
+  apartmentTower: { model: 'apartment_tower', name: 'Riverside Tower', x: -11.7, z: 158.75, ry: Math.PI / 2, tower: true },
 };
 
 const inR = (r, x, z, pad = 0) => x > r.x0 - pad && x < r.x1 + pad && z > r.z0 - pad && z < r.z1 + pad;
+const inRi = (r, x, z) => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1;
 const overlapZ = (a0, a1, b0, b1) => a0 < b1 && b0 < a1;
+
+/** v1.4: inside the playable city (union of zones); pad > 0 grows, pad < 0 shrinks */
+export function inCity(x, z, pad = 0) { return ZONES.some((r) => inR(r, x, z, pad)); }
+
+const streetRect = (s) => ({ x0: s.x0, x1: s.x1, z0: s.z - s.half, z1: s.z + s.half });
+const avenueBands = (a) => [{ x0: a.x0 - SIDEWALK, x1: a.x0, z0: a.z0, z1: a.z1 }, { x0: a.x1, x1: a.x1 + SIDEWALK, z0: a.z0, z1: a.z1 }];
+const streetBands = (s) => [{ x0: s.x0, x1: s.x1, z0: s.z - s.half - SIDEWALK, z1: s.z - s.half }, { x0: s.x0, x1: s.x1, z0: s.z + s.half, z1: s.z + s.half + SIDEWALK }];
+
+/** subtract rect b from every rect in list (axis-aligned; up to 4 pieces each) */
+function subtract(list, b) {
+  const out = [];
+  for (const a of list) {
+    if (!(a.x0 < b.x1 && b.x0 < a.x1 && a.z0 < b.z1 && b.z0 < a.z1)) { out.push(a); continue; }
+    if (a.z0 < b.z0) out.push({ ...a, z1: b.z0 });
+    if (a.z1 > b.z1) out.push({ ...a, z0: b.z1 });
+    const z0 = Math.max(a.z0, b.z0), z1 = Math.min(a.z1, b.z1);
+    if (a.x0 < b.x0) out.push({ ...a, x1: b.x0, z0, z1 });
+    if (a.x1 > b.x1) out.push({ ...a, x0: b.x1, z0, z1 });
+  }
+  return out.filter((r) => r.x1 - r.x0 > 0.01 && r.z1 - r.z0 > 0.01);
+}
+
+/** v1.4: asphalt rects – avenues, cross streets (cut around the avenues) and alleys */
+export function roadRects() {
+  const out = AVENUES.map((a) => ({ x0: a.x0, x1: a.x1, z0: a.z0, z1: a.z1 }));
+  for (const s of STREETS) { let p = [streetRect(s)]; for (const a of AVENUES) p = subtract(p, a); out.push(...p); }
+  for (const a of ALLEYS) out.push({ x0: a.x0, x1: a.x1, z0: a.z0, z1: a.z1 });
+  return out;
+}
+
+/** v1.4: raised sidewalk strips – avenue sidewalks cut by the streets, street sidewalks cut by the avenues */
+let _sw = null;
+export function sidewalkRects() {
+  if (_sw) return _sw;
+  const roads = [...AVENUES, ...STREETS.map(streetRect)];
+  const out = [];
+  for (const a of AVENUES) { let p = avenueBands(a); for (const r of roads) p = subtract(p, r); out.push(...p); }
+  for (const s of STREETS) {
+    let p = streetBands(s);
+    for (const r of roads) p = subtract(p, r);
+    for (const a of AVENUES) for (const b of avenueBands(a)) p = subtract(p, b);
+    out.push(...p);
+  }
+  return (_sw = out);
+}
 
 /** 'street' | 'alley' | 'sidewalk' | 'lot' | 'outside' */
 export function surfaceAt(x, z) {
-  if (x < DISTRICT.x0 - 0.5 || x > DISTRICT.x1 + 0.5 || z < DISTRICT.z0 - 0.5 || z > DISTRICT.z1 + 0.5) return 'outside';
-  const ax = Math.abs(x);
-  if (ax <= AVENUE.x1 && z >= AVENUE.z0 && z <= AVENUE.z1) return 'street';
+  if (!inCity(x, z, 0.5)) return 'outside';
+  for (const a of AVENUES) if (inRi(a, x, z)) return 'street';
   for (const s of STREETS) if (Math.abs(z - s.z) <= s.half && x >= s.x0 && x <= s.x1) return 'street';
   for (const a of ALLEYS) if (inR(a, x, z)) return 'alley';
-  if (ax <= AVENUE.x1 + SIDEWALK && z >= AVENUE.z0 && z <= AVENUE.z1) return 'sidewalk';
+  for (const a of AVENUES) if (x >= a.x0 - SIDEWALK && x <= a.x1 + SIDEWALK && z >= a.z0 && z <= a.z1) return 'sidewalk';
   for (const s of STREETS) if (Math.abs(z - s.z) <= s.half + SIDEWALK && x >= s.x0 && x <= s.x1) return 'sidewalk';
   return 'lot';
 }
@@ -73,10 +151,14 @@ export function surfaceLift(x, z) {
   return s === 'sidewalk' ? CURB : s === 'street' || s === 'alley' ? ROAD_LIFT : 0;
 }
 
-/** 1 inside the district (flat city ground), easing to 0 out in the hills */
+/** 1 inside the city (flat ground), easing to 0 out in the hills */
 export function cityMask(x, z, margin = 14) {
-  const dx = Math.max(0, DISTRICT.x0 - x, x - DISTRICT.x1), dz = Math.max(0, DISTRICT.z0 - z, z - DISTRICT.z1);
-  const d = Math.hypot(dx, dz);
+  let d = Infinity;
+  for (const Z of ZONES) {
+    const dx = Math.max(0, Z.x0 - x, x - Z.x1), dz = Math.max(0, Z.z0 - z, z - Z.z1);
+    d = Math.min(d, Math.hypot(dx, dz));
+    if (d === 0) return 1;
+  }
   const t = Math.min(1, d / margin);
   return 1 - t * t * (3 - 2 * t);
 }
@@ -91,16 +173,26 @@ let _slots = null;
 export function buildingSlots() {
   if (_slots) return _slots;
   const out = [];
-  const segs = [[STREET_SW[0].z1, AVENUE.z1 - 3], [STREET_SW[1].z1, STREET_SW[0].z0], [AVENUE.z0 + 3, STREET_SW[1].z0]];   // [z0, z1]
+  const OLD = [[STREET_SW[0].z1, 59], [STREET_SW[1].z1, STREET_SW[0].z0], [AVENUE.z0 + 3, STREET_SW[1].z0]];   // [z0, z1] – v1.1 district
+  const cut = (x0, x1) => ALLEYS.filter((a) => a.x0 >= x0 - 0.01 && a.x1 <= x1 + 0.01 && a.z1 - a.z0 < 30);
   const rows = [
-    { side: -1, front: -10.2, row: 'front', obstacles: [LOTS.safehouse, LOTS.gas, LOTS.clinic, ...ALLEYS.filter((a) => a.x1 <= -10.2 && a.x0 >= -26)] },
-    { side: 1, front: 10.2, row: 'front', obstacles: [LOTS.depot, LOTS.farHeart, LOTS.store, ...ALLEYS.filter((a) => a.x0 >= 10.2 && a.x1 <= 26)] },
-    { side: -1, front: -30, row: 'back', obstacles: [LOTS.gasHeart, LOTS.gas] },
-    { side: 1, front: 30, row: 'back', obstacles: [ALLEYS.find((a) => a.name === 'Depot Lane')] },
+    { side: -1, front: -10.2, row: 'front', segs: OLD, obstacles: [LOTS.safehouse, LOTS.gas, LOTS.clinic, LOTS.apartment, ...ALLEYS.filter((a) => a.x1 <= -10.2 && a.x0 >= -26 && a.z1 < 62)] },
+    { side: 1, front: 10.2, row: 'front', segs: OLD, obstacles: [LOTS.depot, LOTS.farHeart, LOTS.store, LOTS.house2, ...ALLEYS.filter((a) => a.x0 >= 10.2 && a.x1 <= 26 && a.z1 < 62)] },
+    { side: -1, front: -30, row: 'back', segs: OLD, obstacles: [LOTS.gasHeart, LOTS.gas] },
+    { side: 1, front: 30, row: 'back', segs: OLD, obstacles: [ALLEYS.find((a) => a.name === 'Depot Lane')] },
+    // v1.4 downtown rows (appended after the old ones so the v1.1 slots keep their order and tints)
+    { side: -1, front: -10.2, row: 'front', segs: DT_BANDS, obstacles: [LOTS.apartmentTower, ...cut(-26, -10.2)], dt: true },
+    { side: 1, front: 10.2, row: 'front', segs: DT_BANDS, obstacles: [LOTS.officeTower, ...cut(10.2, 26)], dt: true },
+    { side: -1, front: -30, row: 'back', segs: DT_BANDS, obstacles: cut(-52, -30), dt: true },
+    { side: 1, front: 30, row: 'back', segs: DT_BANDS, obstacles: cut(30, 52), dt: true },
+    { side: 1, front: -52, row: 'front', segs: DT_BANDS, obstacles: cut(-52, -30), dt: true },    // West Avenue, east side
+    { side: -1, front: 52, row: 'front', segs: DT_BANDS, obstacles: cut(30, 52), dt: true },      // East Avenue, west side
+    { side: -1, front: -68, row: 'front', segs: DT_BANDS, obstacles: [], dt: true },               // West Avenue, west side
+    { side: 1, front: 68, row: 'front', segs: DT_BANDS, obstacles: [], dt: true },                 // East Avenue, east side
   ];
   for (const r of rows) {
     const obs = r.obstacles.map((o) => ({ z0: o.z0, z1: o.z1 })).sort((a, b) => b.z1 - a.z1);
-    for (const [z0, z1] of segs) {
+    for (const [z0, z1] of r.segs) {
       let top = z1;
       while (top - z0 > 5.5) {
         let w = Math.min(10, top - z0);
@@ -111,8 +203,10 @@ export function buildingSlots() {
           else { top = hit.z0; continue; }
         }
         const zc = top - w / 2;
-        // facade faces the avenue / alley: west rows face +x, east rows face −x
-        out.push({ x: r.front, z: zc, ry: r.side < 0 ? Math.PI / 2 : -Math.PI / 2, w, d: 10, row: r.row, side: r.side });
+        // facade faces its street: side −1 rows face +x, side +1 rows face −x
+        const s = { x: r.front, z: zc, ry: r.side < 0 ? Math.PI / 2 : -Math.PI / 2, w, d: 10, row: r.row, side: r.side };
+        if (r.dt) s.dt = true;
+        out.push(s);
         top -= w;
       }
     }
@@ -138,8 +232,9 @@ let _walk = null;
 export function walkablePoints() {
   if (_walk) return _walk;
   _walk = [];
-  for (let x = DISTRICT.x0 + 1; x <= DISTRICT.x1 - 1; x += 2.5) {
-    for (let z = DISTRICT.z0 + 1; z <= DISTRICT.z1 - 1; z += 2.5) {
+  for (let x = BOUNDS.x0 + 1; x <= BOUNDS.x1 - 1; x += 2.5) {
+    for (let z = BOUNDS.z0 + 1; z <= BOUNDS.z1 - 1; z += 2.5) {
+      if (!inCity(x, z, -1)) continue;
       const s = surfaceAt(x, z);
       if ((s === 'street' || s === 'alley' || s === 'sidewalk') && !insideBuilding(x, z, 0.6)) _walk.push([x, z]);
     }
@@ -150,7 +245,7 @@ export function walkablePoints() {
 /** nearest walkable point to (x, z) – keeps deployed zombies out of buildings and inside the district */
 export function snapWalkable(x, z) {
   const s = surfaceAt(x, z);
-  if (s !== 'outside' && !insideBuilding(x, z, 0.4) && x > DISTRICT.x0 + 1 && x < DISTRICT.x1 - 1) return [x, z];
+  if (s !== 'outside' && !insideBuilding(x, z, 0.4) && inCity(x, z, -1)) return [x, z];
   let best = null, bd = Infinity;
   for (const p of walkablePoints()) { const d = (p[0] - x) ** 2 + (p[1] - z) ** 2; if (d < bd) { bd = d; best = p; } }
   return best ?? [0, 0];
@@ -159,30 +254,50 @@ export function snapWalkable(x, z) {
 /** is a saved position still somewhere you can stand in the city? */
 export function isValidStandPoint(x, z) {
   return Number.isFinite(x) && Number.isFinite(z) && surfaceAt(x, z) !== 'outside' && !insideBuilding(x, z, 0.3)
-    && x > DISTRICT.x0 + 1 && x < DISTRICT.x1 - 1 && z > DISTRICT.z0 + 1 && z < DISTRICT.z1 - 1;
+    && inCity(x, z, -1);
 }
 
 // -------------------------------------------------------------------------------------- street furniture spots
-/** crosswalk stripes: [{ x0, x1, z0, z1, along: 'x'|'z' }] – zebra bands across the avenue and the streets */
+/** crosswalk stripes: [{ x0, x1, z0, z1, across, side }] – zebra bands at every avenue × street intersection */
 export function crosswalks() {
   const out = [];
-  for (const s of STREETS) {
-    for (const zs of [-1, 1]) out.push({ x0: AVENUE.x0, x1: AVENUE.x1, z0: zs < 0 ? s.z - s.half - SIDEWALK : s.z + s.half, z1: zs < 0 ? s.z - s.half : s.z + s.half + SIDEWALK, across: 'x' });
-    for (const xs of [-1, 1]) out.push({ x0: xs < 0 ? AVENUE.x0 - SIDEWALK : AVENUE.x1, x1: xs < 0 ? AVENUE.x0 : AVENUE.x1 + SIDEWALK, z0: s.z - s.half, z1: s.z + s.half, across: 'z' });
+  for (const s of STREETS) for (const A of AVENUES) {
+    if (s.z + s.half < A.z0 - 0.1 || s.z - s.half > A.z1 + 0.1 || s.x0 > A.x0 || s.x1 < A.x1) continue;
+    for (const zs of [-1, 1]) {
+      const z0 = zs < 0 ? s.z - s.half - SIDEWALK : s.z + s.half, z1 = zs < 0 ? s.z - s.half : s.z + s.half + SIDEWALK;
+      if (z0 < A.z0 - 0.1) continue;                       // T-junction: no avenue on that side
+      out.push({ x0: A.x0, x1: A.x1, z0, z1, across: 'x', side: zs });
+    }
+    for (const xs of [-1, 1]) out.push({ x0: xs < 0 ? A.x0 - SIDEWALK : A.x1, x1: xs < 0 ? A.x0 : A.x1 + SIDEWALK, z0: s.z - s.half, z1: s.z + s.half, across: 'z', side: xs });
   }
   return out;
 }
 
+const nearStreet = (z, m) => STREET_SW.some((s) => z > s.z0 - m && z < s.z1 + m);
+const nearAvenue = (x, m) => AVENUES.some((a) => x > a.x0 - SIDEWALK - m && x < a.x1 + SIDEWALK + m);
+
 export function streetlightSpots() {
   const out = [];
-  for (let z = AVENUE.z1 - 8; z > AVENUE.z0 + 4; z -= 26) for (const side of [-1, 1]) {
+  // v1.1 district (kept exactly)
+  for (let z = 62 - 8; z > AVENUE.z0 + 4; z -= 26) for (const side of [-1, 1]) {
     const zz = z + (side > 0 ? 13 : 0);
     if (STREET_SW.some((s) => zz > s.z0 - 1 && zz < s.z1 + 1)) continue;
     out.push({ x: side * (AVENUE.x1 + 0.6), z: zz, facing: -side });   // arm reaches over the road
   }
-  for (const s of STREETS) for (let x = 16; x < 44; x += 22) for (const xs of [-1, 1]) for (const zs of [-1, 1]) {
+  for (const s of STREETS.slice(0, 2)) for (let x = 16; x < 44; x += 22) for (const xs of [-1, 1]) for (const zs of [-1, 1]) {
     if ((xs + zs) % 2 === 0 && x > 30) continue;
     out.push({ x: xs * x, z: s.z + zs * (s.half + 0.6), facingZ: -zs });
+  }
+  // v1.4 downtown: every avenue north of z 62, every downtown street
+  for (const A of AVENUES) for (let z = 84; z < A.z1 - 3; z += 22) for (const side of [-1, 1]) {
+    const zz = z + (side > 0 ? 11 : 0);
+    if (zz < A.z0 + 12 || zz > A.z1 - 3 || nearStreet(zz, 1)) continue;
+    out.push({ x: side < 0 ? A.x0 - 0.6 : A.x1 + 0.6, z: zz, facing: -side });
+  }
+  for (const s of STREETS.slice(2)) for (const x0 of [17, 39, 76]) for (const xs of [-1, 1]) for (const zs of [-1, 1]) {
+    const x = xs * (x0 + (zs > 0 ? 3 : 0));
+    if (nearAvenue(x, 1) || ALLEYS.some((a) => a.z1 - a.z0 > 100 && x > a.x0 - 1 && x < a.x1 + 1)) continue;
+    out.push({ x, z: s.z + zs * (s.half + 0.6), facingZ: -zs });
   }
   return out;
 }
@@ -190,7 +305,11 @@ export function streetlightSpots() {
 /** traffic signals on the four corners of each intersection */
 export function trafficLightSpots() {
   const out = [];
-  for (const s of STREETS) for (const xs of [-1, 1]) for (const zs of [-1, 1]) out.push({ x: xs * (AVENUE.x1 + 0.9), z: s.z + zs * (s.half + 0.9), xs, zs });
+  for (const s of STREETS.slice(0, 2)) for (const xs of [-1, 1]) for (const zs of [-1, 1]) out.push({ x: xs * (AVENUE.x1 + 0.9), z: s.z + zs * (s.half + 0.9), xs, zs });
+  for (const s of STREETS.slice(2)) for (const A of AVENUES) for (const xs of [-1, 1]) for (const zs of [-1, 1]) {
+    if (A !== AVENUE && zs < 0 && xs > 0) continue;   // T-junctions: three corners
+    out.push({ x: xs < 0 ? A.x0 - 0.9 : A.x1 + 0.9, z: s.z + zs * (s.half + 0.9), xs, zs, w: A.x1 - A.x0 });
+  }
   return out;
 }
 
@@ -203,10 +322,10 @@ export function barricadeSpots() {
   const out = _barr = [];
   const lineX = (x0, x1, z, jitter = 0.15) => { for (let x = x0 + 1.5; x <= x1 - 1.4; x += 3.05) out.push({ x, z: z + (rnd() - 0.5) * jitter, ry: (rnd() - 0.5) * 0.08 }); };
   const lineZ = (z0, z1, x, jitter = 0.15) => { for (let z = z0 + 1.5; z <= z1 - 1.4; z += 3.05) out.push({ x: x + (rnd() - 0.5) * jitter, z, ry: Math.PI / 2 + (rnd() - 0.5) * 0.08 }); };
-  lineX(AVENUE.x0 - SIDEWALK, AVENUE.x1 + SIDEWALK, AVENUE.z1 - 1.2);          // north end of the avenue
+  lineX(AVENUE.x0 - SIDEWALK, AVENUE.x1 + SIDEWALK, AVENUE.z1 - 1.2);          // north end of Main Avenue (v1.4: downtown edge)
   lineX(AVENUE.x0 - SIDEWALK, AVENUE.x1 + SIDEWALK, AVENUE.z0 + 1.2);          // south end
-  for (const s of STREETS) for (const xs of [-1, 1]) lineZ(s.z - s.half - SIDEWALK, s.z + s.half + SIDEWALK, xs * (DISTRICT.x1 - 1.2));   // street ends
-  for (const a of ALLEYS.filter((q) => q.name === 'West Alley' || q.name === 'East Alley')) { lineX(a.x0, a.x1, AVENUE.z1 - 1.2); lineX(a.x0, a.x1, AVENUE.z0 + 1.2); }
+  for (const s of STREETS.slice(0, 2)) for (const xs of [-1, 1]) lineZ(s.z - s.half - SIDEWALK, s.z + s.half + SIDEWALK, xs * (DISTRICT.x1 - 1.2));   // street ends
+  for (const a of ALLEYS.filter((q) => q.name === 'West Alley' || q.name === 'East Alley')) { lineX(a.x0, a.x1, a.z1 - 1.2); lineX(a.x0, a.x1, a.z0 + 1.2); }
   lineZ(-74, -70, DISTRICT.x1 - 1.2);                                             // depot lane
   lineZ(LOTS.gasHeart.z0, LOTS.gasHeart.z1, LOTS.gasHeart.x0 + 0.4);              // behind the gas-station heart
   // the safehouse yard: fortified with barriers along 1st Street and the south fence line
@@ -214,17 +333,24 @@ export function barricadeSpots() {
   lineX(LOTS.safehouse.x0, LOTS.safehouse.x1 - 2.5, LOTS.safehouse.z0 + 0.6, 0.05);
   // the depot gate: barriers along the sidewalk with an opening in the middle
   lineZ(LOTS.depot.z0, -76, LOTS.depot.x0 + 0.5, 0.05); lineZ(-66, LOTS.depot.z1, LOTS.depot.x0 + 0.5, 0.05);
+  // v1.4 downtown: side avenues' north ends, the Harbor Lane dead ends
+  for (const A of AVENUES.slice(1)) lineX(A.x0 - SIDEWALK, A.x1 + SIDEWALK, A.z1 - 1.2);
+  for (const s of STREETS.slice(2)) for (const xs of [-1, 1]) lineZ(s.z - s.half - SIDEWALK, s.z + s.half + SIDEWALK, xs < 0 ? s.x0 + 1.2 : s.x1 - 1.2);
   return out;
 }
 
 /** cone + sawhorse dressing near the barricades and the depot gate */
 export function coneSpots() {
-  return [[-5.5, 57.5], [-2, 58.2], [3.5, 57.8], [6.2, 57], [-4.5, -201.5], [0.5, -202.2], [5.2, -201.8],
+  return [[-5.5, 243.5], [-2, 244.2], [3.5, 243.8], [6.2, 243], [-4.5, -201.5], [0.5, -202.2], [5.2, -201.8],
     [41.5, 3], [41.2, 9.5], [-41.4, 2.6], [-41.8, 9.8], [41.5, -135], [-41.6, -129], [11.6, -77.5], [11.4, -64.6], [12.6, -78.4],
-    [-11.5, -2.8], [-11.8, -22.6], [2.2, -128], [-3.2, -136.4]];
+    [-11.5, -2.8], [-11.8, -22.6], [2.2, -128], [-3.2, -136.4],
+    // v1.4 downtown
+    [-62, 244], [-58.5, 243.2], [58, 244.4], [61.8, 243.6], [78.4, 137], [78, 143.5], [-78.2, 207], [-78.6, 213.2],
+    [-2.6, 136.8], [1.8, 143.4], [11.2, 79.2], [11.6, 98.6], [-11.4, 149.4], [-11.2, 168.4]];
 }
 export function sawhorseSpots() {
-  return [{ x: 0, z: 56, ry: 0 }, { x: -1, z: -200, ry: 0.1 }, { x: 40, z: 6, ry: Math.PI / 2 }, { x: -40, z: -132, ry: Math.PI / 2 }, { x: 12, z: -71, ry: Math.PI / 2 }];
+  return [{ x: 0, z: 242, ry: 0 }, { x: -1, z: -200, ry: 0.1 }, { x: 40, z: 6, ry: Math.PI / 2 }, { x: -40, z: -132, ry: Math.PI / 2 }, { x: 12, z: -71, ry: Math.PI / 2 },
+    { x: 60, z: 242.5, ry: 0.15 }, { x: 77, z: 70, ry: Math.PI / 2 }, { x: -77, z: 140, ry: Math.PI / 2 }];
 }
 
 /** dumpsters in the alleys: [{ x, z, ry }] */
@@ -235,17 +361,67 @@ export function dumpsterSpots() {
     { x: 27.3, z: 50, ry: -Math.PI / 2 }, { x: 28.8, z: -12, ry: -Math.PI / 2 }, { x: 27.2, z: -46, ry: -Math.PI / 2 }, { x: 28.7, z: -92, ry: -Math.PI / 2 },
     { x: 27.3, z: -150, ry: -Math.PI / 2 }, { x: 28.6, z: -184, ry: -Math.PI / 2 },
     { x: -14, z: 35.2, ry: 0.05 }, { x: 15, z: -27.2, ry: 0 }, { x: -16, z: -97.2, ry: 0.1 }, { x: 18, z: -108.8, ry: 0 }, { x: 34, z: -71, ry: 0.1 },
+    // v1.4 downtown alleys
+    { x: -27.2, z: 92, ry: Math.PI / 2 }, { x: -28.8, z: 124, ry: Math.PI / 2 }, { x: -27.3, z: 186, ry: Math.PI / 2 }, { x: -28.7, z: 228, ry: Math.PI / 2 },
+    { x: 28.7, z: 118, ry: -Math.PI / 2 }, { x: 27.3, z: 158, ry: -Math.PI / 2 }, { x: 28.8, z: 196, ry: -Math.PI / 2 }, { x: 27.2, z: 242, ry: -Math.PI / 2 },
+    { x: -44, z: 104.2, ry: 0 }, { x: 40, z: 175.8, ry: 0.08 }, { x: 18, z: 103.8, ry: 0.05 }, { x: -18, z: 176.2, ry: -0.05 },
   ];
 }
 
 /** abandoned police cruisers at the barricades / intersections */
 export function policeCarSpots() {
-  return [{ x: -3.5, z: 54.5, ry: 0.35 }, { x: 4.6, z: -198.5, ry: Math.PI - 0.4 }, { x: -36, z: 3.6, ry: Math.PI + 0.25 }, { x: 37, z: -134, ry: 0.2 }, { x: -2.4, z: -125.5, ry: Math.PI / 2 + 0.5 }];
+  return [{ x: -3.5, z: 240.5, ry: 0.35 }, { x: 4.6, z: -198.5, ry: Math.PI - 0.4 }, { x: -36, z: 3.6, ry: Math.PI + 0.25 }, { x: 37, z: -134, ry: 0.2 }, { x: -2.4, z: -125.5, ry: Math.PI / 2 + 0.5 },
+    { x: 3.4, z: 66.5, ry: 0.3 }, { x: -60.2, z: 236, ry: Math.PI / 2 - 0.3 }, { x: 70, z: 212.6, ry: Math.PI + 0.15 }];
 }
 
-/** invisible boundary walls (keep everyone inside the district): [{ x0, x1, z0, z1 }] */
+/**
+ * v1.4: rusted cars parked along the downtown curbs plus a few crash pile-ups: [{ x, z, ry }].
+ * Main Avenue keeps its two middle lanes clear; side avenues and streets keep one lane each way.
+ */
+let _cars = null;
+export function parkedCarSpots() {
+  if (_cars) return _cars;
+  let seed = 4242; const r = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const out = _cars = [];
+  const clearZ = (z) => !nearStreet(z, 4.5);
+  const clearX = (x) => !nearAvenue(x, 4.5) && !ALLEYS.some((a) => a.z1 - a.z0 > 100 && x > a.x0 - 4 && x < a.x1 + 4);
+  for (const A of AVENUES) {
+    const lane = A === AVENUE ? [-5.4, 5.4] : [A.x0 + 1.35, A.x1 - 1.35];
+    for (const [k, x] of lane.entries()) {
+      for (let z = 82 + r() * 8; z < A.z1 - 9; z += 6.2 + r() * 14) {
+        if (!clearZ(z) || !clearZ(z - 3) || !clearZ(z + 3) || r() < 0.2) continue;
+        out.push({ x: x + (r() - 0.5) * 0.4, z, ry: (k ? -Math.PI / 2 : Math.PI / 2) + (r() - 0.5) * 0.18 });
+      }
+    }
+  }
+  for (const s of STREETS.slice(2)) for (const zs of [-1, 1]) {
+    for (let x = -78 + r() * 6; x < 78; x += 6.4 + r() * 16) {
+      if (!clearX(x) || !clearX(x - 3) || !clearX(x + 3) || r() < 0.3) continue;
+      out.push({ x, z: s.z + zs * 3.2 + (r() - 0.5) * 0.3, ry: (zs > 0 ? 0 : Math.PI) + (r() - 0.5) * 0.16 });
+    }
+  }
+  // pile-ups (still passable)
+  const fixed = [
+    { x: -2.6, z: 120, ry: 1.2 }, { x: -1.2, z: 125.2, ry: 2.1 }, { x: -4.6, z: 115.4, ry: Math.PI / 2 + 0.2 },
+    { x: 44, z: 207.8, ry: 0.5 }, { x: 48.6, z: 209.4, ry: -0.3 },
+    { x: -59.4, z: 188, ry: Math.PI / 2 - 0.6 }, { x: -61.6, z: 182.6, ry: Math.PI / 2 + 0.3 },
+  ];
+  // keep parked cars clear of poles, cruisers, the pile-ups and each other
+  const avoid = [...streetlightSpots().map((p) => [p.x, p.z, 3.2]), ...trafficLightSpots().map((p) => [p.x, p.z, 3.2]),
+    ...policeCarSpots().map((p) => [p.x, p.z, 5.6]), ...fixed.map((p) => [p.x, p.z, 5.4])];
+  const kept = out.filter((c) => !avoid.some(([x, z, d]) => Math.hypot(c.x - x, c.z - z) < d));
+  out.length = 0; out.push(...kept, ...fixed);
+  return out;
+}
+
+/** invisible boundary walls (keep everyone inside the city): [{ x0, x1, z0, z1 }] */
 export function boundaryWalls() {
-  const t = 1.5, D = DISTRICT;
-  return [{ x0: D.x0 - t, x1: D.x0, z0: D.z0 - t, z1: D.z1 + t }, { x0: D.x1, x1: D.x1 + t, z0: D.z0 - t, z1: D.z1 + t },
-    { x0: D.x0, x1: D.x1, z0: D.z1, z1: D.z1 + t }, { x0: D.x0, x1: D.x1, z0: D.z0 - t, z1: D.z0 }];
+  const t = 1.5, D = DISTRICT, T = DOWNTOWN;
+  return [
+    { x0: D.x0 - t, x1: D.x0, z0: D.z0 - t, z1: D.z1 }, { x0: D.x1, x1: D.x1 + t, z0: D.z0 - t, z1: D.z1 },   // district sides
+    { x0: D.x0, x1: D.x1, z0: D.z0 - t, z1: D.z0 },                                                         // south edge
+    { x0: T.x0 - t, x1: T.x0 - t + t, z0: T.z0 - t, z1: T.z1 + t }, { x0: T.x1, x1: T.x1 + t, z0: T.z0 - t, z1: T.z1 + t },   // downtown sides
+    { x0: T.x0, x1: T.x1, z0: T.z1, z1: T.z1 + t },                                                         // north edge
+    { x0: T.x0 - t, x1: D.x0, z0: T.z0 - t, z1: T.z0 }, { x0: D.x1, x1: T.x1 + t, z0: T.z0 - t, z1: T.z0 },   // downtown's southern shoulders
+  ];
 }

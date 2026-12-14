@@ -23,7 +23,8 @@ export class OutpostSystem extends EventTarget {
     Object.assign(this, { cost: 6, radius: 22, safeRadius: 30, foodPerDay: 1, name: 'Route 9 Garage', ...o });
     this.claimed = false;
     this.center = new THREE.Vector3().copy(this.model.position);
-    this.meshes = []; this.model.traverse((m) => { if (m.isMesh) this.meshes.push(m); });
+    // v1.3: only the shed's outside shell offers "claim" – the door and the room inside have their own prompts
+    this.meshes = []; (this.model.getObjectByName('Shell_NoCol') ?? this.model).traverse((m) => { if (m.isMesh) this.meshes.push(m); });
     this._ray = new THREE.Raycaster(); this._o = new THREE.Vector3(); this._d = new THREE.Vector3(); this._ePrev = false;
     this.flag = null;
   }
@@ -45,7 +46,7 @@ export class OutpostSystem extends EventTarget {
     this.zombies.safeZones.push({ x: this.center.x, z: this.center.z, r: this.safeRadius });
     this.base.bonusFood += this.foodPerDay;
     this.#decorate();
-    if (!free) { this.audio?.upgrade(); this.hud.banner('Outpost claimed', [this.name, `+${this.foodPerDay} Food every dawn · no zombies will spawn here`]); }
+    if (!free) { this.audio?.upgrade(); this.hud.banner('Outpost claimed', [this.name, `+${this.foodPerDay} Food every dawn · no zombies will spawn here`, 'The lantern is lit inside – rest there to recover']); }
     this.dispatchEvent(new CustomEvent('claimed'));
     return { ok: true };
   }
@@ -86,7 +87,7 @@ export class OutpostSystem extends EventTarget {
     this.camera.getWorldPosition(this._o); this.camera.getWorldDirection(this._d);
     this._ray.set(this._o, this._d); this._ray.far = 4;
     if (!this._ray.intersectObjects(this.meshes, false).length) return;
-    if (this.claimed) { this.hud.prompt(`Outpost · ${this.name}`, `+${this.foodPerDay} Food each dawn · safe zone`, null); return; }
+    if (this.claimed) { this.hud.prompt(`Outpost · ${this.name}`, `+${this.foodPerDay} Food each dawn · safe zone · shelter inside`, null); return; }
     const n = this.hostiles();
     if (n > 0) { this.hud.prompt(`${this.name} — clear the area`, `${n} zombie${n === 1 ? '' : 's'} still within ${this.radius} m`, null); return; }
     if (this.game.resources.materials < this.cost) { this.hud.prompt(`Claim ${this.name}`, `Needs ${this.cost} Materials (you have ${this.game.resources.materials})`, null); return; }

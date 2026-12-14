@@ -70,6 +70,7 @@ export class SaveManager {
       hearts: this.hearts?.serialize() ?? null,
       // v1.2 – door states of the enterable buildings: { doors: { id: { o: 0|1, hp, j } } }
       interiors: this.interior?.serialize() ?? null,
+      elevators: this.elevators?.serialize() ?? null,   // v1.4: { id: { f: stop, p: power } }
     };
   }
 
@@ -125,15 +126,21 @@ export class SaveManager {
     this.map?.restore(d.waypoint);
     this.radio?.restore(d.radio);
     this.interior?.restore(d.interiors);
+    this.elevators?.restore(d.elevators);   // v1.4: cab floors + power first, so the player's Y lands on the right cab
     // v1.1: a save from the old rural map (or any spot that is now inside a building / off the map) is moved
     // somewhere safe instead of trapping the player or the truck in a wall
-    const oldWorld = d.world !== WORLD, ok = (x, z) => !this.isValidPos || this.isValidPos(x, z);
+    const oldWorld = d.world !== WORLD, ok = (x, z, y = 0) => !this.isValidPos || this.isValidPos(x, z, y);
     if (vehicle && d.vehicle && (oldWorld || !ok(d.vehicle.x, d.vehicle.z))) this.relocate?.('vehicle');
     const p = d.player;
     if (p) {
       if (p.driving && vehicle && !oldWorld) vehicle.placePlayerBeside();
-      else if (oldWorld || !ok(p.x, p.z)) this.relocate?.('player');
-      else { controller.position.set(p.x, p.y, p.z); controller.yaw = p.yaw ?? controller.yaw; }
+      else if (oldWorld || !Number.isFinite(p.y) || !ok(p.x, p.z, p.y)) this.relocate?.('player');
+      else {
+        // v1.3: restore the exact height (2nd floors, balconies) – a hair above the floor so the first frame snaps onto it
+        controller.position.set(p.x, p.y + 0.05, p.z); controller.yaw = p.yaw ?? controller.yaw;
+        controller.velocity?.set(0, 0, 0);
+      }
+      this.elevators?.settlePlayer?.();      // v1.4: saved inside a lift → the cab is parked at that floor under you
       controller._eyeY = controller.position.y + controller.eyeHeight;
     }
     this.relocated = oldWorld;

@@ -110,7 +110,7 @@ export class NpcActor {
     const nav = this.zombies.nav;
     if (nav) {
       this.navT = (this.navT ?? 0) - dt;
-      if (this.navT <= 0 || !this._wp || Math.hypot(target.x - this._goal.x, target.z - this._goal.z) > 0.6) {
+      if (this.navT <= 0 || !this._wp || Math.hypot(target.x - this._goal.x, target.z - this._goal.z) > 0.6 || Math.abs((target.y ?? 0) - this._goal.y) > 1.2) {
         const r = nav.route(this.pos, target, { opener: true });
         this._wp = (this._wp ?? new THREE.Vector3()).copy(r.point); this._goal = (this._goal ?? new THREE.Vector3()).copy(target);
         this.navT = 0.3; this._waitDoor = r.blocked;
@@ -441,14 +441,18 @@ export class FollowerSystem extends EventTarget {
 
   #updateFollower(a, s, dt, driving) {
     if (a.mode === 'ride') { a.locomote('Sit'); return; }
+    if (a.lift) { a.speed = 0; a.locomote('Idle'); return; }          // v1.4: riding an elevator with you
     if (driving) {                                       // left behind on foot: wait where they are
       if (!this.#fight(a, dt, { range: 14, accuracy: 0.7 })) { a.speed = 0; a.locomote('Guard'); }
       return;
     }
     const p = this.controller.position;
     const far = Math.hypot(p.x - a.pos.x, p.z - a.pos.z);
-    if (far > 50) {                                      // caught up off-screen
-      a.placeAt(this.#behindPlayer(7, 1.5)); a.yaw = this.controller.yaw + Math.PI;
+    // v1.4: left on another floor of a tower (stairs-less) for a while → catches up off-screen
+    a.vertT = Math.abs(p.y - a.pos.y) > 2.5 ? (a.vertT ?? 0) + dt : 0;
+    if (far > 50 || a.vertT > 8) {                       // caught up off-screen
+      const up = a.vertT > 8; a.vertT = 0;
+      a.placeAt(this.#behindPlayer(up ? 1.6 : 7, up ? 0.6 : 1.5)); a.yaw = this.controller.yaw + Math.PI;
       return;
     }
     // patch up with Meds when hurt and things are quiet

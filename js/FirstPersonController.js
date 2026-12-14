@@ -5,6 +5,20 @@ import * as THREE from 'three';
 
 const _v = new THREE.Vector3(), _l = new THREE.Vector3(), _m3 = new THREE.Matrix3();
 
+/**
+ * v1.3 stairs: a collider named "Col_ramp_<x|z><p|n>_*" is a walkable slope, not a wall. Its walk height rises from the
+ * box bottom to the box top along local +x/−x/+z/−z. Returns the world height under (x, z), or −Infinity off the ramp.
+ * (Shared with ZombieManager, which uses the same collider list.)
+ */
+export function rampHeight(c, x, z) {
+  _l.set(x, 0, z).applyMatrix4(c.inverse);
+  const b = c.box, r = c.ramp;
+  if (_l.x < b.min.x || _l.x > b.max.x || _l.z < b.min.z || _l.z > b.max.z) return -Infinity;
+  let t = r.axis === 'x' ? (_l.x - b.min.x) / (b.max.x - b.min.x) : (_l.z - b.min.z) / (b.max.z - b.min.z);
+  if (r.sign < 0) t = 1 - t;
+  return b.min.y + Math.min(1, Math.max(0, t)) * (b.max.y - b.min.y) + c.matrix.elements[13];
+}
+
 export class FirstPersonController {
   constructor(camera, domElement, { heightAt = () => 0, spawn = new THREE.Vector3(), yaw = 0 } = {}) {
     this.camera = camera;
@@ -50,7 +64,7 @@ export class FirstPersonController {
     this.drainMul = 1;             // Phase 3: rucksack weight / traits
     this.keys = new Set();
     this.colliders = [];
-    this.bounds = 240;
+    this.bounds = 300;   // v1.4: downtown reaches z = 250
 
     // head-bob
     this._bobPhase = 0; this._bobWeight = 0; this._eyeY = this.position.y + this.eyeHeight;
@@ -67,6 +81,8 @@ export class FirstPersonController {
     root.traverse((o) => {
       if (!o.isMesh) return;
       for (let p = o; p; p = p.parent) if (/nocol/i.test(p.name)) return;
+      let ramp = null;
+      for (let p = o; p; p = p.parent) { const m = /^Col_ramp_(x|z)(p|n)/.exec(p.name); if (m) { ramp = { axis: m[1], sign: m[2] === 'p' ? 1 : -1 }; break; } }
       const g = o.geometry; if (!g.boundingBox) g.computeBoundingBox();
       const box = g.boundingBox.clone();
       const world = new THREE.Box3().copy(box).applyMatrix4(o.matrixWorld);
@@ -75,6 +91,7 @@ export class FirstPersonController {
         top: world.max.y, bottom: world.min.y,
         cx: (world.min.x + world.max.x) / 2, cz: (world.min.z + world.max.z) / 2,
         reach: Math.hypot(world.max.x - world.min.x, world.max.z - world.min.z) / 2 + 1,
+        ramp,
       });
     });
   }
@@ -146,7 +163,9 @@ export class FirstPersonController {
     this._landKick *= Math.exp(-9 * dt);
 
     const eyeTarget = p.y + this.eyeHeight;
-    this._eyeY += (eyeTarget - this._eyeY) * (1 - Math.exp(-(this.grounded ? 18 : 60) * dt));
+    // v1.3: steps / stairs – ease the eye over height changes (slower going up a staircase so it never "pops")
+    const climb = eyeTarget - this._eyeY;
+    this._eyeY += climb * (1 - Math.exp(-(this.grounded ? (Math.abs(climb) > 0.04 ? 12 : 18) : 60) * dt));
     if (!this.grounded) this._eyeY = eyeTarget;
 
     const cam = this.camera;
@@ -162,6 +181,7 @@ export class FirstPersonController {
     const feet = p.y, head = p.y + this.eyeHeight + 0.1;
     for (let iter = 0; iter < 2; iter++) {
       for (const c of this.colliders) {
+        if (c.ramp || c.off) continue;                     // v1.3: stairs are walked on, never pushed against (v1.4: off = open elevator door)
         if (Math.abs(p.x - c.cx) > c.reach + r || Math.abs(p.z - c.cz) > c.reach + r) continue;
         if (c.top <= feet + this.stepHeight || c.bottom >= head) continue;
         _l.set(p.x, (Math.max(feet, c.bottom) + Math.min(head, c.top)) / 2, p.z).applyMatrix4(c.inverse);
@@ -187,6 +207,13 @@ export class FirstPersonController {
     const p = this.position;
     let g = this.heightAt(p.x, p.z);
     for (const c of this.colliders) {
+      if (c.off) continue;
+      if (c.ramp) {                                        // v1.3: continuous height along the staircase
+        if (Math.abs(p.x - c.cx) > c.reach || Math.abs(p.z - c.cz) > c.reach) continue;
+        const h = rampHeight(c, p.x, p.z);
+        if (h <= p.y + this.stepHeight && h > g) g = h;
+        continue;
+      }
       if (c.top > p.y + this.stepHeight || c.top <= g) continue;
       if (Math.abs(p.x - c.cx) > c.reach || Math.abs(p.z - c.cz) > c.reach) continue;
       _l.set(p.x, c.top, p.z).applyMatrix4(c.inverse);

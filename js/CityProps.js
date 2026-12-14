@@ -55,7 +55,7 @@ export class CityProps {
   async #load(url) { try { return await this.loader.load(url); } catch (e) { console.warn(`${url} missing – skipped`, e); return null; } }
 
   async build() {
-    const [sf, pc, dm, bar] = await Promise.all(['storefront', 'police_car', 'dumpster', 'street_barricade'].map((n) => this.#load(`./models/${n}.glb`)));
+    const [sf, pc, dm, bar, car] = await Promise.all(['storefront', 'police_car', 'dumpster', 'street_barricade', 'rusted_car'].map((n) => this.#load(`./models/${n}.glb`)));
     const add = (list) => { for (const m of list) this.scene.add(m); return list; };
 
     // ---- storefront blocks ----------------------------------------------------------------
@@ -63,7 +63,7 @@ export class CityProps {
     const BRICK = [[1, 1, 1], [0.8, 0.62, 0.55], [0.72, 0.72, 0.74], [1.05, 0.86, 0.7], [0.6, 0.5, 0.46], [0.9, 0.95, 1.0]];
     const AWN = [[0.55, 0.12, 0.1], [0.14, 0.3, 0.2], [0.18, 0.24, 0.42], [0.6, 0.5, 0.2], [0.35, 0.32, 0.3], [0.48, 0.2, 0.3]];
     let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    const tint = slots.map(() => ({ b: BRICK[Math.floor(rnd() * BRICK.length)], a: AWN[Math.floor(rnd() * AWN.length)], h: 0.9 + rnd() * 0.35 }));
+    const tint = slots.map((sl) => ({ b: BRICK[Math.floor(rnd() * BRICK.length)], a: AWN[Math.floor(rnd() * AWN.length)], h: 0.9 + rnd() * 0.35 + (sl.dt ? 0.12 + rnd() * 0.25 : 0) }));   // v1.4: downtown blocks run taller
     if (sf) {
       const M = slots.map((s, i) => mat4(s.x, this.heightAt(s.x, s.z) - 0.02, s.z, s.ry, s.w / 10, tint[i].h, 1));
       this.storefronts = add(instanceModel(sf.scene, M, {
@@ -106,6 +106,17 @@ export class CityProps {
       const ps = CITY.policeCarSpots();
       add(instanceModel(pc.scene, ps.map((c) => mat4(c.x, this.heightAt(c.x, c.z), c.z, c.ry)), { name: 'Police', castShadow: !this.low }));
       for (const c of ps) this.#collider(c.x, 0.8, c.z, 5.2, 1.6, 2.1, c.ry);
+    }
+
+    // ---- v1.4: rusted wrecks parked along the downtown curbs (one draw call per car part) ----------------
+    if (car) {
+      const cs = CITY.parkedCarSpots();
+      const PAINT = [[1, 0.55, 0.5], [0.6, 0.75, 1], [1, 1, 0.95], [0.7, 0.85, 0.6], [0.55, 0.55, 0.6], [1, 0.85, 0.55]];   // multiplies the rusty paint texture
+      const paint = cs.map((c, i) => PAINT[(i * 7 + Math.floor(Math.abs(c.z))) % PAINT.length]);
+      this.parkedCars = add(instanceModel(car.scene, cs.map((c) => mat4(c.x, this.heightAt(c.x, c.z), c.z, c.ry)), {
+        name: 'ParkedCar', castShadow: !this.low, colorFor: (mat, i, c) => (mat === 'CarPaint' ? c.setRGB(...paint[i]) : null),
+      }));
+      for (const c of cs) this.#collider(c.x, 0.8, c.z, 5.1, 1.6, 2.05, c.ry);
     }
 
     // ---- district boundary (invisible walls behind the barricades) ---------------------------------
