@@ -54,8 +54,27 @@ const PRESETS = {
 };
 const OPTS = window.__GAME_OPTS ?? {};
 const qName = OPTS.quality ?? new URLSearchParams(location.search).get('q') ?? 'high';
-const Q = PRESETS[qName] ?? PRESETS.high;
-const TOUCH = !!OPTS.touch;
+const IS_MOBILE = !!OPTS.touch || (typeof navigator !== 'undefined' && (
+  navigator.maxTouchPoints > 0 || /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
+));
+const TOUCH = IS_MOBILE;
+
+// Keep desktop presets untouched; on phones/tablets, cap shader-heavy settings so iOS WebGL never drops context
+const Q = { ...(PRESETS[qName] ?? PRESETS.high) };
+if (IS_MOBILE) {
+  Q.dpr = Math.min(Q.dpr, 1.25);
+  Q.shadow = Math.min(Q.shadow, 1024);
+  Q.softShadows = false;
+  Q.torchShadow = false;                         // avoids double shadow-caster PBR shader permutations on mobile
+  Q.streetLights = Math.min(Q.streetLights, 2);  // keeps fragment shader instruction count fast on mobile GPUs
+  Q.grass = Math.min(Q.grass, 14000);
+  Q.texSize = 512;
+  Q.ao = false;
+  Q.msaa = 0;
+  Q.ibl = { size: Math.min(Q.ibl.size, 64), interval: Math.max(Q.ibl.interval, 3) };
+}
+
+const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 
 // -------------------------------------------------------------------------------------
 // DOM / HUD
@@ -70,7 +89,10 @@ const setStatus = (msg, frac) => { ui.status.textContent = msg; if (frac !== und
 // -------------------------------------------------------------------------------------
 // Renderer
 // -------------------------------------------------------------------------------------
-const renderer = new THREE.WebGLRenderer({ antialias: Q.msaa === 0, powerPreference: 'high-performance' });
+const renderer = new THREE.WebGLRenderer({
+  antialias: !IS_MOBILE && Q.msaa === 0,
+  powerPreference: 'high-performance',
+});
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, Q.dpr));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -79,6 +101,11 @@ renderer.toneMappingExposure = Q.exposure ?? 1.0;          // v1.5.2: ACES filmi
 renderer.shadowMap.enabled = Q.shadow > 0;
 renderer.shadowMap.type = Q.softShadows ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
 document.body.appendChild(renderer.domElement);
+
+renderer.domElement.addEventListener('webglcontextlost', (e) => {
+  e.preventDefault();
+  setStatus('Graphics memory low on mobile — try Medium or Low quality in settings.');
+});
 
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.05, Q.far);   // draw distance by quality
@@ -150,10 +177,13 @@ function makeSky() {
 const sky = makeSky();
 scene.add(sky);
 
-// v1.5.2: image-based lighting from a procedural city reflection probe (Environment.js) - sky, skyline, wet
-// asphalt, streetlight glow - re-filtered through PMREMGenerator whenever day / dusk / storm / night changes it
+// v1.5.2: image-based lighting from a procedural city reflection probe (Environment.js)
 const reflections = new ReflectionProbe(renderer, scene, Q.ibl);
-reflections.update(0, { sky, force: true });
+try {
+  reflections.update(0, { sky, force: true });
+} catch (e) {
+  console.warn('Initial reflection probe deferred:', e);
+}
 scene.environmentIntensity = 0.55;
 
 // -------------------------------------------------------------------------------------
@@ -217,7 +247,7 @@ const env = new Environment(scene, { quality: Q, anisotropy: renderer.capabiliti
 
 const manager = new THREE.LoadingManager();
 manager.onProgress = (url, loaded, total) => setStatus(`Loading models… ${loaded}/${total}`, 0.5 + 0.45 * (loaded / total));
-const models = new ModelLoader({ manager, renderer, maxTextureSize: Q.texSize, lite: qName === 'low' });   // v1.5.2: Low = 512 maps
+const models = new ModelLoader({ manager, renderer, maxTextureSize: Q.texSize, lite: qName === 'low' });
 
 const SPAWN = new THREE.Vector3(1.6, 0, 21), SPAWN_YAW = 0.28;
 const controller = new FirstPersonController(camera, renderer.domElement, {
@@ -421,7 +451,7 @@ async function boot() {
   setStatus('Loading models…', 0.5);
   const { exclusions, crates, blockers, enterRoots, house, car, locker, truck, shed, gas, gasCrates, indoorCrates, cruisers, precinctCrates } = await placeModels();
   setStatus('Growing grass…', 0.9);
-  await new Promise((r) => requestAnimationFrame(r));
+  await nextFrame();
   env.buildGrass(exclusions);
 
   // ---- Phase 2 ----------------------------------------------------------------------
@@ -790,11 +820,25 @@ async function boot() {
     }
   }
 
-  // warm up: compile shaders + first shadow pass before showing the scene
-  controller.update(0.016); updateSun(controller.position);
-  interior.prewarm(renderer, scene, camera);           // v1.2: no hitch when the interior light / props first appear
-  renderer.compile(scene, camera);
-  postfx.render(0);
+  // warm up: yield frames so mobile GPU memory settles before shader compilation
+  setStatus('Preparing city…', 0.998);
+  await nextFrame();
+  await nextFrame();
+  controller.update(0.016);
+  updateSun(controller.position);
+
+  const gl = renderer.getContext?.();
+  if (!gl || !gl.isContextLost?.()) {
+    try {
+      if (!IS_MOBILE) {
+        interior.prewarm(renderer, scene, camera);
+        renderer.compile(scene, camera);
+      }
+      postfx.render(0);
+    } catch (e) {
+      console.warn('Warm-up skipped due to mobile WebGL limits:', e);
+    }
+  }
 
   ui.loading.classList.add('hidden');
   ui.overlay.classList.remove('hidden');
