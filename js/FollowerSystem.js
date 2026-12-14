@@ -113,10 +113,18 @@ export class NpcActor {
       if (this.navT <= 0 || !this._wp || Math.hypot(target.x - this._goal.x, target.z - this._goal.z) > 0.6 || Math.abs((target.y ?? 0) - this._goal.y) > 1.2) {
         const r = nav.route(this.pos, target, { opener: true });
         this._wp = (this._wp ?? new THREE.Vector3()).copy(r.point); this._goal = (this._goal ?? new THREE.Vector3()).copy(target);
-        this.navT = 0.3; this._waitDoor = r.blocked;
+        this.navT = 0.3; this._waitDoor = r.blocked; this._stair = r.stair ?? null;
+        if (r.teleport) { this.placeAt(r.teleport); this._wp = null; this._stair = null; return; }   // v1.5: through a stairwell door
       }
       target = this._wp;
       if (this._waitDoor && Math.hypot(target.x - this.pos.x, target.z - this.pos.z) < 0.5) { this.speed = 0; this.place(); return; }   // door swinging open
+    }
+    if (this._stair && nav?.stairAssist) {   // v1.5: on a staircase – straight up / down the centre line, no wall snags
+      this.yaw = Math.atan2(target.x - this.pos.x, target.z - this.pos.z); this.speed = Math.min(speed, 2.6); this.sideT = 0;
+      this.pos.x += Math.sin(this.yaw) * this.speed * dt; this.pos.z += Math.cos(this.yaw) * this.speed * dt;
+      const y = nav.stairAssist(this.pos, this._stair, dt);
+      if (y !== null) { this.pos.y = y; this.stuckT = 0; if (!this.riding) { this.root.position.copy(this.pos); this.root.rotation.set(0, this.yaw, 0); } return; }
+      this._stair = null;
     }
     if (this.sideT > 0) { this.sideT -= dt; this.yaw += this.sideDir * dt * 1.6; }
     else this.face(target, dt, 7);
@@ -237,7 +245,8 @@ export class FollowerSystem extends EventTarget {
     const truck = this.vehicle.root;
     a.riding = true; a.npc.riding = true; a.mode = 'ride';
     truck.add(a.root);
-    a.root.position.set(-0.3, -0.14, 0.42); a.root.rotation.set(0, Math.PI / 2, 0);
+    const seat = this.vehicle.cfg?.passenger ?? [-0.3, -0.14, 0.42];   // v1.5: the cruiser's passenger seat sits elsewhere
+    a.root.position.set(seat[0], seat[1], seat[2]); a.root.rotation.set(0, Math.PI / 2, 0);
     a.busyT = 0; a.play('Sit', 0.2, false);
   }
 
@@ -462,7 +471,7 @@ export class FollowerSystem extends EventTarget {
     }
     if (this.#fight(a, dt, { range: 15, accuracy: 0.68 })) { a.place(); return; }
     const target = this.#behindPlayer(2.2, 0.9);
-    const d = Math.hypot(target.x - a.pos.x, target.z - a.pos.z);
+    const d = Math.hypot(target.x - a.pos.x, target.z - a.pos.z) + (Math.abs(target.y - a.pos.y) > 1.2 ? 9 : 0);   // v1.5: other floor = far
     if (d > 1.0) {
       const speed = d > 7 ? 5.0 : d > 3 ? 2.8 : 1.5;
       a.moveToward(target, speed, dt);

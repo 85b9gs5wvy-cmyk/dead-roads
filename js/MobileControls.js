@@ -44,6 +44,8 @@ const CSS = `
 #touchui .brake { right: calc(4% + 104px); bottom: 10%; width: 80px; height: 80px; border-radius: 18px; }
 #touchui .lights { right: calc(4% + 104px); bottom: calc(10% + 92px); width: 56px; height: 56px; }
 #touchui .exit { right: 4%; bottom: calc(10% + 122px); width: 62px; height: 46px; border-radius: 12px; }
+#touchui .siren { right: calc(4% + 168px); bottom: calc(10% + 92px); width: 62px; height: 56px; border-radius: 14px; font-size: 11px; }
+#touchui .siren.on { background: linear-gradient(90deg, rgba(220,40,40,.75), rgba(50,80,230,.75)); }
 `;
 
 const ICON = {
@@ -56,8 +58,8 @@ export class MobileControls {
   /**
    * @param {object} o { controller, weapon, hud, vehicle, onFlashlight(), onMenu(), onMap(), throwables, lookSensitivity }
    */
-  constructor({ controller, weapon, hud, vehicle = null, onFlashlight, onMenu, onMap = null, throwables = null, lookSensitivity = 0.0052 }) {
-    Object.assign(this, { controller, weapon, hud, vehicle, onFlashlight, onMenu, onMap, throwables, sens: lookSensitivity });
+  constructor({ controller, weapon, hud, vehicle = null, onFlashlight, onMenu, onMap = null, onSiren = null, throwables = null, lookSensitivity = 0.0052 }) {
+    Object.assign(this, { controller, weapon, hud, vehicle, onFlashlight, onMenu, onMap, onSiren, throwables, sens: lookSensitivity });
     controller.touchMode = true;
     hud.setTouch(true);
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
@@ -82,7 +84,8 @@ export class MobileControls {
       <div class="btn gas hide" data-b="gas">Gas</div>
       <div class="btn brake hide" data-b="brake">Brake<br>Rev</div>
       <div class="btn lights hide" data-b="lights">Lights</div>
-      <div class="btn exit hide" data-b="exit">Exit</div>`;
+      <div class="btn exit hide" data-b="exit">Exit</div>
+      <div class="btn siren hide" data-b="siren">Siren</div>`;
     document.body.appendChild(el);
     this.b = {}; el.querySelectorAll('[data-b]').forEach((x) => { this.b[x.dataset.b] = x; });
     this.stick = el.querySelector('.stick'); this.knob = el.querySelector('.knob'); this.hint = el.querySelector('.stick-hint');
@@ -146,6 +149,7 @@ export class MobileControls {
     hold('steerL', ['KeyA']); hold('steerR', ['KeyD']); hold('gas', ['KeyW']); hold('brake', ['KeyS']);
     tap('lights', () => this.onFlashlight?.());
     tap('exit', () => this.#pulse('KeyE'));
+    tap('siren', () => this.onSiren?.());   // v1.5: police cruisers
   }
 
   setVisible(v) { this.el.classList.toggle('off', !v); if (!v) this.#releaseAll(); }
@@ -210,5 +214,7 @@ export class MobileControls {
     if (this.b.use.textContent !== label) this.b.use.textContent = label;
     this.b.torch.classList.toggle('on', !!this.hud.info?.flashlight);
     this.b.lights.classList.toggle('on', !!this.vehicle?.lights);
+    show('siren', driving && !!this.vehicle?.cfg?.siren);
+    this.b.siren.classList.toggle('on', !!this.vehicle?.siren);
   }
 }

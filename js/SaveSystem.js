@@ -10,7 +10,8 @@
 // and (Phase 6) radio recruits, who is following you + their rucksack, the map waypoint, an active radio event,
 // and (Phase 7) carried gear (shotgun, Molotovs, firecrackers, toolkits), loaded shells, Plague Hearts' health / victory,
 // and (v1.2) whether each enterable building's door is open, its condition and how long it stays jammed.
-// Truck condition is part of the vehicle record.
+// Truck condition is part of the vehicle record. v1.5: the record is the VehicleFleet's – the pickup's fields at the top level,
+// `fleet: [cruiser, …]` (position, fuel, condition, trunk, siren 0/1) and `active` (index of the vehicle you drove last).
 
 const KEY = 'deadroads.save.v1';
 export const WORLD = 'city-1';   // v1.1: positions in saves made before the city overhaul are re-checked on load

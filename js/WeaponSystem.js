@@ -193,8 +193,8 @@ export class WeaponSystem {
     }
     const flat = new THREE.Vector3(fwd.x, 0, fwd.z).normalize();
     for (const [z, e] of perZombie) {
-      this.zombies.damage(z, e.dmg, e.point, flat.clone().multiplyScalar(1 + e.n * 0.15), e.head);
-      this.particles.bloodBurst(e.point, flat, 14 + e.n * 4);
+      const res = this.zombies.damage(z, e.dmg, e.point, flat.clone().multiplyScalar(1 + e.n * 0.15), e.head, null, 'buckshot');
+      if (res !== 'armor') this.particles.bloodBurst(e.point, flat, 14 + e.n * 4);   // v1.5: riot armour → sparks instead
       this.onHitZombie?.(z, e.head);
     }
     if (perZombie.size || extraDmg) this.hitStop = Math.max(this.hitStop, 0.06);
@@ -277,8 +277,8 @@ export class WeaponSystem {
       if (z) {
         const head = !!zh.object.userData.isHead;
         const flat = new THREE.Vector3(this._dir.x, 0, this._dir.z).normalize();
-        this.zombies.damage(z, head ? this.headDamage : this.gunDamage, zh.point, flat, head);
-        this.particles.bloodBurst(zh.point, flat, head ? 30 : 16);
+        const res = this.zombies.damage(z, head ? this.headDamage : this.gunDamage, zh.point, flat, head, null, 'bullet');
+        if (res !== 'armor') this.particles.bloodBurst(zh.point, flat, head ? 30 : 16);   // v1.5: riot armour → sparks instead
         this.hitStop = Math.max(this.hitStop, head ? 0.05 : 0.025);
         this.onHitZombie?.(z, head);
         hitPoint = zh.point;
@@ -487,8 +487,8 @@ export class WeaponSystem {
   #hitZombie(z, point, head, mul) {
     const dmg = this.damage * (head ? 2 : 1) * mul;
     const flat = this._tmp.copy(this._dir); flat.y = 0; flat.normalize();
-    this.zombies.damage(z, dmg, point, flat, head);
-    this.particles.bloodBurst(point, flat, head ? 40 : 26);
+    const res = this.zombies.damage(z, dmg, point, flat, head, null, mul >= 1 ? 'heavy' : 'melee');   // v1.5: a full-strength swing dents riot armour
+    if (res !== 'armor') this.particles.bloodBurst(point, flat, head ? 40 : 26);
     this.hitStop = head ? 0.09 : 0.065;
     this.addShake(head ? 0.75 : 0.55);
     this.game.emitNoise(point, 7, { loudness: 0.25, source: 'melee' });

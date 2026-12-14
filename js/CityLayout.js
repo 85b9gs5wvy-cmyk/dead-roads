@@ -67,6 +67,8 @@ export const LOTS = {
   // v1.4 high-rise towers on downtown corners (small plazas around them)
   officeTower:    { x0: 10.2, x1: 26, z0: 77.5, z1: 100 },
   apartmentTower: { x0: -26, x1: -10.2, z0: 147.5, z1: 170 },
+  // v1.5 the police precinct, across Main Avenue from Riverside Tower
+  precinct:       { x0: 10.2, x1: 26, z0: 147.5, z1: 172 },
 };
 
 /**
@@ -83,7 +85,20 @@ export const ENTERABLE = {
   // v1.4 high-rises: front wall 1.5 m behind the sidewalk (entry plaza)
   officeTower:    { model: 'office_tower', name: 'Meridian Medical Plaza', x: 11.7, z: 88.75, ry: -Math.PI / 2, tower: true },
   apartmentTower: { model: 'apartment_tower', name: 'Riverside Tower', x: -11.7, z: 158.75, ry: Math.PI / 2, tower: true },
+  // v1.5: single-storey station, 18 m along Main Avenue, a 1 m plaza in front (front wall at x = 11.2, facing −x)
+  precinct:       { model: 'police_station', name: 'Police Precinct', x: 11.2, z: 159.75, ry: -Math.PI / 2 },
 };
+
+/** v1.5: the three drivable police cruisers (VehicleSystem yaw: nose = (cos yaw, −sin yaw)) */
+export const CRUISERS = [
+  { name: 'Precinct cruiser', x: 5.0, z: 156.5, yaw: Math.PI / 2 },          // at the curb outside the precinct, nose south
+  { name: 'West Avenue cruiser', x: -56.6, z: 124, yaw: -Math.PI / 2 },     // nose north
+  { name: 'East Avenue cruiser', x: 63.4, z: 186, yaw: Math.PI / 2 },
+];
+/** v1.5: armoured riot zombies – the precinct, the north barricades, the towers, the old south roadblock */
+export function riotSpots() {
+  return [[7.8, 153], [8.2, 166], [-2.5, 237], [3.5, 236], [16.4, 104.5], [-8.2, 146], [60, 236], [2.4, -192]];
+}
 
 const inR = (r, x, z, pad = 0) => x > r.x0 - pad && x < r.x1 + pad && z > r.z0 - pad && z < r.z1 + pad;
 const inRi = (r, x, z) => x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1;
@@ -182,7 +197,7 @@ export function buildingSlots() {
     { side: 1, front: 30, row: 'back', segs: OLD, obstacles: [ALLEYS.find((a) => a.name === 'Depot Lane')] },
     // v1.4 downtown rows (appended after the old ones so the v1.1 slots keep their order and tints)
     { side: -1, front: -10.2, row: 'front', segs: DT_BANDS, obstacles: [LOTS.apartmentTower, ...cut(-26, -10.2)], dt: true },
-    { side: 1, front: 10.2, row: 'front', segs: DT_BANDS, obstacles: [LOTS.officeTower, ...cut(10.2, 26)], dt: true },
+    { side: 1, front: 10.2, row: 'front', segs: DT_BANDS, obstacles: [LOTS.officeTower, LOTS.precinct, ...cut(10.2, 26)], dt: true },
     { side: -1, front: -30, row: 'back', segs: DT_BANDS, obstacles: cut(-52, -30), dt: true },
     { side: 1, front: 30, row: 'back', segs: DT_BANDS, obstacles: cut(30, 52), dt: true },
     { side: 1, front: -52, row: 'front', segs: DT_BANDS, obstacles: cut(-52, -30), dt: true },    // West Avenue, east side
@@ -407,7 +422,7 @@ export function parkedCarSpots() {
     { x: -59.4, z: 188, ry: Math.PI / 2 - 0.6 }, { x: -61.6, z: 182.6, ry: Math.PI / 2 + 0.3 },
   ];
   // keep parked cars clear of poles, cruisers, the pile-ups and each other
-  const avoid = [...streetlightSpots().map((p) => [p.x, p.z, 3.2]), ...trafficLightSpots().map((p) => [p.x, p.z, 3.2]),
+  const avoid = [...streetlightSpots().map((p) => [p.x, p.z, 3.2]), ...trafficLightSpots().map((p) => [p.x, p.z, 3.2]), ...CRUISERS.map((c) => [c.x, c.z, 6.5]),
     ...policeCarSpots().map((p) => [p.x, p.z, 5.6]), ...fixed.map((p) => [p.x, p.z, 5.4])];
   const kept = out.filter((c) => !avoid.some(([x, z, d]) => Math.hypot(c.x - x, c.z - z) < d));
   out.length = 0; out.push(...kept, ...fixed);

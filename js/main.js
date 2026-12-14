@@ -28,7 +28,7 @@ import { FlashlightSystem } from './FlashlightSystem.js';
 import { CommunityManager, TRAITS } from './CommunityManager.js';
 import { BaseManager, FACILITIES, CRAFTS } from './BaseManager.js';
 // Phase 4
-import { VehicleSystem } from './VehicleSystem.js';
+import { VehicleSystem, VehicleFleet, CRUISER } from './VehicleSystem.js';   // v1.5: + police cruisers
 import { OutpostSystem } from './OutpostSystem.js';
 import { SaveSystem, SaveManager } from './SaveSystem.js';
 import { MobileControls } from './MobileControls.js';
@@ -378,6 +378,26 @@ async function placeModels() {
     exclusions.push(rectOf(r, 0.4));
     towers.push(r);
   });
+  // v1.5: the downtown Police Precinct (registered after the towers: save order) + the drivable cruisers
+  setStatus('Loading models… the police precinct', 0.878);
+  const [precinct, ...cruiserInst] = await Promise.all([load('./models/police_station.glb'), ...CITY.CRUISERS.map(() => load('./models/police_cruiser.glb'))]);
+  if (precinct) {
+    const E = CITY.ENTERABLE.precinct, r = precinct.scene;
+    r.position.set(E.x, groundHeight(E.x - Math.sin(E.ry) * 3, E.z - Math.cos(E.ry) * 3), E.z); r.rotation.y = E.ry;
+    scene.add(r); r.updateMatrixWorld(true);
+    interior.add('precinct', r);
+    exclusions.push(rectOf(r, 0.4));
+    towers.push(r);                                    // (bullets hit its walls, like the towers)
+  }
+  const cruisers = [];
+  CITY.CRUISERS.forEach((c, i) => { const inst = cruiserInst[i]; if (!inst) return; scene.add(inst.scene); cruisers.push({ model: inst.scene, spot: c }); exclusions.push({ x0: c.x - 3, x1: c.x + 3, z0: c.z - 3, z1: c.z + 3 }); });
+  const precinctCrates = [];
+  for (const sp of interior.crateSpots('precinct')) {
+    const inst = await load(crateUrl); if (!inst) continue;
+    inst.scene.position.copy(sp.pos); inst.scene.rotation.y = sp.yaw;
+    scene.add(inst.scene); inst.scene.updateMatrixWorld(true); controller.addColliders(inst.scene);
+    precinctCrates.push(inst.scene);
+  }
   // high-value supply crates inside the gas station and upstairs in the two-storey buildings (v1.4: + tower floors & roofs)
   const indoorCrates = [];
   for (const id of ['gas', 'house2', 'apartment', ...TOWER_IDS]) for (const sp of interior.crateSpots(id)) {
@@ -392,7 +412,7 @@ async function placeModels() {
   for (const r of cityProps.footprints()) exclusions.push(r);
   // v1.2: the enterable buildings are not zombie line-of-sight blockers (InteriorSystem does that in 2D, far cheaper
   // than raycasting their merged meshes) but bullets still hit their walls and boards
-  return { exclusions, crates, blockers: [car?.scene, ...cityProps.colliders].filter(Boolean), enterRoots: [house?.scene, store?.scene, clinic?.scene, shed?.scene, gas?.scene, house2?.scene, apart?.scene, ...towers].filter(Boolean), house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene, gas: gas?.scene, gasCrates, indoorCrates };
+  return { exclusions, crates, blockers: [car?.scene, ...cityProps.colliders].filter(Boolean), enterRoots: [house?.scene, store?.scene, clinic?.scene, shed?.scene, gas?.scene, house2?.scene, apart?.scene, ...towers].filter(Boolean), cruisers, precinctCrates, house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene, gas: gas?.scene, gasCrates, indoorCrates };
 }
 // -------------------------------------------------------------------------------------
 // Boot
@@ -402,7 +422,7 @@ async function boot() {
   await env.build();
   for (const r of env.colliderRoots) controller.addColliders(r);
   setStatus('Loading models…', 0.5);
-  const { exclusions, crates, blockers, enterRoots, house, car, locker, truck, shed, gas, gasCrates, indoorCrates } = await placeModels();
+  const { exclusions, crates, blockers, enterRoots, house, car, locker, truck, shed, gas, gasCrates, indoorCrates, cruisers, precinctCrates } = await placeModels();
   setStatus('Growing grass…', 0.9);
   await new Promise((r) => requestAnimationFrame(r));
   env.buildGrass(exclusions);
@@ -497,10 +517,19 @@ async function boot() {
   zombies.onLand = (z) => particles.splat(z.pos.x, z.pos.z, 1.1);
 
   if (truck) {
-    vehicle = new VehicleSystem({ scene, model: truck, camera, controller, game, hud, audio, zombies, particles, heightAt: groundHeight, base });
-    vehicle.placeAt(TRUCK.x, TRUCK.z, TRUCK.yaw);
-    vehicle.fuel = 65;
+    // v1.5: the pickup + the downtown police cruisers behind one VehicleFleet (same API as the old single vehicle)
+    const pickup = new VehicleSystem({ scene, model: truck, camera, controller, game, hud, audio, zombies, particles, heightAt: groundHeight, base });
+    pickup.placeAt(TRUCK.x, TRUCK.z, TRUCK.yaw);
+    pickup.fuel = 65;
+    const cops = cruisers.map(({ model, spot }) => {
+      const v = new VehicleSystem({ scene, model, camera, controller, game, hud, audio, zombies, particles, heightAt: groundHeight, base, cfg: CRUISER, name: spot.name });
+      v.placeAt(spot.x, spot.z, spot.yaw); v.fuel = 55 + Math.round(Math.random() * 30); v.health = 80 + Math.round(Math.random() * 20);
+      return v;
+    });
+    vehicle = new VehicleFleet([pickup, ...cops], { scene });
+    for (const v of vehicle.list) v.touch = TOUCH;
     hud.vehicle = vehicle;
+    vehicle.addEventListener('siren', (e) => { if (e.detail) hud.toast('SIREN ON — every zombie for blocks is coming to the car', true); else hud.toast('Siren off'); saves?.saveNow('siren'); });
     vehicle.addEventListener('enter', () => { weapon.root.visible = false; controller.sprinting = false; flashlight.on && flashlight.toggle(); hud.prompt(null); hud.progress(0); });
     vehicle.addEventListener('exit', () => {
       weapon.root.visible = true;
@@ -527,6 +556,7 @@ async function boot() {
     mobile = new MobileControls({
       controller, weapon, hud, vehicle,
       onFlashlight: () => toggleLight(),
+      onSiren: () => { if (vehicle?.driving && !vehicle.toggleSiren()) hud.toast('No siren in the pickup'); },   // v1.5
       onMenu: () => (hud.menuOpen ? closeMenu() : openMenu()),
       onMap: () => { if (map?.isOpen) map.close(); else if (map && !hud.menuOpen && !kiaOpen && !game.dead) map.open(); },
       throwables: null,   // set in Phase 7 setup
@@ -559,13 +589,27 @@ async function boot() {
   // v1.2: searchable shelves / coolers / cabinets inside the enterable buildings (added after every crate so the
   // save's crate order stays stable) + their sleepers
   const LABEL = { food: 'the shelves', materials: 'the stock', meds: 'the cabinet', mixed: 'the shelves' };
-  for (const b of interior.buildings) for (const l of b.loot) scavenge.add(l.node, { bias: l.bias, label: LABEL[l.bias] });
+  LABEL.armory = 'the armory';
+  for (const b of interior.buildings) if (b.id !== 'precinct') for (const l of b.loot) scavenge.add(l.node, { bias: l.bias, label: LABEL[l.bias] });
   for (const c of indoorCrates) scavenge.add(c.obj, { premium: true });   // v1.3 – after all the v1.2 containers
-  for (const id of ['store', 'clinic', 'gas', 'house2', 'apartment', ...TOWER_IDS]) {
+  // v1.5: the precinct's lockers, booking desk, armory shelves and its two premium crates go last (older saves keep their order)
+  for (const l of interior.buildings.find((b) => b.id === 'precinct')?.loot ?? []) scavenge.add(l.node, { bias: l.bias, label: LABEL[l.bias] });
+  for (const c of precinctCrates) scavenge.add(c, { premium: true });
+  for (const id of ['store', 'clinic', 'gas', 'house2', 'apartment', ...TOWER_IDS, 'precinct']) {
     const sp = interior.spawns(id);
     if (sp.sleepers.length) await zombies.addSleepers(sp.sleepers);
     if (sp.walker && Q.extraZombies) await zombies.addSpecial('walker', sp.walker);
   }
+  // v1.5: armoured riot zombies – the precinct, the north barricades, the towers (fewer on Low)
+  for (const [x, z] of CITY.riotSpots().slice(0, Q.extraZombies ? 8 : 4)) await zombies.addSpecial('riot', new THREE.Vector3(x, groundHeight(x, z), z));
+  let armorTold = 0;
+  zombies.onArmorHit = (z, point, dir, glance) => {
+    const n = dir.clone().negate(); n.y = 0.3;
+    particles.sparkBurst(point, n.normalize(), glance ? 14 : 24);
+    if (glance) audio.ricochet(); else audio.clang();
+    if (glance && performance.now() - armorTold > 20000) { armorTold = performance.now(); hud.toast('Riot armour — aim for the head, swing hard, or burn it off'); }
+  };
+  zombies.onArmorBreak = (z) => { if (Math.hypot(z.pos.x - controller.position.x, z.pos.z - controller.position.z) < 25) hud.toast('The riot armour gives way!'); };
   // weapons: audio, siege noise, ADS
   weapon.toast = (m) => hud.toast(m);
   weapon.onShot = (p, kind) => {
@@ -592,6 +636,16 @@ async function boot() {
       const t = interior.teleportSpot(id); if (!t) return;
       p = t.pos; yaw = t.yaw; name = t.name;
     }
+    else if (name === 'precinct') {   // v1.5: outside the precinct doors, facing them
+      const t = interior.teleportSpot('precinct'); if (!t) { hud.toast('The precinct is not loaded'); return; }
+      p = t.pos; yaw = t.yaw; name = t.name;
+    }
+    else if (name === 'cruiser') {    // v1.5: beside the next drivable cruiser's driver door, facing the car
+      const cops = vehicle?.cruisers ?? []; if (!cops.length) { hud.toast('No police cruisers loaded'); return; }
+      const v = cops[(cruiserCycle = (cruiserCycle + 1) % cops.length)];
+      p = v.root.localToWorld(new THREE.Vector3(-0.6, 0, -2.6)); p.y = groundHeight(p.x, p.z);
+      yaw = Math.atan2(-(v.pos.x - p.x), -(v.pos.z - p.z)); name = v.name;
+    }
     else if (name === 'tower:next') {   // v1.4: lobby door → rooftop → next tower's lobby → its rooftop …
       const stops = TOWER_IDS.flatMap((id) => [[id, false], [id, true]]).filter(([id]) => interior.buildings.some((b) => b.id === id));
       if (!stops.length) { hud.toast('The high-rises are not loaded'); return; }
@@ -615,14 +669,14 @@ async function boot() {
     hud.toast(`Teleported: ${name}`);
   };
   const cheatSt = {}, mapSt = {}, tradeSt = {};
-  let teleportCycle = -1, towerCycle = -1;
+  let teleportCycle = -1, towerCycle = -1, cruiserCycle = -1;
   cheats = new CheatMenu({
     game, controller, touch: TOUCH,
     actions: {
       time: (n) => { dayNight.hour = { day: 12, dusk: 19.4, night: 23 }[n]; dayNight.skip(0); hud.toast(`Time → ${dayNight.clock}`); },
       weather: (n) => { weather.set(n, true); hud.toast(`Weather → ${weather.label}`); },
       addAll: () => { for (const k of Object.keys(game.resources)) game.addResource(k, 10); },
-      refuel: () => { if (vehicle) { vehicle.fuel = 100; hud.toast('Truck refuelled'); } },
+      refuel: () => { if (vehicle) { for (const v of vehicle.list ?? [vehicle]) v.fuel = 100; hud.toast('Every vehicle refuelled'); } },
       killNearby: () => hud.toast(`Killed ${zombies.killNearby(controller.position, 40)} zombies`),
       siege: () => { if (!siege.warn('noise')) hud.toast('A siege is already under way'); },
       radio: async () => { const kind = await radio.trigger(); hud.toast(kind === 'trader' ? 'Radio: a trader is on the air' : 'Radio: distress call'); },
@@ -632,7 +686,7 @@ async function boot() {
         game.addResource('ammo', 30); weapon.shells = weapon.shellSize;
         hud.toast('Shotgun, 5 Molotovs, 5 Firecrackers, 2 Toolkits, +30 Ammo');
       },
-      repairTruck: () => { if (vehicle) { vehicle.repair(true); hud.toast('Truck repaired to 100%'); } },
+      repairTruck: () => { if (vehicle) { for (const v of vehicle.list ?? [vehicle]) v.repair(true); hud.toast('Every vehicle repaired to 100%'); } },
     },
     onOpen: () => overlayOpen(cheatSt),
     onClose: () => overlayClose(cheatSt),
@@ -651,7 +705,7 @@ async function boot() {
   const pois = [{ name: 'Safehouse', kind: 'home', x: HOUSE.x, z: HOUSE.z }, { name: 'Depot', kind: 'outpost', x: OUTPOST.x, z: OUTPOST.z }, { name: 'Gas Station', kind: 'gas', x: GAS.x, z: GAS.z }];
   for (const sh of interior.mapShapes()) if (!sh.home && sh.id !== 'gas' && sh.id !== 'outpost') {   // v1.2/1.3: enterable scavenge buildings
     const cx = sh.inner.reduce((a, q) => a + q[0], 0) / 4, cz = sh.inner.reduce((a, q) => a + q[1], 0) / 4;
-    pois.push({ name: sh.name, kind: TOWER_IDS.includes(sh.id) ? 'tower' : 'enter', x: cx, z: cz });   // v1.4: high-rise icon
+    pois.push({ name: sh.name, kind: TOWER_IDS.includes(sh.id) ? 'tower' : sh.id === 'precinct' ? 'precinct' : 'enter', x: cx, z: cz });   // v1.4 / v1.5 icons
   }
   map = new MapSystem({
     scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: outpost ? [outpost] : [], pois, heightAt: groundHeight, touch: TOUCH, city: CITY,
@@ -860,9 +914,10 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.code === 'KeyF' && flashlight && controller.enabled) toggleLight();
   if (e.code === 'KeyC' && vehicle?.driving) vehicle.toggleCamera();
+  if (e.code === 'KeyH' && vehicle?.driving && !vehicle.toggleSiren()) hud.toast('No siren in the pickup — find a police cruiser downtown');   // v1.5
   if (e.code === 'KeyR' && vehicle?.driving && !vehicle.refuel()) hud.toast(game.resources.fuel > 0 ? 'Tank is full' : 'No fuel cans');
   if (e.code === 'KeyT' && dayNight && controller.enabled) { dayNight.skip(1); hud.toast(`Time skipped → ${dayNight.clock}`); }
-  if (e.code === 'KeyH' && game && controller.enabled) {
+  if (e.code === 'KeyH' && game && controller.enabled && !vehicle?.driving) {   // (v1.5: in a vehicle H is the siren)
     if (game.useMeds()) hud.toast('Patched up  +35 health');
     else hud.toast(game.resources.meds > 0 ? 'Already at full health' : 'No meds');
   }
@@ -893,7 +948,7 @@ function loop() {
     camera.rotation.z += (0.7 - camera.rotation.z) * (1 - Math.exp(-2 * dt));
   }
   camFeel.update(dt, !paused && !driving && !game?.dead);   // Phase 8: subtle lean into strafes / turns
-  vehicle?.update(dt, { paused });                     // Phase 4: driving / interaction / headlights
+  vehicle?.update(dt, { paused, lowFx: Q.post === false });   // Phase 4: driving / interaction / headlights (v1.5: whole fleet + sirens)
   if (zombies) zombies.damageMul = driving ? 0.5 : 1;
   weapon?.update(dt);                                  // viewmodel + screen shake (after the camera is placed)
   if (!paused) {
@@ -909,10 +964,11 @@ function loop() {
   if (game) {
     const ch = game.cheats;
     if (ch.infStamina) { controller.stamina = controller.maxStamina; controller.exhausted = false; }
-    if (ch.infAmmo && vehicle) vehicle.fuel = 100;
+    if (ch.infAmmo && vehicle) for (const v of vehicle.list ?? [vehicle]) v.fuel = 100;
     if (zombies) zombies.ignorePlayer = ch.ghost;
     if (!!ch.perf !== !!postfx.perfOn) postfx.showPerf(!!ch.perf);   // Phase 8: FPS & draw-call counter
     if (siege && vehicle?.driving && Math.abs(vehicle.speed) > 1 && Math.hypot(vehicle.pos.x - base.center.x, vehicle.pos.z - base.center.z) < 40) siege.addNoise(0.6 * dt, 'engine');
+    for (const v of vehicle?.cruisers ?? []) if (siege && v.siren && Math.hypot(v.pos.x - base.center.x, v.pos.z - base.center.z) < 60) siege.addNoise(2.5 * dt, 'siren');   // v1.5: a siren at home draws a siege
     hud.weatherLabel = weather?.label ?? '';
   }
   if (community && !paused) {

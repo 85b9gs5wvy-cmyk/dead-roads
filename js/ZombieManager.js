@@ -51,6 +51,11 @@ const VARIANTS = {
     attackDamage: 11, attackCooldown: 0.2, sightRange: 32, fovCos: Math.cos(THREE.MathUtils.degToRad(80)), loseSightAfter: 6,
     wanderSpeed: 0.9, runClamp: 2.2, scale: [1.0, 0.9, 1.0], eye: 0xff4a12, skin: [0.72, 0.55, 0.5],
   },
+  riot: {       // v1.5 armoured SWAT / riot cop: helmet, vest and pads – body shots ricochet, heads / heavy swings / fire work
+    health: 190, chaseSpeed: 2.7, lungeSpeed: 4.6, lungeCooldown: 4, attackDamage: 22, attackCooldown: 0.8, wanderSpeed: 0.45,
+    investigateSpeed: 0.75, rushSpeed: 2.6, sightRange: 22, armor: 100, respawnAfter: 90, knock: 0.35,
+    scale: [1.08, 1.04, 1.08], eye: 0xffc25a, skin: [0.66, 0.7, 0.72], shirt: [0.09, 0.11, 0.17], pants: [0.08, 0.09, 0.12],
+  },
   screamer: {   // weak, never attacks – screams to pull the whole street onto you
     health: 40, sightRange: 28, fovCos: Math.cos(THREE.MathUtils.degToRad(70)), wanderSpeed: 0.45,
     screamCooldown: 16, screamRadius: 80, scale: [0.95, 1.12, 0.95], eye: 0xa8ff6a, skin: [0.86, 0.92, 1.0], noShirt: true,
@@ -191,9 +196,45 @@ export class ZombieManager {
         cache.skin ??= (() => { const m = o.material.clone(); m.color.setRGB(...v.skin); return m; })();
         o.material = cache.skin;
       } else if (name === 'Shirt' && v.noShirt) o.visible = false;
+      else if (name === 'Shirt' && v.shirt) { cache.shirt ??= (() => { const m = o.material.clone(); m.color.setRGB(...v.shirt); return m; })(); o.material = cache.shirt; }
+      else if (name === 'Pants' && v.pants) { cache.pants ??= (() => { const m = o.material.clone(); m.color.setRGB(...v.pants); return m; })(); o.material = cache.pants; }
     });
+    if (v.armor) this.#armorUp(z);
     z.bones = {}; for (const j of POSTURE_JOINTS) z.bones[j] = root.getObjectByName(j);
     z.variant = 1;
+  }
+
+  /** v1.5: riot gear on the rigid body parts – helmet + visor, vest, shoulder & shin guards (shared geometry / materials) */
+  #armorUp(z) {
+    const A = this._armorKit ??= (() => {
+      const shell = new THREE.MeshStandardMaterial({ color: 0x15181d, roughness: 0.45, metalness: 0.55, name: 'RiotArmor' });
+      const visor = new THREE.MeshStandardMaterial({ color: 0x202a30, roughness: 0.08, metalness: 0.2, transparent: true, opacity: 0.55, name: 'RiotVisor' });
+      const strip = new THREE.MeshStandardMaterial({ color: 0xb8b8a8, roughness: 0.6, metalness: 0.1, name: 'RiotStrip' });
+      const helmet = new THREE.SphereGeometry(0.155, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.58); helmet.scale(1, 0.95, 1.08);
+      return { shell, visor, strip, helmet,
+        visorG: new THREE.BoxGeometry(0.22, 0.1, 0.02), vest: new THREE.BoxGeometry(0.53, 0.31, 0.3), belly: new THREE.BoxGeometry(0.37, 0.2, 0.28),
+        band: new THREE.BoxGeometry(0.54, 0.05, 0.305), pad: new THREE.SphereGeometry(0.095, 10, 6), shin: new THREE.BoxGeometry(0.15, 0.3, 0.155) };
+    })();
+    const put = (bone, geo, mat, x, y, zz, rx = 0, sx = 1, sy = 1, sz = 1) => {
+      const b = z.root.getObjectByName(bone); if (!b) return null;
+      const m = new THREE.Mesh(geo, mat); m.position.set(x, y, zz); m.rotation.x = rx; m.scale.set(sx, sy, sz);
+      m.castShadow = true; m.name = 'Armor_NoCol'; b.add(m); return m;
+    };
+    z.armorMeshes = [
+      put('Head', A.helmet, A.shell, 0, 0.085, -0.005), put('Head', A.visorG, A.visor, 0, 0.1, 0.13, -0.15),
+      put('Chest', A.vest, A.shell, 0, 0.13, 0), put('Chest', A.band, A.strip, 0, 0.16, 0), put('Spine', A.belly, A.shell, 0, 0.12, 0),
+      put('UpperArm_L', A.pad, A.shell, 0, -0.01, 0, 0, 1.15, 0.75, 1.15), put('UpperArm_R', A.pad, A.shell, 0, -0.01, 0, 0, 1.15, 0.75, 1.15),
+      put('Shin_L', A.shin, A.shell, 0, -0.18, 0.015), put('Shin_R', A.shin, A.shell, 0, -0.18, 0.015),
+    ].filter(Boolean);
+    z.armor = z.cfg.armor;
+  }
+
+  /** v1.5: the vest / pads come off (melted by fire or battered loose) – the helmet stays */
+  #shedArmor(z) {
+    if (z.armorGone) return;
+    z.armorGone = true; z.armor = 0;
+    for (const m of z.armorMeshes ?? []) if (m.parent?.name !== 'Head') m.visible = false;
+    this.onArmorBreak?.(z);
   }
 
   /** layered on top of the animation clips each frame (mixer rewrites the joints every update) */
@@ -314,20 +355,38 @@ export class ZombieManager {
     return best;
   }
 
-  damage(z, amount, point, dir, head = false, byNpc = null) {
+  /**
+   * kind (v1.5): 'bullet' | 'buckshot' | 'melee' | 'heavy' (a full-strength crowbar swing) | 'fire' | 'vehicle'.
+   * Riot armour: body hits from bullets / light melee mostly glance off (returns 'armor' – the caller shows sparks,
+   * not blood); headshots, heavy swings, vehicles and fire get through, and fire / heavy blows strip the armour.
+   */
+  damage(z, amount, point, dir, head = false, byNpc = null, kind = 'bullet') {
     if (z.state === STATE.DEAD) return;
+    let res = 'hit';
+    if (z.cfg.armor && !z.armorGone && !head) {
+      if (kind === 'fire') { amount *= 1.5; z.armor -= amount * 3; }
+      else if (kind === 'heavy') { z.armor -= 34; this.onArmorHit?.(z, point, dir, false); }
+      else if (kind !== 'vehicle') {
+        amount *= kind === 'melee' ? 0.45 : kind === 'buckshot' ? 0.35 : 0.18;
+        z.armor -= amount * 0.4; res = 'armor';
+        this.onArmorHit?.(z, point, dir, true);          // ricochet sparks + ping
+      }
+      if (z.armor <= 0) this.#shedArmor(z);
+    }
     z.hp -= amount;
     // knockback
-    z.pos.addScaledVector(dir, head ? 0.35 : 0.25);
+    const kb = z.cfg.knock ?? 1;
+    z.pos.addScaledVector(dir, (head ? 0.35 : 0.25) * kb);
     this.#resolve(z);
-    if (z.hp <= 0) return this.#kill(z, dir);
-    if (z.state === STATE.SLEEP) { this.wake(z); return; }
-    z.flinch = 0.42;
+    if (z.hp <= 0) { this.#kill(z, dir); return res; }
+    if (z.state === STATE.SLEEP) { this.wake(z); return res; }
+    z.flinch = res === 'armor' ? 0.12 : 0.42;
     this.#play(z, 'Hit', 0.05, true);
     // getting hit always makes it aggressive toward the player
     this.#setState(z, STATE.CHASE);
     if (byNpc?.alive) { z.npc = byNpc; z.lastSeen = byNpc.pos.clone(); }   // Phase 6: turns on the follower who hit it
     else { z.npc = null; z.lastSeen = this.controller.position.clone(); }
+    return res;
   }
 
   /** Called when the player respawns. */
@@ -446,7 +505,7 @@ export class ZombieManager {
   #think(z, dt, playerPos) {
     if (z.npc && (!z.npc.alive || z.npc.riding || z.npc.hidden)) z.npc = null;
     const player = z.npc ? z.npc.pos : playerPos;          // Phase 6: current target (player or NPC)
-    z.dist = z.npc ? Math.hypot(player.x - z.pos.x, player.z - z.pos.z) : z.distToPlayer;
+    z.dist = (z.npc ? Math.hypot(player.x - z.pos.x, player.z - z.pos.z) : z.distToPlayer) + (Math.abs((player.y ?? 0) - z.pos.y) > 1.2 ? 9 : 0);   // v1.5: another floor is never 'close'
     if (this.ignorePlayer && !z.npc && (z.state === STATE.CHASE || z.state === STATE.ATTACK)) { z.state = STATE.IDLE; z.target = null; z.timer = 0; this.#syncAnim(z, 0.3); }
     if (z.type === 'screamer') return this.#thinkScreamer(z, dt, player);
     if (z.type === 'sprinter' && z.canSee && z.state !== STATE.CHASE && z.state !== STATE.ATTACK) this.onLockOn?.(z);
@@ -564,7 +623,7 @@ export class ZombieManager {
     for (const z of this.zombies) {
       if (z.state === STATE.DEAD || z.state === STATE.CHASE || z.state === STATE.ATTACK || z.state === STATE.SCREAM) continue;
       if (z.type === 'screamer' && e.source === 'scream') continue;
-      if (this.ignorePlayer && !['siege', 'npc', 'firecracker', 'heart', 'fire'].includes(e.source)) continue;   // Ghost Mode only hides *your* sounds
+      if (this.ignorePlayer && !['siege', 'npc', 'firecracker', 'heart', 'fire', 'siren'].includes(e.source)) continue;   // Ghost Mode only hides *your* sounds
       // v1.4: 'floors' sounds (tower elevators) are muffled by every slab in between – a ding on the 4th floor
       // wakes the 4th floor, not the lobby or the roof. Other sounds keep the v1.3 flat (2-D) hearing.
       const dy = e.floors ? Math.abs((e.position.y ?? z.pos.y) - z.pos.y) : 0;
@@ -635,6 +694,7 @@ export class ZombieManager {
     z.hp = z.cfg.health; z.state = z.sleeper ? STATE.SLEEP : STATE.IDLE; z.timer = 0; z.target = null; z.rush = false; z.lastSeen = null;
     z.flinch = 0; z.deadT = 0; z.unseen = 0; z.home.copy(at); z.litT = 0; z.fly = null; z.screamCd = 0.6; z.screamT = 0;
     if (z.sleeper) { z.yaw = z.sleeper.yaw; at = z.sleeper.pos; }
+    if (z.cfg.armor) { z.armor = z.cfg.armor; z.armorGone = false; for (const m of z.armorMeshes ?? []) m.visible = true; }   // v1.5: fresh riot gear
     z.mixer?.stopAllAction(); z.anim = null;
     z.pos.copy(at);
     this.#place(z, at);
@@ -677,6 +737,7 @@ export class ZombieManager {
     if (!target) return;
     const want = Math.atan2(target.x - z.pos.x, target.z - z.pos.z);
     let d = want - z.yaw; d = Math.atan2(Math.sin(d), Math.cos(d));
+    if (z.stair) { z.yaw = want; return; }               // v1.5: on a staircase – face straight up / down the flight
     z.yaw += THREE.MathUtils.clamp(d, -turnRate * dt, turnRate * dt);
   }
 
@@ -690,6 +751,11 @@ export class ZombieManager {
       z.navT = 0.3 + Math.random() * 0.15;
     }
     const r = z._nav;
+    z.stair = r.stair ?? null;                            // v1.5: climbing / descending (InteriorSystem.stairAssist)
+    if (r.teleport) {                                     // v1.5: stepped through a stairwell door to the other floor
+      z.pos.copy(r.teleport); z._nav = null; z.stair = null; this.#place(z, z.pos);
+      return null;
+    }
     const wantsIn = z.state === STATE.CHASE || z.state === STATE.INVESTIGATE || z.state === STATE.ATTACK;
     if (r.blocked && r.door && r.door.angle < 0.9) {
       if (!wantsIn) { z.target = null; z._nav = null; z.banging = null; return null; }   // wanderers turn away from closed doors
@@ -707,7 +773,7 @@ export class ZombieManager {
     return r.point;
   }
 
-  #arrived(z, t, r) { return t && Math.hypot(t.x - z.pos.x, t.z - z.pos.z) < r; }
+  #arrived(z, t, r) { return t && Math.hypot(t.x - z.pos.x, t.z - z.pos.z) < r && Math.abs((t.y ?? z.pos.y) - z.pos.y) < 1.2; }   // v1.5: right floor too
 
   #move(z, dt) {
     const before = _w.copy(z.pos);
@@ -715,6 +781,11 @@ export class ZombieManager {
     if (z.speed > 0) {
       z.pos.x += Math.sin(z.yaw) * z.speed * dt;
       z.pos.z += Math.cos(z.yaw) * z.speed * dt;
+    }
+    if (z.stair && this.nav) {                            // v1.5: on the stairs – no wall snagging, smooth walk height
+      const y = this.nav.stairAssist(z.pos, z.stair, dt);
+      if (y !== null) { z.pos.y = y; z.stuckT = 0; z.root.position.copy(z.pos); z.root.rotation.y = z.yaw; if (z.state === STATE.IDLE || z.state === STATE.INVESTIGATE) this.#syncAnim(z, 0.35); return; }
+      z.stair = null;
     }
     this.#resolve(z);
     // stuck detection while wandering / investigating -> pick a new goal

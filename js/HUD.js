@@ -226,7 +226,7 @@ export class HUD {
       <div class="p4-veh">
         <div class="spd">0<small>km/h</small></div>
         <div class="row fuel"><span>Fuel</span><div class="bar"><i></i></div><b>0%</b></div>
-        <div class="row cond"><span>Truck</span><div class="bar"><i></i></div><b>0%</b></div>
+        <div class="row cond"><span>Body</span><div class="bar"><i></i></div><b>0%</b></div>
         <div class="row"><span>Bed</span><span class="bed" style="color:#e9e1d2">0/4</span><b class="hl">off</b></div>
         <div class="keys">WASD drive · Space brake · F lights · C camera · E exit</div>
       </div>
@@ -268,13 +268,13 @@ export class HUD {
       <span><kbd>LMB</kbd></span><span>Swing crowbar (uses stamina)</span>
       <span><kbd>E</kbd> hold</span><span>Search crate quietly (4 s)</span>
       <span><kbd>Shift</kbd>+<kbd>E</kbd></span><span>Fast search (1.5 s, may crash loudly)</span>
-      <span><kbd>H</kbd></span><span>Use meds (+35 health)</span>
+      <span><kbd>H</kbd></span><span>Use meds (+35 health) · in a police cruiser: siren</span>
       <span><kbd>F</kbd></span><span>Flashlight</span>
       <span><kbd>Tab</kbd></span><span>Community &amp; Base (switch survivors, upgrades)</span>
       <span><kbd>E</kbd> at locker</span><span>Deposit rucksack</span>
       <span><kbd>T</kbd></span><span>Skip 1 hour (testing)</span>
       <span><kbd>E</kbd> at the truck</span><span>Drive (door) · trunk (tailgate)</span>
-      <span>In the truck</span><span>WASD drive · Space brake · F headlights · C camera</span>
+      <span>In the truck</span><span>WASD drive · Space brake · F headlights · C camera · H siren (police cruisers)</span>
       <span><kbd>1</kbd> <kbd>2</kbd></span><span>Crowbar / 9mm pistol</span>
       <span><kbd>M</kbd></span><span>Tactical map · click to set a waypoint</span>
       <span><kbd>3</kbd></span><span>Pump shotgun (once found)</span>
@@ -557,7 +557,8 @@ export class HUD {
       this.el.fuelRow.classList.toggle('low', v.fuel < 15);
       this.el.condI.style.transform = `scaleX(${v.health / 100})`; this.el.condB.textContent = `${Math.round(v.health)}%`;
       this.el.condRow.classList.toggle('low', v.health < 35);
-      this.el.bed.textContent = `${v.trunk.length}/4 rucksacks`; this.el.hl.textContent = v.lights ? 'lights' : 'dark';
+      const ts = v.cfg?.trunkSize ?? 4;   // v1.5: cruiser trunk holds one
+      this.el.bed.textContent = `${v.trunk.length}/${ts} rucksack${ts > 1 ? 's' : ''}`; this.el.hl.textContent = (v.lights ? 'lights' : 'dark') + (v.siren ? ' · SIREN' : '');
     }
     if (this.el.clockT.textContent !== this.info.clock) {
       this.el.clockT.textContent = this.info.clock; this.el.clockD.textContent = this.info.day;

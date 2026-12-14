@@ -1,4 +1,6 @@
-// VehicleSystem.js – drivable rusted pickup (pickup_truck.glb).
+// VehicleSystem.js – drivable rusted pickup (pickup_truck.glb) – v1.5: + police cruisers (police_cruiser.glb, profile
+// 'cruiser': faster, 1-rucksack trunk, lightbar + siren on H / the mobile Siren button) and VehicleFleet, which looks
+// like the old single `vehicle` to the rest of the game (it forwards to whichever vehicle you are driving / last drove).
 //   E at a door: get in / out · WASD drive · Space brake · F headlights · C interior/hood camera
 //   Fuel drains while driving (auto top-up from Fuel resources when you get in below 50 %)
 //   Engine noise emits NoiseEvents · hitting zombies at speed launches/kills them
@@ -8,11 +10,24 @@
 import * as THREE from 'three';
 
 const CFG = {
+  label: 'Truck', noun: 'bed', id: 'truck',
   maxSpeed: 21, reverseMax: 6, accel: 7.5, brake: 15, handbrake: 20, reverseAccel: 4.5,
   drag: 0.28, roll: 1.4, wheelbase: 3.05, track: 1.64, maxSteer: 0.55, steerRate: 2.6,
   wheelRadius: 0.38, fuelBurn: 0.32, idleBurn: 0.025, trunkSize: 4,
   seat: new THREE.Vector3(-0.08, 1.52, -0.42), hood: new THREE.Vector3(2.15, 1.48, 0),
-  exit: new THREE.Vector3(0.25, 0, -2.0),
+  exit: new THREE.Vector3(0.25, 0, -2.0), exitAlt: new THREE.Vector3(0.25, 0, 2.0),
+  lamp: [2.62, 0.83, 0.7], hoodX: 1.3, trunkX: -0.75, bedSacks: true, siren: false,
+  passenger: [-0.3, -0.14, 0.42], bodyTop: 1.8,
+};
+/** v1.5: the drivable police cruiser – quicker and lighter, a one-rucksack trunk, a lightbar and a siren */
+export const CRUISER = {
+  ...CFG, label: 'Police cruiser', noun: 'trunk', id: 'cruiser',
+  maxSpeed: 28, reverseMax: 7, accel: 9.6, brake: 17, handbrake: 22, reverseAccel: 5.2, drag: 0.25, roll: 1.3,
+  wheelbase: 2.8, track: 1.54, maxSteer: 0.52, steerRate: 2.9, wheelRadius: 0.33, fuelBurn: 0.36, idleBurn: 0.03, trunkSize: 1,
+  seat: new THREE.Vector3(-0.25, 1.17, -0.38), hood: new THREE.Vector3(1.55, 1.62, 0),
+  exit: new THREE.Vector3(-0.2, 0, -1.95), exitAlt: new THREE.Vector3(-0.2, 0, 1.95),
+  lamp: [2.44, 0.66, 0.62], hoodX: 1.6, trunkX: -1.6, bedSacks: false, siren: true,
+  passenger: [-0.35, 0.18, 0.38], bodyTop: 1.45,
 };
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _m3 = new THREE.Matrix3(), _l = new THREE.Vector3();
 
@@ -33,9 +48,11 @@ function beam(len, angle) {
 }
 
 export class VehicleSystem extends EventTarget {
-  constructor({ scene, model, camera, controller, game, hud, audio, zombies, particles, heightAt, base = null }) {
+  constructor({ scene, model, camera, controller, game, hud, audio, zombies, particles, heightAt, base = null, cfg = CFG, name = null }) {
     super();
-    Object.assign(this, { scene, root: model, camera, controller, game, hud, audio, zombies, particles, heightAt, base });
+    Object.assign(this, { scene, root: model, camera, controller, game, hud, audio, zombies, particles, heightAt, base, cfg });
+    this.name = name ?? cfg.label;
+    this.siren = false; this._sirenT = 0;
     this.pos = new THREE.Vector3(); this.yaw = 0; this.pitch = 0; this.roll = 0;
     this.speed = 0; this.steer = 0; this.throttle = 0;
     this.fuel = 70; this.health = 100; this.trunk = [];
@@ -56,14 +73,14 @@ export class VehicleSystem extends EventTarget {
     this.spots = [];
     for (const z of [-0.7, 0.7]) {
       const s = new THREE.SpotLight(0xfff2d8, 0, 55, 0.5, 0.45, 1.4);
-      s.position.set(2.62, 0.83, z); s.target.position.set(14, -0.4, z * 1.4);
+      s.position.set(cfg.lamp[0], cfg.lamp[1], z * cfg.lamp[2] / 0.7); s.target.position.set(14, -0.4, z * 1.4);
       model.add(s, s.target);
       const b = beam(10, 0.42); b.position.copy(s.position); b.rotation.set(0, -z * 0.04, -0.04); model.add(b);
       this.spots.push({ s, b });
     }
     // rucksacks visible in the bed
     const sackGeo = new THREE.SphereGeometry(0.28, 12, 8); sackGeo.scale(1, 0.62, 0.8);
-    this.sacks = [[-1.15, 0.36], [-1.15, -0.36], [-2.0, 0.36], [-2.0, -0.36]].map(([x, z]) => {
+    this.sacks = (cfg.bedSacks ? [[-1.15, 0.36], [-1.15, -0.36], [-2.0, 0.36], [-2.0, -0.36]] : []).map(([x, z]) => {
       const m = new THREE.Mesh(sackGeo, new THREE.MeshStandardMaterial({ color: 0x6b5a3a, roughness: 0.95 }));
       m.position.set(x, 1.0, z); m.rotation.y = Math.random(); m.visible = false; m.castShadow = true; m.name = 'Sack_NoCol';
       model.add(m); return m;
@@ -78,9 +95,16 @@ export class VehicleSystem extends EventTarget {
       box.union(o.geometry.boundingBox.clone().applyMatrix4(new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld)));
     });
     if (box.isEmpty()) box.set(new THREE.Vector3(-2.75, 0.4, -1), new THREE.Vector3(2.7, 1.8, 1));
-    box.max.y = Math.max(box.max.y, 1.8);
-    this.collider = { box, matrix: new THREE.Matrix4(), inverse: new THREE.Matrix4(), top: 1.8, bottom: 0, cx: 0, cz: 0, reach: 3.2, vehicle: true };
+    box.max.y = Math.max(box.max.y, cfg.bodyTop);
+    this.collider = { box, matrix: new THREE.Matrix4(), inverse: new THREE.Matrix4(), top: cfg.bodyTop, bottom: 0, cx: 0, cz: 0, reach: 3.2, vehicle: true };
     controller.colliders.push(this.collider);
+    // v1.5 lightbar: per-car copies of the red / blue lens materials (they flash with the siren)
+    this.barMats = [];
+    model.getObjectByName('Lightbar')?.traverse((o) => {
+      if (!o.isMesh || !/Light(Red|Blue)/.test(o.material?.name ?? '')) return;
+      o.material = o.material.clone(); o.material.emissiveIntensity = 0; this.barMats.push(o.material);
+    });
+    this.lightbar = model.getObjectByName('Lightbar') ?? null;
   }
 
   get forward() { return _v.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw)); }
@@ -95,10 +119,11 @@ export class VehicleSystem extends EventTarget {
   enter() {
     if (this.driving || this.game.dead) return;
     if (this.game.rucksack) {
-      if (this.trunk.length < CFG.trunkSize) { this.trunk.push(this.game.rucksack); this.game.setRucksack(null); this.hud.toast('Rucksack thrown in the bed'); }
+      if (this.trunk.length < this.cfg.trunkSize) { this.trunk.push(this.game.rucksack); this.game.setRucksack(null); this.hud.toast(`Rucksack thrown in the ${this.cfg.noun}`); }
     }
     if (this.fuel < 50 && this.game.resources.fuel > 0) this.refuel();
     if (this.health <= 0) this.hud.toast('The engine is wrecked — repair it at the hood with a Vehicle Toolkit', true);
+    if (this.cfg.siren && !this._sirenTold) { this._sirenTold = true; this.hud.toast(`Police cruiser — ${this.touch ? 'the SIREN button' : 'H'} toggles the siren & lightbar (draws every zombie for blocks)`); }
     this.driving = true;
     this._lookYaw0 = this.controller.yaw;
     this.controller.yaw = 0; this.controller.pitch = 0;
@@ -119,12 +144,12 @@ export class VehicleSystem extends EventTarget {
   }
 
   placePlayerBeside() {
-    const tryLocal = [CFG.exit, new THREE.Vector3(0.25, 0, 2.0), new THREE.Vector3(-3.6, 0, 0), new THREE.Vector3(3.6, 0, 0)];
+    const tryLocal = [this.cfg.exit, this.cfg.exitAlt, new THREE.Vector3(-3.6, 0, 0), new THREE.Vector3(3.6, 0, 0)];
     for (const l of tryLocal) {
       const p = this.root.localToWorld(l.clone());
       if (!this.#blocked(p)) { this.#placePlayer(p); return; }
     }
-    this.#placePlayer(this.root.localToWorld(CFG.exit.clone()));
+    this.#placePlayer(this.root.localToWorld(this.cfg.exit.clone()));
   }
 
   #placePlayer(p) {
@@ -163,11 +188,12 @@ export class VehicleSystem extends EventTarget {
     if (!hit) return;
     const local = this.root.worldToLocal(hit.point.clone());
     const kind = 'interact';
-    if (local.x > 1.3) {   // Phase 7: front hood – repairs
+    if (local.x > this.cfg.hoodX) {   // Phase 7: front hood – repairs
       const hp = Math.round(this.health), kits = this.game.inventory?.toolkit ?? 0;
-      if (hp >= 100) { this.hud.prompt('Truck · engine & body 100%', 'Nothing to fix', null); this._repairT = 0; return; }
-      if (kits <= 0) { this.hud.prompt(`Truck · condition ${hp}%${hp <= 0 ? ' · WRECKED' : ''}`, 'Craft a Vehicle Toolkit at the Workshop (Tab menu) to repair it', null); this._repairT = 0; return; }
-      this.hud.prompt(`<kbd>E</kbd> hold — repair the truck (${hp}%)`, `Uses 1 Vehicle Toolkit (${kits} carried) · noisy work`, 'interact');
+      const L = this.cfg.label;
+      if (hp >= 100) { this.hud.prompt(`${L} · engine & body 100%`, 'Nothing to fix', null); this._repairT = 0; return; }
+      if (kits <= 0) { this.hud.prompt(`${L} · condition ${hp}%${hp <= 0 ? ' · WRECKED' : ''}`, 'Craft a Vehicle Toolkit at the Workshop (Tab menu) to repair it', null); this._repairT = 0; return; }
+      this.hud.prompt(`<kbd>E</kbd> hold — repair the ${L.toLowerCase()} (${hp}%)`, `Uses 1 Vehicle Toolkit (${kits} carried) · noisy work`, 'interact');
       if (held) {
         this._repairT = (this._repairT ?? 0) + (this._dt ?? 1 / 60);
         this._ratchetT = (this._ratchetT ?? 0) - (this._dt ?? 1 / 60);
@@ -176,38 +202,39 @@ export class VehicleSystem extends EventTarget {
         if (this._repairT >= 3) {
           this._repairT = 0; this.hud.progress(0);
           this.game.addItem('toolkit', -1); this.repair(true);
-          this.hud.toast('Truck repaired — engine and body back to 100%');
+          this.hud.toast(`${this.cfg.label} repaired — engine and body back to 100%`);
           this.audio?.upgrade?.();
         }
       } else if (this._repairT > 0) { this._repairT = 0; this.hud.progress(0); }
       return;
     }
     this._repairT = 0;
-    if (local.x < -0.75) {
-      const n = this.trunk.length, r = this.game.rucksack;
-      if (r && n < CFG.trunkSize) {
-        this.hud.prompt(`<kbd>E</kbd> — stow ${r.label} rucksack in the bed`, `Truck bed ${n}/${CFG.trunkSize}`, kind);
+    if (local.x < this.cfg.trunkX) {
+      const n = this.trunk.length, r = this.game.rucksack, C = this.cfg, where = `${C.label} ${C.noun}`;
+      if (r && n < C.trunkSize) {
+        this.hud.prompt(`<kbd>E</kbd> — stow ${r.label} rucksack in the ${C.noun}`, `${where} ${n}/${C.trunkSize}`, kind);
         if (pressed) { this.trunk.push(r); this.game.setRucksack(null); this.audio?.rucksack(false); this.dispatchEvent(new CustomEvent('trunk')); }
       } else if (!r && n > 0) {
         const top = this.trunk[n - 1];
-        this.hud.prompt(`<kbd>E</kbd> — take ${top.label} rucksack ×${top.amount}`, `Truck bed ${n}/${CFG.trunkSize}`, kind);
+        this.hud.prompt(`<kbd>E</kbd> — take ${top.label} rucksack ×${top.amount}`, `${where} ${n}/${C.trunkSize}`, kind);
         if (pressed) { this.game.setRucksack(this.trunk.pop()); this.audio?.rucksack(true); this.dispatchEvent(new CustomEvent('trunk')); }
-      } else this.hud.prompt(r ? 'Truck bed is full' : 'Truck bed — empty', `${n}/${CFG.trunkSize} rucksacks`, null);
+      } else this.hud.prompt(r ? `${where} is full` : `${where} — empty`, `${n}/${C.trunkSize} rucksack${C.trunkSize > 1 ? 's' : ''}`, null);
       return;
     }
     const fuelTxt = `Fuel ${Math.round(this.fuel)}% · ${this.game.resources.fuel} can${this.game.resources.fuel === 1 ? '' : 's'} at hand`;
-    this.hud.prompt(`<kbd>E</kbd> — drive`, fuelTxt + (this.fuel < 50 && this.game.resources.fuel > 0 ? ' · will top up' : ''), kind);
+    this.hud.prompt(`<kbd>E</kbd> — drive${this.cfg.siren ? ' the police cruiser' : ''}`, fuelTxt + (this.fuel < 50 && this.game.resources.fuel > 0 ? ' · will top up' : ''), kind);
     if (pressed) this.enter();
   }
 
   // ---------------------------------------------------------------------------------
-  update(dt, { paused = false } = {}) {
+  update(dt, { paused = false, noInteract = false } = {}) {
     this._dt = dt;
     const k = this.controller.keys;
     const e = k.has('KeyE'), pressed = e && !this._ePrev; this._ePrev = e;
     if (paused) { this.#sync(); return; }
+    this.#sirenTick(dt);
     if (!this.driving) {
-      if (this.controller.enabled) this.#interact(pressed, e);
+      if (this.controller.enabled && !noInteract) this.#interact(pressed, e);
       else this._repairT = 0;
       if (this.driving) { this.#sync(); this.#driveCamera(0.016); return; }   // just got in: don't treat the same E press as "exit"
     }
@@ -227,22 +254,22 @@ export class VehicleSystem extends EventTarget {
 
     // longitudinal
     let v = this.speed;
-    const vmax = CFG.maxSpeed * (0.55 + 0.45 * this.health / 100);
-    if (gas) v += (v < -0.3 ? CFG.brake : CFG.accel * Math.max(0, 1 - Math.max(0, v) / vmax)) * dt;
-    if (rev) { if (v > 0.5) v -= CFG.brake * dt; else if (engine) v = Math.max(-CFG.reverseMax, v - CFG.reverseAccel * dt); }
-    if (brake) v -= Math.sign(v) * Math.min(Math.abs(v), CFG.handbrake * dt);
-    const resist = v * CFG.drag * dt + Math.sign(v) * (gas || rev ? 0.2 : CFG.roll) * dt;
+    const vmax = this.cfg.maxSpeed * (0.55 + 0.45 * this.health / 100);
+    if (gas) v += (v < -0.3 ? this.cfg.brake : this.cfg.accel * Math.max(0, 1 - Math.max(0, v) / vmax)) * dt;
+    if (rev) { if (v > 0.5) v -= this.cfg.brake * dt; else if (engine) v = Math.max(-this.cfg.reverseMax, v - this.cfg.reverseAccel * dt); }
+    if (brake) v -= Math.sign(v) * Math.min(Math.abs(v), this.cfg.handbrake * dt);
+    const resist = v * this.cfg.drag * dt + Math.sign(v) * (gas || rev ? 0.2 : this.cfg.roll) * dt;
     v = Math.abs(resist) > Math.abs(v) ? 0 : v - resist;
     this.speed = v;
     // v1.1: tire screech when braking hard (or slamming into reverse) at speed, plus hard cornering
     const hardBrake = (brake || (rev && v > 0.5)) ? Math.min(1, Math.max(0, Math.abs(v) - 4) / 10) : 0;
-    const corner = Math.max(0, Math.abs(this.steer) / CFG.maxSteer - 0.6) * Math.max(0, Math.abs(v) - 12) / 9;
+    const corner = Math.max(0, Math.abs(this.steer) / this.cfg.maxSteer - 0.6) * Math.max(0, Math.abs(v) - 12) / 9;
     this.audio?.setSkid?.(this.driving ? Math.min(1, hardBrake + corner) : 0);
 
     // steering (less lock at speed)
-    const lock = CFG.maxSteer * (1 - 0.55 * Math.min(1, Math.abs(v) / CFG.maxSpeed));
-    this.steer += (steerIn * lock - this.steer) * (1 - Math.exp(-CFG.steerRate * 2 * dt));
-    this.yaw += (v / CFG.wheelbase) * Math.tan(this.steer) * dt;
+    const lock = this.cfg.maxSteer * (1 - 0.55 * Math.min(1, Math.abs(v) / this.cfg.maxSpeed));
+    this.steer += (steerIn * lock - this.steer) * (1 - Math.exp(-this.cfg.steerRate * 2 * dt));
+    this.yaw += (v / this.cfg.wheelbase) * Math.tan(this.steer) * dt;
     const f = this.forward;
     this.pos.x += f.x * v * dt; this.pos.z += f.z * v * dt;
 
@@ -252,22 +279,22 @@ export class VehicleSystem extends EventTarget {
 
     // fuel, engine noise, audio
     if (engine) {
-      this.fuel = Math.max(0, this.fuel - (CFG.idleBurn + CFG.fuelBurn * (gas ? 1 : 0)) * dt);
+      this.fuel = Math.max(0, this.fuel - (this.cfg.idleBurn + this.cfg.fuelBurn * (gas ? 1 : 0)) * dt);
       if (this.fuel === 0) { this.hud.toast('Out of fuel — the engine coughs and dies', true); this.audio?.engineStop(); }
       this._noiseT -= dt;
       if (this._noiseT <= 0) { this.game.emitNoise(this.pos, 16 + Math.abs(v) * 1.3, { loudness: 0.55, source: 'engine' }); this._noiseT = 0.6; }
-      this.audio?.engineUpdate(Math.abs(v) / CFG.maxSpeed, this.throttle);
+      this.audio?.engineUpdate(Math.abs(v) / this.cfg.maxSpeed, this.throttle);
     }
 
     // wheels
-    this._spin += (v / CFG.wheelRadius) * dt;
+    this._spin += (v / this.cfg.wheelRadius) * dt;
     this.wheels.forEach((w, i) => { if (!w) return; w.rotation.z = -this._spin; w.rotation.y = i < 2 ? this.steer : 0; });
 
     // lights
     const on = this.lights && alive;
     for (const { s, b } of this.spots) { s.intensity = on ? 140 : 0; b.material.uniforms.uOpacity.value = on ? 0.05 : 0; b.visible = on; }
     for (const m of this.lensMats) m.emissiveIntensity = on ? 3 : 0;
-    this.sacks.forEach((s, i) => {
+    this.sacks.forEach((s, i) => {   // (pickup bed only)
       s.visible = i < this.trunk.length;
       if (s.visible) s.material.color.set({ food: 0x6b5a3a, meds: 0x7a3030, materials: 0x4a5560, fuel: 0x7a6a20 }[this.trunk[i].type] ?? 0x6b5a3a);
     });
@@ -307,7 +334,7 @@ export class VehicleSystem extends EventTarget {
         this.speed *= -0.2;
       }
     }
-    const L = 240; this.pos.x = THREE.MathUtils.clamp(this.pos.x, -L, L); this.pos.z = THREE.MathUtils.clamp(this.pos.z, -L, L);
+    const L = 300; this.pos.x = THREE.MathUtils.clamp(this.pos.x, -L, L); this.pos.z = THREE.MathUtils.clamp(this.pos.z, -L, L);   // v1.5: downtown reaches z 250
   }
 
   #hurt(n) {
@@ -339,7 +366,7 @@ export class VehicleSystem extends EventTarget {
       const dir = new THREE.Vector3(f.x * Math.sign(v), 0, f.z * Math.sign(v));
       const point = new THREE.Vector3(z.pos.x, z.pos.y + 1.0, z.pos.z);
       if (Math.abs(v) > 7) this.zombies.launch(z, dir.clone().multiplyScalar(Math.abs(v) * 1.05).add(new THREE.Vector3(0, 2.5 + Math.abs(v) * 0.22, 0)));
-      else this.zombies.damage(z, Math.abs(v) * 14, point, dir, false);
+      else this.zombies.damage(z, Math.abs(v) * 14, point, dir, false, null, 'vehicle');
       this.particles.bloodBurst(point, dir, 34);
       this.audio?.thud(false);
       this.#hurt(2.5);
@@ -351,14 +378,14 @@ export class VehicleSystem extends EventTarget {
 
   /** follow the terrain: height from 4 wheel contacts, pitch & roll from their differences */
   #settle(dt) {
-    const f = this.forward, rx = -f.z, rz = f.x, hb = CFG.wheelbase / 2, ht = CFG.track / 2;
+    const f = this.forward, rx = -f.z, rz = f.x, hb = this.cfg.wheelbase / 2, ht = this.cfg.track / 2;
     const h = (a, b) => this.heightAt(this.pos.x + f.x * a + rx * b, this.pos.z + f.z * a + rz * b);
     const fl = h(hb, -ht), fr = h(hb, ht), rl = h(-hb, -ht), rr = h(-hb, ht);
     const y = (fl + fr + rl + rr) / 4;
     const k = 1 - Math.exp(-12 * dt);
     this.pos.y += (y - this.pos.y) * k;
-    this.pitch += (Math.atan2((fl + fr) / 2 - (rl + rr) / 2, CFG.wheelbase) - this.pitch) * k;
-    this.roll += (Math.atan2((fl + rl) / 2 - (fr + rr) / 2, CFG.track) - this.roll) * k;
+    this.pitch += (Math.atan2((fl + fr) / 2 - (rl + rr) / 2, this.cfg.wheelbase) - this.pitch) * k;
+    this.roll += (Math.atan2((fl + rl) / 2 - (fr + rr) / 2, this.cfg.track) - this.roll) * k;
   }
 
   #sync() {
@@ -373,7 +400,7 @@ export class VehicleSystem extends EventTarget {
 
   #driveCamera(dt) {
     const c = this.controller, cam = this.camera;
-    const seat = this.camMode === 'interior' ? CFG.seat : CFG.hood;
+    const seat = this.camMode === 'interior' ? this.cfg.seat : this.cfg.hood;
     cam.position.copy(this.root.localToWorld(_w.copy(seat)));
     const lookYaw = THREE.MathUtils.clamp(c.yaw, -1.9, 1.9), lookPitch = THREE.MathUtils.clamp(c.pitch, -0.7, 0.5);
     c.yaw = lookYaw; c.pitch = lookPitch;
@@ -389,12 +416,110 @@ export class VehicleSystem extends EventTarget {
   }
 
   // ---------------------------------------------------------------------------------
+  /** v1.5: siren + lightbar (cruisers). Keeps wailing after you get out – that's the point: a lure. */
+  toggleSiren(on = !this.siren) {
+    if (!this.cfg.siren) return false;
+    this.siren = !!on; this._sirenT = 0;
+    this.audio?.click?.();
+    this.audio?.policeSiren?.(this, this.siren, this.#hearDist());
+    this.dispatchEvent(new CustomEvent('siren', { detail: this.siren }));
+    return true;
+  }
+  #hearDist() { const p = this.controller.position; return Math.min(1, Math.hypot(p.x - this.pos.x, p.z - this.pos.z) / 120); }
+  #sirenTick(dt) {
+    if (!this.cfg.siren) return;
+    const t = (this._flashT = (this._flashT ?? 0) + dt);
+    const phase = Math.floor(t * 6) % 4;                  // wig-wag: red red blue blue
+    for (const m of this.barMats) {
+      const red = m.name === 'LightRed';
+      m.emissiveIntensity = this.siren ? ((red ? phase < 2 : phase >= 2) ? 5 : 0.25) : 0;
+    }
+    if (!this.siren) return;
+    this._sirenT -= dt;
+    if (this._sirenT <= 0) {                            // a huge NoiseEvent every half second – zombies rush it
+      this._sirenT = 0.5;
+      this.game.emitNoise(this.pos.clone().setY(this.pos.y + 1.4), 85, { loudness: 1, source: 'siren' });
+    }
+    this.audio?.policeSiren?.(this, true, this.#hearDist());
+  }
+  /** lightbar world position (for the shared flashing light) */
+  barWorld(out) { return this.lightbar ? this.lightbar.getWorldPosition(out) : out.copy(this.pos).setY(this.pos.y + 1.5); }
+
   serialize() {
-    return { x: this.pos.x, z: this.pos.z, yaw: this.yaw, fuel: this.fuel, health: this.health, trunk: this.trunk.slice(), lights: this.lights };
+    return { x: this.pos.x, z: this.pos.z, yaw: this.yaw, fuel: this.fuel, health: this.health, trunk: this.trunk.slice(), lights: this.lights, siren: this.siren ? 1 : 0 };
   }
   restore(d) {
     if (!d) return;
     this.placeAt(d.x, d.z, d.yaw);
-    this.fuel = d.fuel ?? this.fuel; this.health = d.health ?? 100; this.trunk = d.trunk ?? []; this.lights = !!d.lights;
+    this.fuel = d.fuel ?? this.fuel; this.health = d.health ?? 100; this.trunk = Array.isArray(d.trunk) ? d.trunk.slice(0, this.cfg.trunkSize) : []; this.lights = !!d.lights;
+    if (this.cfg.siren) { this.siren = !!d.siren; this._sirenT = 0; if (!this.siren) this.audio?.policeSiren?.(this, false); }   // quietly (no toast / save on load)
+  }
+}
+
+// =====================================================================================
+/**
+ * v1.5: every drivable vehicle behind one object with the old single-vehicle API (driving, pos, yaw, speed, fuel,
+ * health, trunk, lights, enter/exit/crash/roadkill events …). It forwards to the vehicle you are driving – or the one
+ * you drove last – so HUD, map, followers, mobile controls and saves keep working unchanged.
+ */
+export class VehicleFleet extends EventTarget {
+  constructor(list, { scene }) {
+    super();
+    this.list = list; this.active = list[0];
+    for (const v of list) {
+      for (const type of ['enter', 'exit', 'crash', 'roadkill', 'trunk', 'wrecked', 'repaired', 'siren']) {
+        v.addEventListener(type, (e) => { if (type === 'enter') this.active = v; this.dispatchEvent(new CustomEvent(type, { detail: e.detail })); });
+      }
+    }
+    // one shared flashing light for whichever siren is closest (constant light count: no shader recompiles)
+    this.flash = new THREE.PointLight(0xff2020, 0, 26, 1.6); this.flash.castShadow = false; this.flash.name = 'SirenLight';
+    scene.add(this.flash);
+  }
+  get truck() { return this.list[0]; }
+  get cruisers() { return this.list.filter((v) => v.cfg.siren); }
+  get driving() { return this.list.some((v) => v.driving); }
+  get root() { return this.active.root; } get pos() { return this.active.pos; } get yaw() { return this.active.yaw; }
+  get speed() { return this.active.speed; } get speedKmh() { return this.active.speedKmh; } get cfg() { return this.active.cfg; }
+  get fuel() { return this.active.fuel; } set fuel(v) { this.active.fuel = v; }
+  get health() { return this.active.health; } get trunk() { return this.active.trunk; } get lights() { return this.active.lights; }
+  get siren() { return !!this.active.siren; } get label() { return this.active.cfg.label; }
+  exit() { this.active.exit(); }
+  toggleCamera() { this.active.toggleCamera(); }
+  toggleLights() { this.active.toggleLights(); }
+  toggleSiren() { return this.active.driving ? this.active.toggleSiren() : false; }
+  refuel() { return this.active.refuel(); }
+  repair(full = true) { this.active.repair(full); }
+  /** relocate (old saves / stuck) – the pickup */
+  placeAt(x, z, yaw) { this.truck.placeAt(x, z, yaw); }
+  placePlayerBeside() { this.active.placePlayerBeside(); }
+  nearestCruiser(p) { let best = null, bd = Infinity; for (const v of this.cruisers) { const d = Math.hypot(v.pos.x - p.x, v.pos.z - p.z); if (d < bd) { bd = d; best = v; } } return best; }
+
+  update(dt, o = {}) {
+    const drv = this.list.find((v) => v.driving);
+    for (const v of this.list) {
+      if (drv && v !== drv) { v.update(dt, { ...o, noInteract: true }); continue; }
+      v.update(dt, o);
+      if (!drv && v.driving) break;                   // just got into this one: the others skip this frame's E
+    }
+    // shared lightbar light: the nearest wailing cruiser within 60 m
+    let best = null, bd = 60; const p = this.list[0].controller.position;
+    for (const v of this.cruisers) { if (!v.siren) continue; const d = Math.hypot(v.pos.x - p.x, v.pos.z - p.z); if (d < bd) { bd = d; best = v; } }
+    if (best) {
+      best.barWorld(this.flash.position); this.flash.position.y += 0.4;
+      const ph = Math.floor((best._flashT ?? 0) * 6) % 4;
+      this.flash.color.setHex(ph < 2 ? 0xff1a1a : 0x2040ff); this.flash.intensity = o.lowFx ? 0 : 14;
+    } else if (this.flash.intensity) this.flash.intensity = 0;
+  }
+
+  /** plain JSON. The pickup's own fields stay at the top level (older saves / relocation checks read x / z). */
+  serialize() {
+    const t = this.truck.serialize();
+    return { ...t, fleet: this.list.slice(1).map((v) => v.serialize()), active: Math.max(0, this.list.indexOf(this.active)) };
+  }
+  restore(d) {
+    if (!d) return;
+    this.truck.restore(d);
+    if (Array.isArray(d.fleet)) d.fleet.forEach((s, i) => { if (s && this.list[i + 1]) this.list[i + 1].restore(s); });
+    this.active = this.list[Math.max(0, Math.min(this.list.length - 1, d.active | 0))] ?? this.truck;
   }
 }

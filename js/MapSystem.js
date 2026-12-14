@@ -243,6 +243,12 @@ export class MapSystem {
         g.fillStyle = '#b98c52'; g.fillRect(x - r, y - r, r * 2, r * 2); g.strokeRect(x - r, y - r, r * 2, r * 2);
         g.fillStyle = '#1c1712'; g.fillRect(x - r * 0.38, y - r * 0.35, r * 0.76, r * 1.35);
       }
+      else if (p.kind === 'precinct') {   // v1.5: a police badge (star) on navy
+        g.fillStyle = '#1d2d5c'; g.beginPath(); g.arc(x, y, r * 1.15, 0, Math.PI * 2); g.fill(); g.stroke();
+        g.fillStyle = '#e6c25a'; g.beginPath();
+        for (let k = 0; k < 10; k++) { const a = -Math.PI / 2 + k * Math.PI / 5, rr = k % 2 ? r * 0.38 : r * 0.85; const px = x + Math.cos(a) * rr, py = y + Math.sin(a) * rr; if (k) g.lineTo(px, py); else g.moveTo(px, py); }
+        g.closePath(); g.fill();
+      }
       else if (p.kind === 'tower') {   // v1.4: high-rise – a tall slab with lit window rows and a roof antenna
         const tw = r * 0.95, th = r * 1.9;
         g.fillStyle = '#8fb4c9'; g.fillRect(x - tw, y - th * 0.6, tw * 2, th * 1.2); g.strokeRect(x - tw, y - th * 0.6, tw * 2, th * 1.2);
@@ -303,14 +309,20 @@ export class MapSystem {
       label(ev.kind === 'trader' ? '$' : 'SOS', x, y + 3.5 * s, col);
       label(ev.label, x, y + 19 * s, col);
     }
-    // truck
-    if (this.vehicle) {
-      const [x, y] = this.toMap(this.vehicle.pos.x, this.vehicle.pos.z);
-      g.save(); g.translate(x, y); g.rotate(-this.vehicle.yaw + Math.PI / 2 + this.turn);   // truck forward = (cos yaw, −sin yaw) in xz
-      g.fillStyle = COL.truck; g.strokeStyle = 'rgba(0,0,0,.7)'; g.lineWidth = 1.2 * s;
+    // truck + v1.5 drivable police cruisers (black & white body, red / blue bar; flashing when the siren is on)
+    for (const v of this.vehicle?.list ?? (this.vehicle ? [this.vehicle] : [])) {
+      const [x, y] = this.toMap(v.pos.x, v.pos.z), cop = !!v.cfg?.siren;
+      g.save(); g.translate(x, y); g.rotate(-v.yaw + Math.PI / 2 + this.turn);   // forward = (cos yaw, −sin yaw) in xz
+      g.fillStyle = cop ? '#e8e8e4' : COL.truck; g.strokeStyle = 'rgba(0,0,0,.7)'; g.lineWidth = 1.2 * s;
       g.fillRect(-3 * s, -6 * s, 6 * s, 12 * s); g.strokeRect(-3 * s, -6 * s, 6 * s, 12 * s);
-      g.fillStyle = '#3a3020'; g.fillRect(-2.2 * s, -4.5 * s, 4.4 * s, 3 * s);
+      if (cop) {
+        g.fillStyle = '#16181c'; g.fillRect(-3 * s, -6 * s, 6 * s, 3.2 * s); g.fillRect(-3 * s, 3 * s, 6 * s, 3 * s);
+        const on = v.siren && Math.floor(performance.now() / 250) % 2;
+        g.fillStyle = v.siren ? (on ? '#ff2a2a' : '#3a66ff') : '#a03030'; g.fillRect(-3 * s, -1 * s, 3 * s, 1.6 * s);
+        g.fillStyle = v.siren ? (on ? '#3a66ff' : '#ff2a2a') : '#304a9a'; g.fillRect(0, -1 * s, 3 * s, 1.6 * s);
+      } else { g.fillStyle = '#3a3020'; g.fillRect(-2.2 * s, -4.5 * s, 4.4 * s, 3 * s); }
       g.restore();
+      if (cop && !v.driving) label(v.siren ? 'SIREN' : 'Cruiser', x, y + 16 * s, v.siren ? '#ff6a6a' : 'rgba(200,215,255,.8)');
     }
     // follower
     const fa = this.followers?.followerActor;

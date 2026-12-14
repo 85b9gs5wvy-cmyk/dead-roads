@@ -69,6 +69,7 @@ export class CheatMenu {
         <div class="lbl">Teleport to enterable building</div>
         <div class="row"><button class="b" data-tp="enter:next" title="Each press: the next one – safehouse, market, clinic, garage, gas station, house, Miller Building">Next enterable building ▸</button></div>
         <div class="row"><button class="b" data-tp="tower:next" title="v1.4 – each press: office tower lobby → its rooftop → apartment tower lobby → its rooftop (the lift gets power)">Teleport to High-Rise / Rooftop ▸</button></div>
+        <div class="row"><button class="b" data-tp="precinct" title="v1.5 – outside the downtown Police Precinct">Teleport to Police Precinct</button><button class="b" data-tp="cruiser" title="v1.5 – each press: the next drivable cruiser (beside its driver door)">Teleport to Police Cruiser ▸</button></div>
       </div></details>
       <div class="foot">F9 or \` to close · cheats are not saved</div>`;
     document.body.appendChild(el);

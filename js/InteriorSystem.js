@@ -125,6 +125,7 @@ export const INTERIOR_SPECS = {
     portals: [{ c: [0, 0], n: [0, 1] }, { c: [-6.0, -9.6], n: [0, 1] }],
     portalsUp: { 1: [{ c: [-3.0, -6.0], n: [1, 0] }, { c: [3.0, -5.0], n: [1, 0] }] },
     shaft: { x0: -1.2, x1: 1.2, z0: -12.72, z1: -10.4, landing: [0, -9.6] },
+    links: [{ from: 0, to: 1, a: [5.4, -8.2], b: [5.4, -8.2] }],   // v1.5: the emergency stairwell door (stairBottom ↔ stairTop)
     light: { color: 0xdcecff, intensity: 6, distance: 15, decay: 1.4, kind: 'fluoro', panel: 'LightPanel', gate: true },
     sleepers: [{ x: -6.2, z: -2.6, yaw: Math.PI / 2, f: 0 }, { x: 5.6, z: -6.6, yaw: Math.PI, f: 0 },
       { x: -5.0, z: -7.4, yaw: 0, f: 1 }, { x: 4.4, z: -8.2, yaw: Math.PI / 2, f: 1 }, { x: 0.8, z: -1.6, yaw: Math.PI, f: 1 },
@@ -135,12 +136,26 @@ export const INTERIOR_SPECS = {
     teleport: { x: 0, z: 2.6 },
     roofSpot: { x: 0.0, z: -8.6, f: 2 },
   },
+  // ---- v1.5: the downtown Police Precinct (tools/build_models_v15.py) – front door + the armory's steel door
+  precinct: {
+    name: 'Police Precinct',
+    inner: { x0: -8.72, x1: 8.72, z0: -13.72, z1: -0.28 },
+    roof: { x0: -9, x1: 9, z0: -14, z1: 0, y: 3.75 },
+    doors: [{ hp: 80, c: [0, 0], n: [0, 1], w: 1.0 }, { hp: 160, c: [5.4, -8.0], n: [0, 1], w: 1.0, label: 'armory' }],
+    portals: [{ c: [0, 0], n: [0, 1] }, { c: [-3.6, -2.6], n: [1, 0] }, { c: [3.6, -3.0], n: [1, 0] }, { c: [5.4, -8.0], n: [0, 1] },
+      { c: [-0.6, -8.0], n: [0, 1] }, { c: [2.7, -5.2], n: [0, 1] }, { c: [-4.9, -7.0], n: [0, 1] }],
+    light: { color: 0xe6f0ff, intensity: 5, distance: 14, decay: 1.4, kind: 'fluoro', panel: 'LightPanel' },
+    sleepers: [{ x: -4.7, z: -10.6, yaw: 0 }, { x: -7.6, z: -2.9, yaw: Math.PI / 2 }, { x: 6.0, z: -2.2, yaw: Math.PI }, { x: -0.9, z: -11.9, yaw: 0 }],
+    walker: { x: 1.2, z: -6.7 },
+    crates: [{ x: 6.6, z: -12.4, ry: 0.15 }, { x: 7.2, z: -9.0, ry: -0.2 }],          // the armory: premium crates
+    teleport: { x: 0, z: 3.0 },
+  },
 };
 
 const M = 0.4;            // nav clearance around obstacles (agent radius 0.36 + a hair)
 const EPS = 1e-3;
 const CULL = 18;          // m – interior props / lights only near the building
-const LOOT_BIAS = { food: 'food', meds: 'meds', mat: 'materials', mixed: 'mixed' };
+const LOOT_BIAS = { food: 'food', meds: 'meds', mat: 'materials', mixed: 'mixed', armory: 'armory' };   // v1.5: armory = 9mm, shells, throwables
 
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _m = new THREE.Matrix4();
 
@@ -217,6 +232,21 @@ export class InteriorSystem extends EventTarget {
     b.floors = floors;
     // v1.4: staircases are a list ({ from: lower floor index, rect, bottom, top }); a v1.3 single object links floors 0 ↔ 1
     b.stairs = floors.length < 2 || !spec.stairs ? [] : (Array.isArray(spec.stairs) ? spec.stairs : [{ from: 0, ...spec.stairs }]);
+    // v1.5: staircase geometry – centre line, run direction (bottom → top), half width, the two floor heights – plus the
+    // explicit stairBottom / stairTop approach waypoints (spec bottom / top, a step's length off each end, on the axis)
+    b.stairs = b.stairs.map((st) => {
+      const r = st.rect, cx = (r.x0 + r.x1) / 2, cz = (r.z0 + r.z1) / 2;
+      const dx = st.top[0] - st.bottom[0], dz = st.top[1] - st.bottom[1];
+      const alongX = Math.abs(dx) > Math.abs(dz), ax = alongX ? Math.sign(dx) : 0, az = alongX ? 0 : Math.sign(dz);
+      const len = alongX ? r.x1 - r.x0 : r.z1 - r.z0, half = (alongX ? r.z1 - r.z0 : r.x1 - r.x0) / 2;
+      const out = Math.max(0.75, Math.abs(alongX ? st.bottom[0] - (cx - ax * len / 2) : st.bottom[1] - (cz - az * len / 2)));
+      const lat = alongX ? cz : cx;   // the centre line (bottom / top waypoints sit on it)
+      const stairBottom = alongX ? [cx - ax * (len / 2 + out), lat] : [lat, cz - az * (len / 2 + out)];
+      const stairTop = alongX ? [cx + ax * (len / 2 + out), lat] : [lat, cz + az * (len / 2 + out)];
+      return { ...st, bottom: stairBottom, top: stairTop, stairBottom, stairTop, cx, cz, ax, az, len, half, y0: floors[st.from], y1: floors[st.from + 1] };
+    });
+    // v1.5: door "links" between floors with no stairs model (the Plaza's emergency stairwell) – agents step through
+    b.links = (spec.links ?? []).map((k) => ({ ...k }));
     floors.forEach((f, L) => {
       // (thresholds and kerbs lower than a step don't block; on upper floors only what stands on that floor does)
       const obs = b.raw.filter((r) => r.y0 < f + 1.6 && r.y1 > (L === 0 ? 0.45 : f + 0.3));
@@ -245,23 +275,24 @@ export class InteriorSystem extends EventTarget {
     b.levelGroups = floors.map((_, L) => root.getObjectByName(`Interior_L${L}_NoCol`) ?? null);
     if (!b.levelGroups.some(Boolean)) b.levelGroups = null;
     if (spec.light?.panel) root.traverse((o) => { if (o.isMesh && o.material?.name === spec.light.panel) b.panels.push(o.material); });
-    // 5) the door
-    const hinge = root.getObjectByName('Door_Hinge');
-    if (hinge && spec.door) b.door = this.#makeDoor(b, hinge);
+    // 5) the doors (v1.5: several – Door_Hinge, Door_Hinge_2 … matched to spec.doors in order; spec.door = one)
+    const dspecs = spec.doors ?? (spec.door ? [spec.door] : []);
+    b.doors = [];
+    dspecs.forEach((ds, i) => { const hinge = root.getObjectByName(i ? `Door_Hinge_${i + 1}` : 'Door_Hinge'); if (hinge) b.doors.push(this.#makeDoor(b, hinge, ds, i)); });
+    b.door = b.doors[0] ?? null;
     // world-space helpers
     b.center = root.localToWorld(new THREE.Vector3((spec.inner.x0 + spec.inner.x1) / 2, 0, (spec.inner.z0 + spec.inner.z1) / 2));
     this.buildings.push(b);
     return b;
   }
 
-  #makeDoor(b, hinge) {
+  #makeDoor(b, hinge, spec, idx = 0) {
     const leaf = hinge.getObjectByName('DoorLeaf_NoCol') ?? hinge.children[0];
     const meshes = []; leaf?.traverse((o) => { if (o.isMesh) meshes.push(o); });
     const box = new THREE.Box3(); for (const m of meshes) { if (!m.geometry.boundingBox) m.geometry.computeBoundingBox(); box.union(m.geometry.boundingBox.clone().applyMatrix4(m.matrix)); }
     const w = box.max.x - box.min.x, h = box.max.y - box.min.y;
-    const spec = b.spec.door;
     const d = {
-      id: b.id, b, hinge, leaf, meshes, angle: 0, target: 0, speed: 3.0, hp: spec.hp, maxHp: spec.hp, jamT: 0, quietT: 0,
+      id: idx ? `${b.id}#${idx + 1}` : b.id, label: spec.label ? `${b.name} ${spec.label}` : b.name, b, hinge, leaf, meshes, angle: 0, target: 0, speed: 3.0, hp: spec.hp, maxHp: spec.hp, jamT: 0, quietT: 0,
       npcOpened: false, npcT: 0, bangers: 0, bangTold: -1e9, warned: false,
       c: { x: spec.c[0], z: spec.c[1] }, n: { x: spec.n[0], z: spec.n[1] }, half: spec.w / 2,
       col: { box: new THREE.Box3(new THREE.Vector3(0, 0, -0.035), new THREE.Vector3(w, h, 0.035)), matrix: new THREE.Matrix4(), inverse: new THREE.Matrix4(), top: 0, bottom: 0, cx: 0, cz: 0, reach: w + 0.6 },
@@ -321,6 +352,35 @@ export class InteriorSystem extends EventTarget {
   }
   #onStairs(b, l) { return this.#stairAt(b, l) !== null; }
   #stairAt(b, l) { for (const st of b.stairs) if (inRect(st.rect, l.x, l.z, 0.05)) return st; return null; }
+  /** v1.5: (along, lateral) of local point l in staircase st's frame (along: 0 = middle, ±len/2 = the ends) */
+  #stairFrame(st, l) { const rx = l.x - st.cx, rz = l.z - st.cz; return { t: rx * st.ax + rz * st.az, lat: -rx * st.az + rz * st.ax }; }
+  /** v1.5: the staircase whose corridor (footprint + a metre off each end) l stands in */
+  #stairCorridor(b, l) {
+    for (const st of b.stairs) { const f = this.#stairFrame(st, l); if (Math.abs(f.lat) < st.half + 0.25 && Math.abs(f.t) < st.len / 2 + 1.0) return st; }
+    return null;
+  }
+  /** v1.5: route step while climbing / descending: aim through the far waypoint, flag the stair for the agent */
+  #stairStep(b, st, up, from) {
+    const end = up ? st.stairTop : st.stairBottom;
+    return { point: this.#toWorld(b, end[0], end[1], from.y ?? 0), door: null, blocked: false, stair: { b, st, up } };
+  }
+
+  /**
+   * v1.5: keep an agent (zombie / follower / guard) on a staircase it is using: eases it onto the centre line (no
+   * snagging on the stairwell wall, the open-side panel or a riser) and returns the walk height along the flight –
+   * a smooth line from the bottom floor to the top floor (no first-step pop). null = it has left the staircase.
+   */
+  stairAssist(p, info, dt) {
+    const { b, st } = info;
+    const l = this.#local(b, p, {}), f = this.#stairFrame(st, l);
+    if (Math.abs(f.t) > st.len / 2 + 1.1 || Math.abs(f.lat) > st.half + 0.6) return null;
+    let lat = f.lat * Math.exp(-12 * dt);
+    if (Math.abs(f.t) <= st.len / 2 + 0.05) { const m = Math.max(0.02, st.half - 0.3); lat = Math.max(-m, Math.min(m, lat)); }
+    const w = this.#toWorld(b, st.cx + f.t * st.ax - lat * st.az, st.cz + f.t * st.az + lat * st.ax);
+    p.x = w.x; p.z = w.z;
+    const u = Math.max(0, Math.min(1, (f.t + st.len / 2) / st.len));
+    return b.root.position.y + st.y0 + u * (st.y1 - st.y0);
+  }
   /** v1.4: public floor index of world point p in building b (towers / ElevatorSystem) */
   levelIn(b, p, lift = 0) { return this.#levelOf(b, p, lift); }
   /** v1.4: the rooftop of a tower is outdoors (rain, no muffling, no 'inside') */
@@ -344,12 +404,15 @@ export class InteriorSystem extends EventTarget {
 
   /** first closed door the polyline crosses: { door, seg } */
   #doorOnPath(b, path, maxSeg = 3) {
-    const d = b.door; if (!d || d.angle > 0.9) return null;   // doors are on the ground floor
-    const A = d.c.x - d.n.z * d.half, Az = d.c.z + d.n.x * d.half, B = d.c.x + d.n.z * d.half, Bz = d.c.z - d.n.x * d.half;
-    for (let i = 0; i < Math.min(path.length - 1, maxSeg); i++) {
-      if (segsCross(path[i][0], path[i][1], path[i + 1][0], path[i + 1][1], A, Az, B, Bz)) return { door: d, seg: i };
+    let best = null;
+    for (const d of b.doors ?? []) {
+      if (d.angle > 0.9) continue;                            // open (doors are on the ground floor)
+      const A = d.c.x - d.n.z * d.half, Az = d.c.z + d.n.x * d.half, B = d.c.x + d.n.z * d.half, Bz = d.c.z - d.n.x * d.half;
+      for (let i = 0; i < Math.min(path.length - 1, maxSeg); i++) {
+        if (segsCross(path[i][0], path[i][1], path[i + 1][0], path[i + 1][1], A, Az, B, Bz)) { if (!best || i < best.seg) best = { door: d, seg: i }; break; }
+      }
     }
-    return null;
+    return best;
   }
 
   /** nudge a point that sits in an obstacle's clearance margin out to the margin's edge (so walls stay solid);
@@ -412,23 +475,33 @@ export class InteriorSystem extends EventTarget {
     let g = this.#local(b, to, {});
     // v1.3: floors – on the stairs keep climbing / descending; on the wrong floor head for the staircase first
     const ls = this.#levelOf(b, from), lg = this.#levelOf(b, to);
+    // v1.5 floor-aware routing: on another floor than the goal → walk to the near end's stairBottom / stairTop
+    // waypoint first, then climb along the stair's centre line (route result carries `stair` for the agent)
     if (b.stairs.length) {
-      const on = this.#stairAt(b, s);
-      if (on && (ls === on.from || ls === on.from + 1)) {
-        const end = lg > on.from ? on.top : on.bottom;
-        return { point: this.#toWorld(b, end[0], end[1], from.y ?? 0), door: null, blocked: false };
-      }
+      const onRect = this.#stairAt(b, s), cor = this.#stairCorridor(b, s);
+      const on = onRect && (ls === onRect.from || ls === onRect.from + 1) ? onRect : (cor && ls !== lg && (ls === cor.from || ls === cor.from + 1) ? cor : null);
+      if (on) return this.#stairStep(b, on, lg > on.from, from);
       if (ls !== lg) {
         const st = ls < lg ? b.stairs.find((q) => q.from === ls) : b.stairs.find((q) => q.from === ls - 1);
         if (st) {
-          const entry = ls < lg ? st.bottom : st.top, exit = ls < lg ? st.top : st.bottom;
-          if (Math.hypot(s.x - entry[0], s.z - entry[1]) < 0.55) return { point: this.#toWorld(b, exit[0], exit[1], from.y ?? 0), door: null, blocked: false };
+          const entry = ls < lg ? st.stairBottom : st.stairTop;
+          if (Math.hypot(s.x - entry[0], s.z - entry[1]) < 0.75) return this.#stairStep(b, st, ls < lg, from);
           g = { x: entry[0], z: entry[1] };
         }
       }
     }
+    // v1.5: a door link between the floors (emergency stairwell): walk to it, then step through to the other floor
+    const link = ls === lg ? null : b.links.find((q) => (q.from === ls || q.to === ls) && Math.abs((q.from === ls ? q.to : q.from) - lg) < Math.abs(ls - lg));
+    if (link) {
+      const k = link;
+      {
+        const here = k.from === ls ? k.a : k.b, there = k.from === ls ? k.b : k.a, toF = k.from === ls ? k.to : k.from;
+        if (Math.hypot(s.x - here[0], s.z - here[1]) < 0.7) return { point: this.#toWorld(b, there[0], there[1], b.floors[toF]), door: null, blocked: false, teleport: this.#toWorld(b, there[0], there[1], b.floors[toF]) };
+        g = { x: here[0], z: here[1] };
+      }
+    }
     // v1.4: no stairs between these floors (tower: elevator only) → wait at the lift landing on this floor
-    if (ls !== lg && b.spec.shaft && !b.stairs.some((q) => q.from === Math.min(ls, lg))) g = { x: b.spec.shaft.landing[0], z: b.spec.shaft.landing[1] };
+    else if (ls !== lg && b.spec.shaft && !b.stairs.some((q) => q.from === Math.min(ls, lg))) g = { x: b.spec.shaft.landing[0], z: b.spec.shaft.landing[1] };
     const lv = b.levels[ls] ?? b.levels[0];
     const path = this.#plan(lv, s, g);
     if (!path) return { point: to, door: null, blocked: false };
@@ -500,13 +573,13 @@ export class InteriorSystem extends EventTarget {
     if (dist < 0.4 && performance.now() - d.bangTold > 8000) {
       d.bangTold = performance.now();
       const inside = this.insideWhich(p) === d.b;
-      this.hud.toast(inside ? `Something is pounding on the ${d.b.name.toLowerCase()} door!` : `Zombies are breaking into the ${d.b.name}`, true);
+      this.hud.toast(inside ? `Something is pounding on the ${d.label.toLowerCase()} door!` : `Zombies are breaking into the ${d.label}`, true);
     }
     if (d.hp <= 0) {
       d.jamT = d.b.spec.home ? 25 : 20;
       this.#setOpen(d, true, 'force');
       this.onShake?.(Math.max(0, 0.8 - dist));
-      if (dist < 0.6) this.hud.toast(`The ${d.b.name} door gave way!`, true);
+      if (dist < 0.6) this.hud.toast(`The ${d.label} door gave way!`, true);
     }
   }
 
@@ -558,9 +631,9 @@ export class InteriorSystem extends EventTarget {
       const d = this.#lookDoor();
       if (d) {
         const open = d.target > 0, cond = d.hp < d.maxHp ? ` · door ${Math.round((100 * d.hp) / d.maxHp)}%` : '';
-        if (d.jamT > 0) this.hud.prompt(`${d.b.name} door — smashed open`, `Jammed: you can shut it again in ${Math.ceil(d.jamT)} s`, null);
+        if (d.jamT > 0) this.hud.prompt(`${d.label} door — smashed open`, `Jammed: you can shut it again in ${Math.ceil(d.jamT)} s`, null);
         else {
-          this.hud.prompt(`<kbd>E</kbd> — ${open ? 'close' : 'open'} door`, `${d.b.name}${cond}`, 'interact');
+          this.hud.prompt(`<kbd>E</kbd> — ${open ? 'close' : 'open'} door`, `${d.label}${cond}`, 'interact');
           if (pressed) {
             if (open) {
               const busy = this.#doorwayBusy(d);

@@ -120,6 +120,7 @@ export class ScavengeSystem {
   #complete(c, mode) {
     c.searched = true;
     this.#cancel();
+    if (c.bias === 'armory') return this.#armory(c, mode);   // v1.5: precinct armory / evidence lockers
     // loot: 1-3 rolls; fast search grabs a bit less
     const rolls = 1 + Math.floor(Math.random() * (mode === 'fast' ? 2 : 3)) + (c.premium || c.bias ? 1 : 0);
     const found = {};
@@ -180,6 +181,33 @@ export class ScavengeSystem {
   }
 
   /** Phase 4 save/load: [{s: searched(0|1), r: rucksack|null}] in container order */
+  /** v1.5: police armory – 9mm rounds, 12-gauge shells (3 Ammo each), guaranteed throwables, maybe the shotgun */
+  #armory(c, mode) {
+    const fast = mode === 'fast';
+    const rounds = (fast ? 10 : 14) + Math.floor(Math.random() * 12);
+    const shells = 3 + Math.floor(Math.random() * (fast ? 3 : 5));
+    this.game.addResource('ammo', rounds + shells * 3);
+    this.hud.toast(`+${rounds} 9mm rounds`);
+    this.hud.toast(`+${shells} shotgun shells (${shells * 3} Ammo)`);
+    const inv = this.game.inventory;
+    if (inv) {
+      const n = 1 + (Math.random() < (fast ? 0.3 : 0.6) ? 1 : 0);
+      for (let i = 0; i < n; i++) {
+        const t = Math.random() < 0.5 ? 'molotov' : 'firecracker';
+        if (this.game.addItem(t, 1)) this.hud.toast(`+1 ${t === 'molotov' ? 'Molotov Cocktail' : 'Firecrackers'} (G to throw)`);
+      }
+      if (!inv.shotgun && Math.random() < 0.5) { this.game.addItem('shotgun', 1); this.hud.toast('Found a 12-gauge PUMP SHOTGUN — press 3 (or Swap)'); this.onLoot?.('shotgun'); }
+    }
+    this.onLoot?.('items');
+    if (Math.random() < 0.55) {
+      c.rucksack = { type: 'ammo', label: 'Ammo', amount: 20 + Math.floor(Math.random() * 14) };
+      if (!this.game.rucksack) this.#takeRucksack(c);
+      else if (this.altCarrier?.canTake?.()) this.#giveAlt(c);
+      else this.hud.toast('Found an Ammo rucksack — hands full, come back for it');
+    }
+    if (fast && Math.random() < this.crashChance) this.game.emitNoise(c.center, this.crashRadius, { loudness: 1, source: 'crash' });
+  }
+
   serialize() { return this.containers.map((c) => ({ s: c.searched ? 1 : 0, r: c.rucksack })); }
   restore(list = []) {
     list.forEach((d, i) => {

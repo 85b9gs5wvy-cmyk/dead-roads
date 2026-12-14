@@ -156,7 +156,7 @@ export class ThrowableSystem {
           const dx = z.pos.x - f.pos.x, dz = z.pos.z - f.pos.z, d = Math.hypot(dx, dz);
           if (d > f.radius + 0.3) continue;
           const dir = _v.set(dx, 0, dz).normalize(); if (!d) dir.set(1, 0, 0);
-          this.zombies.damage(z, 9, _w.set(z.pos.x, z.pos.y + 1.0, z.pos.z), dir.multiplyScalar(0.2), false);
+          this.zombies.damage(z, 9, _w.set(z.pos.x, z.pos.y + 1.0, z.pos.z), dir.multiplyScalar(0.2), false, null, 'fire');   // v1.5: fire melts riot armour
           if (z.state === 'Sleep') this.zombies.wake(z);
         }
         this.hearts?.damageArea?.(f.pos, f.radius + 0.8, 7, 'fire');

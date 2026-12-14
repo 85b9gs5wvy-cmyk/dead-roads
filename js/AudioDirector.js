@@ -13,7 +13,8 @@ export const SAMPLE_NAMES = ['gunshot', 'gunshot_far', 'shotgun', 'pump', 'reloa
   'thud', 'zombie_moan', 'zombie_snarl', 'zombie_attack', 'sprinter_shriek', 'screamer', 'zombie_death', 'heart_shriek', 'thunder', 'rain_loop',
   'wind_loop', 'engine_loop', 'tire_screech', 'molotov', 'fire_loop', 'firecracker', 'radio', 'stinger', 'siren',
   'door_open', 'door_close', 'door_bang', 'door_break',   // v1.2
-  'elevator_hum', 'elevator_ding', 'breaker'];             // v1.4
+  'elevator_hum', 'elevator_ding', 'breaker',              // v1.4
+  'ricochet'];                                             // v1.5 (the cruiser siren uses 'siren')
 
 export class AudioDirector {
   constructor() {
@@ -602,6 +603,56 @@ export class AudioDirector {
     const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.16, t + 0.12); g.gain.setValueAtTime(0.16, t + dur * 0.7); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.05 + dur);
     o.connect(am); am.connect(bp).connect(g); am.connect(bp2).connect(g); g.connect(out);
     o.start(t + 0.04); jit.start(t + 0.04); o.stop(t + dur + 0.2); jit.stop(t + dur + 0.2);
+  }
+
+  // ---- v1.5 police cruisers & riot armour ------------------------------------------------------
+  /**
+   * a cruiser's siren: two-tone American "wail" (slow rising / falling sweep) with a yelp edge. One loop per car,
+   * kept up to date with its distance (0 near … 1 far: quieter and duller). on=false fades it out.
+   */
+  policeSiren(car, on, distance = 0) {
+    if (!this.ready) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    this._sirens ??= new Map();
+    let s = this._sirens.get(car);
+    const vol = 0.42 * Math.max(0.04, 1 - distance) ** 1.4;
+    if (!on) {
+      if (!s) return; this._sirens.delete(car);
+      s.g.gain.cancelScheduledValues(t); s.g.gain.setTargetAtTime(0, t, 0.15);
+      for (const n of s.nodes) try { n.stop(t + 1.0); } catch { /* stopped */ }
+      return;
+    }
+    if (s) { s.g.gain.setTargetAtTime(vol, t, 0.2); s.lp.frequency.setTargetAtTime(1200 + 7000 * (1 - distance) ** 2, t, 0.2); return; }
+    const g = ctx.createGain(); g.gain.value = 0; g.gain.setTargetAtTime(vol, t, 0.1);
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1200 + 7000 * (1 - distance) ** 2;
+    g.connect(lp).connect(this.outdoor ?? this.sfxBus);
+    const w = ctx.createGain(); w.gain.value = 0.25; lp.connect(w).connect(this.reverb);
+    const nodes = [];
+    const smp = this.#sample('siren', { dest: g, loop: true, gain: 1 });
+    if (smp) nodes.push(smp);
+    else {
+      const lfo = ctx.createOscillator(); lfo.type = 'triangle'; lfo.frequency.value = 0.24;       // ~4 s rise and fall
+      const depth = ctx.createGain(); depth.gain.value = 340; lfo.connect(depth);
+      for (const [type, mul, a] of [['sawtooth', 1, 0.16], ['square', 2.003, 0.05]]) {
+        const o = ctx.createOscillator(); o.type = type; o.frequency.value = 980 * mul;
+        const dm = ctx.createGain(); dm.gain.value = mul; depth.connect(dm).connect(o.frequency);
+        const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = 1300; bp.Q.value = 0.7;
+        const og = ctx.createGain(); og.gain.value = a; o.connect(bp).connect(og).connect(g); o.start(t); nodes.push(o);
+      }
+      lfo.start(t); nodes.push(lfo);
+    }
+    this._sirens.set(car, { g, lp, nodes });
+  }
+
+  /** a round bouncing off riot armour: a sharp metallic ping + whine */
+  ricochet() {
+    if (!this.ready) return; if (this.#sample('ricochet', { gain: 0.8 })) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    const o = ctx.createOscillator(); o.type = 'sine';
+    const f = rand(2200, 3400); o.frequency.setValueAtTime(f, t); o.frequency.exponentialRampToValueAtTime(f * 0.45, t + 0.35);
+    const g = ctx.createGain(); this.#env(g.gain, t, 0.002, 0.16, 0.38); o.connect(g).connect(this.sfxBus); o.start(t); o.stop(t + 0.45);
+    this.#noiseHit(this.sfxBus, t, 0.05, 'highpass', 4200, 0.35);
+    this.#noiseHit(this.sfxBus, t, 0.03, 'bandpass', 1600, 0.25);
   }
 
   // ---- v1.4 elevators ----------------------------------------------------------------------
