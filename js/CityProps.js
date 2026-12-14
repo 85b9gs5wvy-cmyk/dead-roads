@@ -1,0 +1,128 @@
+// CityProps.js – v1.1: lines the city blocks with the urban .glb props using THREE.InstancedMesh, so every
+// copy of a model costs one draw call per mesh part no matter how many there are (mobile-friendly):
+//   storefront.glb (≈75 building slots, brick / awning tinted per instance) · police_car.glb · dumpster.glb ·
+//   street_barricade.glb (Jersey barriers, cones, sawhorses)
+// Each solid prop gets an invisible box collider (player, truck, zombies, line-of-sight, bullet sparks).
+import * as THREE from 'three';
+import * as CITY from './CityLayout.js';
+
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
+
+/**
+ * Turn every mesh of a loaded model (optionally only under node `only`) into an InstancedMesh.
+ * @returns {THREE.InstancedMesh[]}
+ */
+function instanceModel(root, matrices, { only = null, castShadow = true, receiveShadow = true, colorFor = null, name = 'Prop' } = {}) {
+  root.updateMatrixWorld(true);
+  const out = [];
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    if (only) { let ok = false; for (let p = o; p; p = p.parent) if (p.name === only) { ok = true; break; } if (!ok) return; }
+    const base = o.matrixWorld.clone();               // part transform inside the model (root sits at the origin)
+    const im = new THREE.InstancedMesh(o.geometry, o.material, matrices.length);
+    matrices.forEach((M, i) => im.setMatrixAt(i, _m.multiplyMatrices(M, base)));
+    if (colorFor) { const c = new THREE.Color(); let any = false; matrices.forEach((M, i) => { const v = colorFor(o.material?.name, i, c); if (v) { im.setColorAt(i, c); any = true; } else im.setColorAt(i, c.setRGB(1, 1, 1)); }); if (!any) im.instanceColor = null; }
+    im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true;
+    im.computeBoundingSphere();
+    im.castShadow = castShadow; im.receiveShadow = receiveShadow;
+    im.name = `${name}_${o.material?.name ?? 'part'}_NoCol`;
+    out.push(im);
+  });
+  return out;
+}
+
+const mat4 = (x, y, z, ry = 0, sx = 1, sy = 1, sz = 1) => new THREE.Matrix4().compose(_p.set(x, y, z), _q.setFromAxisAngle(_up, ry), _s.set(sx, sy, sz));
+
+export class CityProps {
+  /**
+   * @param {object} o { scene, loader, quality, heightAt(x,z), addCollider(mesh) }
+   */
+  constructor({ scene, loader, quality, heightAt, addCollider }) {
+    Object.assign(this, { scene, loader, quality, heightAt, addCollider });
+    this.colliders = [];        // invisible collider meshes (also blockers / bullet world)
+    this.lightMats = [];        // police lightbar materials (blink)
+    this.low = quality.post === false;
+  }
+
+  #collider(cx, cy, cz, w, h, d, ry = 0) {
+    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshBasicMaterial());
+    m.position.set(cx, cy, cz); m.rotation.y = ry; m.visible = false; m.name = 'CityCollider';
+    this.scene.add(m); m.updateMatrixWorld(true);
+    this.addCollider?.(m); this.colliders.push(m);
+    return m;
+  }
+
+  async #load(url) { try { return await this.loader.load(url); } catch (e) { console.warn(`${url} missing – skipped`, e); return null; } }
+
+  async build() {
+    const [sf, pc, dm, bar] = await Promise.all(['storefront', 'police_car', 'dumpster', 'street_barricade'].map((n) => this.#load(`./models/${n}.glb`)));
+    const add = (list) => { for (const m of list) this.scene.add(m); return list; };
+
+    // ---- storefront blocks ----------------------------------------------------------------
+    const slots = CITY.buildingSlots();
+    const BRICK = [[1, 1, 1], [0.8, 0.62, 0.55], [0.72, 0.72, 0.74], [1.05, 0.86, 0.7], [0.6, 0.5, 0.46], [0.9, 0.95, 1.0]];
+    const AWN = [[0.55, 0.12, 0.1], [0.14, 0.3, 0.2], [0.18, 0.24, 0.42], [0.6, 0.5, 0.2], [0.35, 0.32, 0.3], [0.48, 0.2, 0.3]];
+    let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+    const tint = slots.map(() => ({ b: BRICK[Math.floor(rnd() * BRICK.length)], a: AWN[Math.floor(rnd() * AWN.length)], h: 0.9 + rnd() * 0.35 }));
+    if (sf) {
+      const M = slots.map((s, i) => mat4(s.x, this.heightAt(s.x, s.z) - 0.02, s.z, s.ry, s.w / 10, tint[i].h, 1));
+      this.storefronts = add(instanceModel(sf.scene, M, {
+        name: 'Storefront', castShadow: true,
+        colorFor: (mat, i, c) => (mat === 'Brick' ? c.setRGB(...tint[i].b) : mat === 'Awning' ? c.setRGB(...tint[i].a) : null),
+      }));
+    }
+    for (const [i, s] of slots.entries()) {   // one solid box per building
+      const r = CITY.slotRect(s), h = 9.6 * tint[i].h;
+      this.#collider((r.x0 + r.x1) / 2, h / 2, (r.z0 + r.z1) / 2, r.x1 - r.x0, h, r.z1 - r.z0);
+    }
+
+    // ---- barricades, cones, sawhorses ----------------------------------------------------------
+    if (bar) {
+      const jb = CITY.barricadeSpots();
+      add(instanceModel(bar.scene, jb.map((b) => mat4(b.x, this.heightAt(b.x, b.z), b.z, b.ry)), { only: 'Jersey', name: 'Jersey', castShadow: !this.low }));
+      for (const b of jb) this.#collider(b.x, 0.5, b.z, 3.0, 1.0, 0.62, b.ry);
+      const cones = CITY.coneSpots();
+      add(instanceModel(bar.scene, cones.map(([x, z], i) => mat4(x, this.heightAt(x, z), z, i * 1.3, 1, 1, 1)), { only: 'Cone', name: 'Cone', castShadow: false }));
+      const saws = CITY.sawhorseSpots();
+      add(instanceModel(bar.scene, saws.map((b) => mat4(b.x, this.heightAt(b.x, b.z), b.z, b.ry)), { only: 'Sawhorse', name: 'Sawhorse', castShadow: !this.low }));
+      for (const b of saws) this.#collider(b.x, 0.55, b.z, 1.8, 1.1, 0.4, b.ry);
+    }
+
+    // ---- dumpsters ----------------------------------------------------------------------------
+    if (dm) {
+      const ds = CITY.dumpsterSpots();
+      add(instanceModel(dm.scene, ds.map((d) => mat4(d.x, this.heightAt(d.x, d.z), d.z, d.ry)), { name: 'Dumpster', castShadow: !this.low }));
+      for (const d of ds) this.#collider(d.x, 0.65, d.z, 2.0, 1.3, 1.3, d.ry);
+    }
+
+    // ---- police cruisers (lightbars blink red/blue on Medium/High) ------------------------------
+    if (pc) {
+      pc.scene.traverse((o) => {
+        if (!o.isMesh) return;
+        if (o.material?.name === 'LightRed' || o.material?.name === 'LightBlue') {
+          o.material = o.material.clone(); o.material.emissiveIntensity = this.low ? 0.6 : 0; this.lightMats.push(o.material);
+        }
+      });
+      const ps = CITY.policeCarSpots();
+      add(instanceModel(pc.scene, ps.map((c) => mat4(c.x, this.heightAt(c.x, c.z), c.z, c.ry)), { name: 'Police', castShadow: !this.low }));
+      for (const c of ps) this.#collider(c.x, 0.8, c.z, 5.2, 1.6, 2.1, c.ry);
+    }
+
+    // ---- district boundary (invisible walls behind the barricades) ---------------------------------
+    for (const w of CITY.boundaryWalls()) this.#collider((w.x0 + w.x1) / 2, 4, (w.z0 + w.z1) / 2, w.x1 - w.x0, 8, w.z1 - w.z0);
+    return this;
+  }
+
+  /** blink the cruisers' lightbars (cheap: two shared materials) */
+  update(dt, t) {
+    if (this.low || !this.lightMats.length) return;
+    const phase = Math.floor(t * 3.2) % 4;   // red, off, blue, off – a dying battery's slow strobe
+    for (const m of this.lightMats) {
+      const red = m.name === 'LightRed';
+      m.emissiveIntensity = (red ? phase === 0 : phase === 2) ? 3.2 : 0.15;
+    }
+  }
+
+  /** exclusion rects for grass etc. */
+  footprints() { return CITY.buildingSlots().map((s) => CITY.slotRect(s)); }
+}

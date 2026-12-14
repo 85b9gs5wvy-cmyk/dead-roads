@@ -83,7 +83,8 @@ export class PlagueHeartSystem extends EventTarget {
       // a few guards around each heart
       for (let k = 0; k < (s.guards ?? 2); k++) {
         const a = (k / (s.guards ?? 2)) * Math.PI * 2 + 0.6, r = 5 + Math.random() * 2;
-        await this.zombies.addSpecial(k === 0 && s.sprinter ? 'sprinter' : 'walker', new THREE.Vector3(s.pos.x + Math.cos(a) * r, 0, s.pos.z + Math.sin(a) * r));
+        const gp = new THREE.Vector3(s.pos.x + Math.cos(a) * r, 0, s.pos.z + Math.sin(a) * r); this.zombies.snap?.(gp);   // v1.1: keep guards out of buildings
+        await this.zombies.addSpecial(k === 0 && s.sprinter ? 'sprinter' : 'walker', gp);
       }
     }
   }

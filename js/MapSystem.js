@@ -8,7 +8,7 @@
 //   North is down the road (−Z), which is "up" on the map.
 import * as THREE from 'three';
 
-const BOUNDS = { x0: -110, x1: 110, z0: -195, z1: 60 };   // metres shown on the map
+let BOUNDS = { x0: -110, x1: 110, z0: -195, z1: 60 };     // metres shown on the map (v1.1: the city district when o.city is given)
 const CSS = `
 #p6map { position: fixed; inset: 0; z-index: 34; display: none; place-items: center; background: rgba(8,7,6,.72); font-family: "Segoe UI", system-ui, sans-serif; color: #e9e1d2; }
 #p6map.show { display: grid; }
@@ -40,6 +40,7 @@ export class MapSystem {
    */
   constructor(o) {
     Object.assign(this, o);
+    if (o.city) { const D = o.city.DISTRICT; BOUNDS = { x0: D.x0 - 14, x1: D.x1 + 14, z0: D.z0 - 8, z1: D.z1 + 8 }; }
     this.radio = null;          // set later (RadioSystem) – adds event icons
     this.hearts = null;         // Phase 7: PlagueHeartSystem – pulsing crimson icons
     this.throwables = null;     // Phase 7: fires / firecrackers
@@ -94,22 +95,77 @@ export class MapSystem {
 
   // ------------------------------------------------------------------ map layout + drawing
   #layout() {
-    const W = BOUNDS.x1 - BOUNDS.x0, H = BOUNDS.z1 - BOUNDS.z0;
     const compact = innerHeight < 560;
     const maxH = compact ? innerHeight - 100 : innerHeight * 0.82 - 80, maxW = innerWidth * 0.94 - 24;
-    const scale = Math.max(0.6, Math.min(maxW / W, maxH / H));
+    // v1.1: the city is long and narrow – on a wide screen lie it on its side (north to the left) so it fills the frame
+    const bw = BOUNDS.x1 - BOUNDS.x0, bh = BOUNDS.z1 - BOUNDS.z0;
+    const sP = Math.min(maxW / bw, maxH / bh), sL = Math.min(maxW / bh, maxH / bw);
+    const rot = sL > sP * 1.1, prevRot = this.rot; this.rot = rot;
+    const W = rot ? bh : bw, H = rot ? bw : bh;
+    const scale = Math.max(0.6, rot ? sL : sP);
     const cw = Math.floor(W * scale), ch = Math.floor(H * scale), dpr = Math.min(2, devicePixelRatio || 1);
     this.canvas.style.width = `${cw}px`; this.canvas.style.height = `${ch}px`;
     this.canvas.width = Math.floor(cw * dpr); this.canvas.height = Math.floor(ch * dpr);
     this.scale = scale * dpr; this.dpr = dpr;
-    if (!this.base || this.base.width !== this.canvas.width) this.base = this.#terrainLayer(this.canvas.width, this.canvas.height);
+    if (!this.base || this.base.width !== this.canvas.width || prevRot !== rot) this.base = this.#terrainLayer(this.canvas.width, this.canvas.height);
   }
 
-  toMap(x, z) { return [(x - BOUNDS.x0) * this.scale, (z - BOUNDS.z0) * this.scale]; }
-  toWorld(px, py) { return { x: BOUNDS.x0 + px / this.scale, z: BOUNDS.z0 + py / this.scale }; }
+  toMap(x, z) { return this.rot ? [(z - BOUNDS.z0) * this.scale, (BOUNDS.x1 - x) * this.scale] : [(x - BOUNDS.x0) * this.scale, (z - BOUNDS.z0) * this.scale]; }
+  toWorld(px, py) { return this.rot ? { x: BOUNDS.x1 - py / this.scale, z: BOUNDS.z0 + px / this.scale } : { x: BOUNDS.x0 + px / this.scale, z: BOUNDS.z0 + py / this.scale }; }
+  /** extra canvas rotation for anything drawn with a heading (map lying on its side) */
+  get turn() { return this.rot ? -Math.PI / 2 : 0; }
+
+  /** v1.1: the city district – blocks, streets, alleys, sidewalks, crosswalks, barricades – drawn once */
+  #cityLayer(w, h) {
+    const C = this.city, cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+    const g = cv.getContext('2d'), s = this.dpr;
+    const R = (r, fill, stroke) => {
+      const [ax, ay] = this.toMap(r.x0, r.z0), [bx, by] = this.toMap(r.x1, r.z1);
+      const x0 = Math.min(ax, bx), y0 = Math.min(ay, by), w = Math.abs(bx - ax), hh = Math.abs(by - ay);
+      if (fill) { g.fillStyle = fill; g.fillRect(x0, y0, w, hh); }
+      if (stroke) { g.strokeStyle = stroke; g.lineWidth = 1 * s; g.strokeRect(x0 + 0.5, y0 + 0.5, w - 1, hh - 1); }
+    };
+    const line = (xa, za, xb, zb) => { const [a, b] = this.toMap(xa, za), [c, d] = this.toMap(xb, zb); g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); };
+    const text = (t, x, z, along) => { const [px, py] = this.toMap(x, z); g.save(); g.translate(px, py); g.rotate((along === 'z' ? Math.PI / 2 : 0) + this.turn); g.fillText(t, 0, 0); g.restore(); };
+    g.fillStyle = '#2b2d22'; g.fillRect(0, 0, w, h);                                   // fields / hills outside
+    R(C.DISTRICT, '#3a3832');                                                          // lots & yards
+    for (const k of Object.values(C.LOTS)) R(k, '#433f35');
+    const A = C.AVENUE, W = C.SIDEWALK;
+    R({ x0: A.x0 - W, x1: A.x1 + W, z0: A.z0, z1: A.z1 }, '#7d786d');                  // sidewalks
+    for (const st of C.STREETS) R({ x0: st.x0, x1: st.x1, z0: st.z - st.half - W, z1: st.z + st.half + W }, '#7d786d');
+    for (const a of C.ALLEYS) R(a, '#4c4943');                                         // alleys
+    R(A, '#56534d');                                                                   // roads
+    for (const st of C.STREETS) R({ x0: st.x0, x1: st.x1, z0: st.z - st.half, z1: st.z + st.half }, '#56534d');
+    // lane markings
+    g.strokeStyle = 'rgba(214,170,70,.7)'; g.lineWidth = Math.max(1, this.scale * 0.25);
+    line(0, A.z0, 0, A.z1);
+    g.setLineDash([this.scale * 3, this.scale * 3]);
+    for (const st of C.STREETS) line(st.x0, st.z, st.x1, st.z);
+    g.setLineDash([]);
+    for (const c of C.crosswalks()) {                                                  // zebra crossings
+      g.fillStyle = 'rgba(230,225,210,.6)';
+      if (c.across === 'x') for (let x = c.x0 + 0.4; x < c.x1 - 0.4; x += 1.1) R({ x0: x, x1: x + 0.55, z0: c.z0 + 0.3, z1: c.z1 - 0.3 }, 'rgba(230,225,210,.55)');
+      else for (let z = c.z0 + 0.4; z < c.z1 - 0.4; z += 1.1) R({ x0: c.x0 + 0.3, x1: c.x1 - 0.3, z0: z, z1: z + 0.55 }, 'rgba(230,225,210,.55)');
+    }
+    for (const b of C.buildingSlots()) R(C.slotRect(b), '#241f1b', 'rgba(150,120,95,.55)');   // buildings
+    g.fillStyle = 'rgba(230,140,40,.9)';                                               // barricades
+    for (const b of C.barricadeSpots()) { const [x, y] = this.toMap(b.x, b.z); g.save(); g.translate(x, y); g.rotate(-b.ry + this.turn); g.fillRect(-1.5 * this.scale, -0.35 * this.scale, 3 * this.scale, 0.7 * this.scale); g.restore(); }
+    // street names
+    g.font = `600 ${Math.round(8.5 * s)}px "Segoe UI", sans-serif`; g.fillStyle = 'rgba(233,225,210,.55)';
+    text('MAIN AVENUE', A.x1 - 1.2, -60, 'z');
+    for (const st of C.STREETS) text(st.name.toUpperCase(), st.x1 - 26, st.z + 1.4, 'x');
+    g.font = `600 ${Math.round(7 * s)}px "Segoe UI", sans-serif`; g.fillStyle = 'rgba(233,225,210,.35)';
+    text('WEST ALLEY', -28.9, -100, 'z'); text('EAST ALLEY', 27.1, -100, 'z');
+    // north arrow + scale
+    g.fillStyle = 'rgba(233,225,210,.6)'; g.font = `600 ${Math.round(10 * s)}px "Segoe UI", sans-serif`;
+    g.fillText(this.rot ? '◀ N' : 'N ▲', 8 * s, 16 * s);
+    const L = 25 * this.scale; g.fillRect(8 * s, h - 12 * s, L, 2 * s); g.fillText('25 m', 12 * s + L, h - 8 * s);
+    return cv;
+  }
 
   /** hill-shaded terrain, contour lines, the road – drawn once */
   #terrainLayer(w, h) {
+    if (this.city) return this.#cityLayer(w, h);
     const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
     const g = cv.getContext('2d');
     const step = Math.max(2, Math.round(this.scale * 1.5));      // px per sample
@@ -223,7 +279,7 @@ export class MapSystem {
     // truck
     if (this.vehicle) {
       const [x, y] = this.toMap(this.vehicle.pos.x, this.vehicle.pos.z);
-      g.save(); g.translate(x, y); g.rotate(-this.vehicle.yaw + Math.PI / 2);   // truck forward = (cos yaw, −sin yaw) in xz
+      g.save(); g.translate(x, y); g.rotate(-this.vehicle.yaw + Math.PI / 2 + this.turn);   // truck forward = (cos yaw, −sin yaw) in xz
       g.fillStyle = COL.truck; g.strokeStyle = 'rgba(0,0,0,.7)'; g.lineWidth = 1.2 * s;
       g.fillRect(-3 * s, -6 * s, 6 * s, 12 * s); g.strokeRect(-3 * s, -6 * s, 6 * s, 12 * s);
       g.fillStyle = '#3a3020'; g.fillRect(-2.2 * s, -4.5 * s, 4.4 * s, 3 * s);
@@ -240,7 +296,7 @@ export class MapSystem {
     }
     // player arrow (forward = (−sin yaw, −cos yaw))
     const p = this.controller.position, [px, py] = this.toMap(p.x, p.z);
-    g.save(); g.translate(px, py); g.rotate(-this.controller.yaw);
+    g.save(); g.translate(px, py); g.rotate(-this.controller.yaw + this.turn);
     g.beginPath(); g.moveTo(0, -9 * s); g.lineTo(6 * s, 7 * s); g.lineTo(0, 3.5 * s); g.lineTo(-6 * s, 7 * s); g.closePath();
     g.fillStyle = COL.player; g.fill(); g.strokeStyle = '#000'; g.lineWidth = 1.5 * s; g.stroke(); g.restore();
     if (px < 0 || py < 0 || px > W || py > H) label('You are off the map edge', W / 2, 20 * s, '#ffd0c4');

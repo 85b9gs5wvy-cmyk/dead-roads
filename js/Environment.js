@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import * as PT from './ProceduralTextures.js';
+import * as CITY from './CityLayout.js';   // v1.1 urban district
 
 const { fbm2D, smoothstep, rng } = PT;
 
@@ -17,20 +18,18 @@ export function addFlatPad(x, z, r0, r1) { pads.push({ x, z, r0, r1 }); }
 export function terrainHeight(x, z) {
   const ax = Math.abs(x);
   let h = 0;
-  h += (fbm2D(x * 0.011, z * 0.011, 4, 3) - 0.45) * 18 * smoothstep(26, 90, ax);   // rolling fields / hills
-  h += (fbm2D(x * 0.17, z * 0.17, 3, 9) - 0.5) * 0.28 * smoothstep(4.5, 9, ax);    // lumpy ground
-  h -= 0.5 * Math.exp(-(((ax - 8.6) / 1.3) ** 2));                                  // drainage ditches
+  h += (fbm2D(x * 0.011, z * 0.011, 4, 3) - 0.45) * 18 * smoothstep(40, 110, ax);  // hills beyond the city
+  h += (fbm2D(x * 0.17, z * 0.17, 3, 9) - 0.5) * 0.28;                              // lumpy ground
+  h *= 1 - CITY.cityMask(x, z);                                                      // v1.1: the district is flat
   let flat = 1;
   for (const p of pads) flat = Math.min(flat, smoothstep(p.r0, p.r1, Math.hypot(x - p.x, z - p.z)));
-  h *= flat;
-  if (ax < 3.7) h += 0.04 * (1 - (x / 3.6) ** 2); // road crown
-  return h;
+  return h * flat;
 }
 
-// road surface (slightly above the terrain to avoid z-fighting)
-export const ROAD_HALF = 3.6;
+// v1.1: streets / alleys sit 3 cm above the base ground, sidewalks are raised 15 cm (curbs)
+export const ROAD_HALF = CITY.AVENUE.x1;
 export function groundHeight(x, z) {
-  return terrainHeight(x, z) + (Math.abs(x) < ROAD_HALF ? 0.03 : 0);
+  return terrainHeight(x, z) + CITY.surfaceLift(x, z);
 }
 
 // -------------------------------------------------------------------------------------
@@ -51,7 +50,7 @@ export class Environment {
     const tex = this.quality.texSize;
     this.onStatus('Generating asphalt…'); await tick();
     this.tex = {};
-    this.tex.asphalt = PT.asphalt(tex, 7, { anisotropy: this.aniso, repeat: [1, 600 / 7.2] });
+    this.tex.asphalt = PT.asphalt(tex, 7, { anisotropy: this.aniso, repeat: [1, 1] });   // v1.1: streets use world-space UVs (one tile = 7.2 m)
     this.onStatus('Generating dirt & gravel…'); await tick();
     this.tex.dirt = PT.dirt(tex / 2, 3, { anisotropy: this.aniso });
     this.onStatus('Generating meadow…'); await tick();
@@ -61,12 +60,16 @@ export class Environment {
     this.tex.pole = PT.bark(512, 19, { tint: [0.24, 0.20, 0.17], anisotropy: this.aniso, repeat: [1, 8] });
     this.tex.fence = PT.bark(512, 29, { tint: [0.46, 0.44, 0.40], anisotropy: this.aniso, repeat: [1, 1] });
 
+    this.tex.concrete = PT.dirt(tex / 2, 21, { anisotropy: this.aniso });   // re-tinted below for sidewalks
     this.onStatus('Building terrain…'); await tick();
     this.#ground();
-    this.#road();
-    this.#shoulders();
-    this.onStatus('Raising telephone poles…'); await tick();
-    this.#poles();
+    this.onStatus('Paving the city streets…'); await tick();
+    this.#streets();
+    this.#sidewalks();
+    this.#markings();
+    this.onStatus('Wiring streetlights…'); await tick();
+    this.#streetlights();
+    this.#skyline();
     this.#deadTrees();
     this.#pines();
     this.#fence();
@@ -93,21 +96,21 @@ export class Environment {
       for (let x = fine; x <= limit; x += coarseStep) v.push(x);
       return v;
     };
-    const xs = axis(420, 40, 0.5, 5), zs = axis(420, 140, 1, 5);
+    const xs = axis(420, 52, 1, 5), zs = axis(420, 225, 1.5, 5);   // v1.1: fine grid over the whole district
     const nx = xs.length, nz = zs.length;
     const pos = new Float32Array(nx * nz * 3), uv = new Float32Array(nx * nz * 2), col = new Float32Array(nx * nz * 3);
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
-      const k = j * nx + i, x = xs[i], z = zs[j], y = terrainHeight(x, z) - (Math.abs(x) < 3.4 ? 0.05 : 0);
+      const x = xs[i], z = zs[j], k = j * nx + i;
+      const surf = CITY.surfaceAt(x, z), paved = surf === 'street' || surf === 'alley';
+      const y = terrainHeight(x, z) - (paved ? 0.05 : 0);
       pos.set([x, y, z], k * 3); uv.set([x / 7, -z / 7], k * 2);
-      // macro colour variation: dry straw patches, lush ditch, worn dirt near the road
+      // macro colour variation: dry straw patches; inside the city the lots are trampled dirt and rubble
       const dry = smoothstep(0.45, 0.7, fbm2D(x * 0.025, z * 0.025, 4, 51));
-      const lush = Math.exp(-(((Math.abs(x) - 8.6) / 1.6) ** 2));
-      const worn = smoothstep(8, 4, Math.abs(x)) * 0.6;
+      const city = CITY.cityMask(x, z, 6);
       const v = 0.85 + 0.3 * fbm2D(x * 0.12, z * 0.12, 3, 61);
       let r = 1, g = 1, b = 1;
       r += 0.25 * dry; g += 0.08 * dry; b -= 0.15 * dry;
-      r -= 0.15 * lush; b -= 0.05 * lush;
-      r += 0.05 * worn; g -= 0.1 * worn; b -= 0.05 * worn;
+      r -= 0.12 * city; g -= 0.28 * city; b -= 0.2 * city;              // brown-grey city dirt
       col.set([r * v, g * v, b * v], k * 3);
     }
     const idx = [];
@@ -138,22 +141,111 @@ export class Environment {
     this.scene.add(mesh);
   }
 
-  #road() {
-    const L = 600, segZ = 600, segX = 12;
-    const geo = new THREE.PlaneGeometry(ROAD_HALF * 2, L, segX, segZ);
-    geo.rotateX(-Math.PI / 2);
-    const p = geo.attributes.position;
-    for (let i = 0; i < p.count; i++) {
-      let x = p.getX(i); const z = p.getZ(i);
-      if (Math.abs(Math.abs(x) - ROAD_HALF) < 1e-3) x -= Math.sign(x) * (0.05 + 0.18 * fbm2D(z * 0.4, x, 3, 7)); // ragged edge
-      p.setX(i, x); p.setY(i, groundHeight(x * 0.999, z));
+  // ---- v1.1 Urban district: streets, sidewalks, markings ----------------------------------
+  /** flat quad list → BufferGeometry with world-space UVs (u = x / tile, v = −z / tile) */
+  #quads(rects, yOf, tile = 7.2) {
+    const pos = [], uv = [], idx = [];
+    for (const r of rects) {
+      const n = pos.length / 3;
+      const y = yOf(r);
+      for (const [x, z] of [[r.x0, r.z0], [r.x1, r.z0], [r.x1, r.z1], [r.x0, r.z1]]) { pos.push(x, y, z); uv.push(x / tile, -z / tile); }
+      idx.push(n, n + 3, n + 1, n + 1, n + 3, n + 2);
     }
-    geo.computeVertexNormals();
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(idx); g.computeVertexNormals();
+    return g;
+  }
+
+  #streets() {
+    const A = CITY.AVENUE;
+    const rects = [{ ...A }];
+    for (const s of CITY.STREETS) rects.push({ x0: s.x0, x1: A.x0, z0: s.z - s.half, z1: s.z + s.half }, { x0: A.x1, x1: s.x1, z0: s.z - s.half, z1: s.z + s.half });
+    for (const a of CITY.ALLEYS) rects.push({ ...a });
     const mat = this.#mat(this.tex.asphalt, { bumpScale: 1.0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
-    const road = new THREE.Mesh(geo, mat);
+    const road = new THREE.Mesh(this.#quads(rects, () => CITY.ROAD_LIFT), mat);
     road.receiveShadow = true; road.name = 'Road';
     this.scene.add(road);
-    this.exclusions.push({ x0: -ROAD_HALF + 0.3, x1: ROAD_HALF - 0.3, z0: -L / 2, z1: L / 2 });
+    for (const r of rects) this.exclusions.push({ x0: r.x0 + 0.2, x1: r.x1 - 0.2, z0: r.z0 + 0.2, z1: r.z1 - 0.2 });
+  }
+
+  /** raised concrete sidewalks with curb faces (15 cm) */
+  #sidewalks() {
+    const A = CITY.AVENUE, W = CITY.SIDEWALK, H = CITY.CURB;
+    const strips = [];
+    // avenue sidewalks, interrupted by the cross streets
+    const cuts = CITY.STREETS.map((s) => [s.z - s.half, s.z + s.half]).sort((a, b) => b[0] - a[0]);
+    for (const side of [-1, 1]) {
+      let top = A.z1;
+      for (const [c0, c1] of cuts) { strips.push({ x0: side < 0 ? A.x0 - W : A.x1, x1: side < 0 ? A.x0 : A.x1 + W, z0: c1, z1: top }); top = c0; }
+      strips.push({ x0: side < 0 ? A.x0 - W : A.x1, x1: side < 0 ? A.x0 : A.x1 + W, z0: A.z0, z1: top });
+    }
+    for (const s of CITY.STREETS) for (const xs of [-1, 1]) for (const zs of [-1, 1]) {
+      const z0 = zs < 0 ? s.z - s.half - W : s.z + s.half, z1 = zs < 0 ? s.z - s.half : s.z + s.half + W;
+      strips.push(xs < 0 ? { x0: s.x0, x1: A.x0 - W, z0, z1 } : { x0: A.x1 + W, x1: s.x1, z0, z1 });
+    }
+    const pos = [], uv = [], idx = [];
+    const quad = (pts, uvs) => { const n = pos.length / 3; pts.forEach((p) => pos.push(...p)); uvs.forEach((u) => uv.push(...u)); idx.push(n, n + 1, n + 2, n, n + 2, n + 3); };
+    const T = 2.0;
+    for (const r of strips) {
+      const y1 = H, y0 = -0.1;
+      quad([[r.x0, y1, r.z1], [r.x1, y1, r.z1], [r.x1, y1, r.z0], [r.x0, y1, r.z0]], [[r.x0 / T, -r.z1 / T], [r.x1 / T, -r.z1 / T], [r.x1 / T, -r.z0 / T], [r.x0 / T, -r.z0 / T]]);   // top
+      quad([[r.x0, y0, r.z1], [r.x1, y0, r.z1], [r.x1, y1, r.z1], [r.x0, y1, r.z1]], [[r.x0 / T, 0], [r.x1 / T, 0], [r.x1 / T, 0.12], [r.x0 / T, 0.12]]);                            // +z face
+      quad([[r.x1, y0, r.z0], [r.x0, y0, r.z0], [r.x0, y1, r.z0], [r.x1, y1, r.z0]], [[r.x1 / T, 0], [r.x0 / T, 0], [r.x0 / T, 0.12], [r.x1 / T, 0.12]]);                            // −z face
+      quad([[r.x1, y0, r.z1], [r.x1, y0, r.z0], [r.x1, y1, r.z0], [r.x1, y1, r.z1]], [[r.z1 / T, 0], [r.z0 / T, 0], [r.z0 / T, 0.12], [r.z1 / T, 0.12]]);                            // +x face
+      quad([[r.x0, y0, r.z0], [r.x0, y0, r.z1], [r.x0, y1, r.z1], [r.x0, y1, r.z0]], [[r.z0 / T, 0], [r.z1 / T, 0], [r.z1 / T, 0.12], [r.z0 / T, 0.12]]);                            // −x face
+      this.exclusions.push({ x0: r.x0, x1: r.x1, z0: r.z0, z1: r.z1, keep: 0.05 });   // weeds in the cracks only
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setIndex(idx); g.computeVertexNormals();
+    const mat = this.#mat(this.tex.concrete, { color: new THREE.Color(0x9a958c), bumpScale: 0.8 });
+    const m = new THREE.Mesh(g, mat); m.receiveShadow = true; m.name = 'Sidewalks_NoCol';
+    this.scene.add(m);
+    this.sidewalkStrips = strips;
+  }
+
+  /** lane lines, centre lines, stop lines and zebra crosswalks – one merged, vertex-coloured mesh */
+  #markings() {
+    const A = CITY.AVENUE, pos = [], col = [], idx = [];
+    const Y = CITY.ROAD_LIFT + 0.012;
+    const WHITE = [0.78, 0.77, 0.72], YELLOW = [0.78, 0.6, 0.16];
+    const rect = (x0, x1, z0, z1, c, worn = 0.25) => {
+      const n = pos.length / 3, f = 1 - Math.random() * worn;
+      for (const [x, z] of [[x0, z0], [x1, z0], [x1, z1], [x0, z1]]) { pos.push(x, Y, z); col.push(c[0] * f, c[1] * f, c[2] * f); }
+      idx.push(n, n + 3, n + 1, n + 1, n + 3, n + 2);
+    };
+    const inCross = (z, m = 0) => CITY.STREETS.some((s) => Math.abs(z - s.z) < s.half + CITY.SIDEWALK + m);
+    // avenue: double yellow centre line, dashed white lane lines
+    for (let z = A.z0 + 2; z < A.z1 - 2; z += 9) {
+      if (inCross(z, 1) || inCross(z + 3, 1)) continue;
+      for (const x of [-0.18, 0.06]) rect(x, x + 0.12, z, z + 9.01, YELLOW, 0.35);
+      for (const x of [-3.66, 3.54]) rect(x, x + 0.12, z, z + 3, WHITE);
+    }
+    // cross streets: dashed yellow centre line
+    for (const s of CITY.STREETS) for (let x = s.x0 + 2; x < s.x1 - 2; x += 6) {
+      if (Math.abs(x) < A.x1 + CITY.SIDEWALK + 1 || Math.abs(x + 3) < A.x1 + CITY.SIDEWALK + 1) continue;
+      rect(x, x + 3, s.z - 0.06, s.z + 0.06, YELLOW, 0.4);
+    }
+    // zebra crosswalks + stop lines
+    for (const c of CITY.crosswalks()) {
+      if (c.across === 'x') {
+        for (let x = c.x0 + 0.4; x < c.x1 - 0.4; x += 1.1) rect(x, x + 0.55, c.z0 + 0.3, c.z1 - 0.3, WHITE, 0.45);
+        const stopZ = c.z0 < 0 && c.z1 <= CITY.STREETS.find((s) => Math.abs(s.z - (c.z0 + c.z1) / 2) < 12).z ? c.z0 - 0.6 : c.z1 + 0.25;
+        rect(c.x0 + 0.2, c.x1 - 0.2, stopZ, stopZ + 0.35, WHITE, 0.4);
+      } else {
+        for (let z = c.z0 + 0.4; z < c.z1 - 0.4; z += 1.1) rect(c.x0 + 0.3, c.x1 - 0.3, z, z + 0.55, WHITE, 0.45);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setIndex(idx); g.computeVertexNormals();
+    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75, metalness: 0, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
+    const m = new THREE.Mesh(g, mat); m.receiveShadow = true; m.name = 'RoadMarkings_NoCol';
+    this.scene.add(m);
   }
 
   /** Ribbon along z with per-vertex alpha fade (dirt shoulders, driveway). */
@@ -182,22 +274,6 @@ export class Environment {
     return g;
   }
 
-  #shoulders() {
-    const mat = this.#mat(this.tex.dirt, {
-      vertexColors: true, transparent: true, depthWrite: false,
-      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
-    });
-    for (const s of [-1, 1]) {
-      const geo = this.#ribbon((t, z) => {
-        const w = 2.3 + 1.4 * fbm2D(z * 0.08, s * 3, 3, 13);
-        return [s * (ROAD_HALF - 0.25 + t * w), z];
-      }, -300, 300, 1, 6, { alpha: (t, z) => 1 - smoothstep(0.55, 1.0, t + 0.25 * (fbm2D(z * 0.3, s, 2, 17) - 0.5)), uvScale: 3 });
-      const m = new THREE.Mesh(geo, mat); m.receiveShadow = true; m.renderOrder = 1;
-      this.scene.add(m);
-      this.exclusions.push({ x0: Math.min(s * ROAD_HALF, s * (ROAD_HALF + 1.6)), x1: Math.max(s * ROAD_HALF, s * (ROAD_HALF + 1.6)), z0: -300, z1: 300, keep: 0.12 });
-    }
-  }
-
   /** Dirt driveway from the road to a point (e.g. the porch steps). */
   addDriveway(x0, x1, zc, halfW = 1.3) {
     const mat = this.#mat(this.tex.dirt, { vertexColors: true, transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
@@ -212,59 +288,111 @@ export class Environment {
   }
 
   // -----------------------------------------------------------------------------------
-  #poles() {
+  // ---- v1.1: streetlights (some dead, some flickering) + blinking traffic signals -------------
+  #streetlights() {
     const r = rng(42);
-    const poleGeos = [], wireGeos = [];
-    const X = 10.8, spacing = 38;
-    const tops = [];
-    for (let z = -266; z <= 266; z += spacing) {
-      const zz = z + (r() - 0.5) * 3;
-      const base = new THREE.Vector3(X + (r() - 0.5) * 0.4, terrainHeight(X, zz) - 0.4, zz);
-      const lean = new THREE.Euler((r() - 0.5) * 0.07, r() * 6.28, (r() - 0.5) * 0.07);
-      const M = new THREE.Matrix4().compose(base, new THREE.Quaternion().setFromEuler(new THREE.Euler(lean.x, 0, lean.z)), new THREE.Vector3(1, 1, 1));
-      const pole = new THREE.CylinderGeometry(0.11, 0.15, 10.5, 10, 1); pole.translate(0, 5.25, 0);
-      const arm = new THREE.BoxGeometry(2.3, 0.12, 0.12); arm.translate(0, 9.6, 0.13);
-      const brace = new THREE.BoxGeometry(1.2, 0.06, 0.05); brace.rotateZ(0.5); brace.translate(-0.4, 9.25, 0.13);
-      const parts = [pole, arm, brace];
-      const ins = [];
-      for (const ax of [-1.0, -0.35, 1.0]) {
-        const g = new THREE.CylinderGeometry(0.035, 0.05, 0.18, 8); g.translate(ax, 9.75, 0.13); parts.push(g);
-        ins.push(new THREE.Vector3(ax, 9.84, 0.13).applyMatrix4(M));
+    const poleMat = new THREE.MeshStandardMaterial({ color: 0x3b3d40, roughness: 0.55, metalness: 0.6 });
+    // pole + curved arm reaching over the road (local +x), lamp head at the tip
+    const pole = new THREE.CylinderGeometry(0.08, 0.13, 7.6, 8); pole.translate(0, 3.8, 0);
+    const arm = new THREE.CylinderGeometry(0.05, 0.05, 2.4, 6); arm.rotateZ(Math.PI / 2); arm.translate(1.15, 7.45, 0);
+    const base = new THREE.CylinderGeometry(0.2, 0.24, 0.5, 8); base.translate(0, 0.25, 0);
+    const poleGeo = mergeGeometries([pole, arm, base]);
+    const headGeo = new THREE.BoxGeometry(0.75, 0.14, 0.32); headGeo.translate(2.3, 7.36, 0);
+    const lensGeo = new THREE.BoxGeometry(0.6, 0.03, 0.24); lensGeo.translate(2.3, 7.28, 0);
+    const spots = CITY.streetlightSpots();
+    const poles = new THREE.InstancedMesh(poleGeo, poleMat, spots.length);
+    const heads = new THREE.InstancedMesh(headGeo, poleMat, spots.length);
+    const lensMat = new THREE.MeshBasicMaterial({ color: 0xffffff, fog: true });
+    const lenses = new THREE.InstancedMesh(lensGeo, lensMat, spots.length);
+    const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), P = new THREE.Vector3(), S = new THREE.Vector3(1, 1, 1), up = new THREE.Vector3(0, 1, 0), E = new THREE.Euler();
+    const states = [];
+    spots.forEach((sp, i) => {
+      const yaw = sp.facing !== undefined ? (sp.facing > 0 ? 0 : Math.PI) : (sp.facingZ > 0 ? -Math.PI / 2 : Math.PI / 2);
+      Q.setFromEuler(E.set((r() - 0.5) * 0.04, yaw, (r() - 0.5) * 0.04));
+      M.compose(P.set(sp.x, groundHeight(sp.x, sp.z), sp.z), Q, S);
+      poles.setMatrixAt(i, M); heads.setMatrixAt(i, M); lenses.setMatrixAt(i, M);
+      const k = r();
+      states.push({ dead: k < 0.3, flicker: k > 0.72, phase: r() * 10 });
+      lenses.setColorAt(i, new THREE.Color(0.1, 0.1, 0.1));
+    });
+    for (const m of [poles, heads, lenses]) { m.instanceMatrix.needsUpdate = true; m.computeBoundingSphere(); }
+    poles.castShadow = true; poles.receiveShadow = true; poles.name = 'StreetLights_NoCol'; heads.name = 'LampHeads_NoCol'; lenses.name = 'LampLenses_NoCol';
+    this.scene.add(poles, heads, lenses);
+    // traffic signals: pole + mast arm + housing; amber lenses all blink together (dead grid, backup batteries)
+    const tl = CITY.trafficLightSpots();
+    const tPole = new THREE.CylinderGeometry(0.1, 0.12, 5.4, 8); tPole.translate(0, 2.7, 0);
+    const tArm = new THREE.CylinderGeometry(0.06, 0.06, 3.6, 6); tArm.rotateZ(Math.PI / 2); tArm.translate(1.8, 5.2, 0);
+    const tBox = new THREE.BoxGeometry(0.34, 0.95, 0.3); tBox.translate(3.3, 4.65, 0);
+    const tGeo = mergeGeometries([tPole, tArm, tBox]);
+    const tLens = new THREE.CircleGeometry(0.1, 10); tLens.translate(3.3, 4.65, 0.16);
+    const tLensMat = new THREE.MeshBasicMaterial({ color: 0x000000 });
+    const tPoles = new THREE.InstancedMesh(tGeo, poleMat, tl.length), tLenses = new THREE.InstancedMesh(tLens, tLensMat, tl.length * 2);
+    tl.forEach((t, i) => {
+      // arm points into the intersection along x; lenses face oncoming traffic along z
+      const yaw = t.xs < 0 ? 0 : Math.PI;
+      M.compose(P.set(t.x, groundHeight(t.x, t.z), t.z), Q.setFromAxisAngle(up, yaw), S);
+      tPoles.setMatrixAt(i, M);
+      for (const [k, face] of [[0, 1], [1, -1]]) {
+        const L = new THREE.Matrix4().compose(new THREE.Vector3(0, 0, 0), new THREE.Quaternion().setFromAxisAngle(up, face > 0 ? 0 : Math.PI), S);
+        const off = new THREE.Matrix4().makeTranslation(face > 0 ? 0 : 6.6, 0, 0);
+        tLenses.setMatrixAt(i * 2 + k, M.clone().multiply(off).multiply(L));
       }
-      if (r() < 0.5) { const tf = new THREE.CylinderGeometry(0.28, 0.28, 0.8, 12); tf.translate(0.0, 8.4, -0.3); parts.push(tf); }
-      for (const g of parts) { g.applyMatrix4(M); poleGeos.push(g.index ? g : g); }
-      tops.push(ins);
+    });
+    for (const m of [tPoles, tLenses]) { m.instanceMatrix.needsUpdate = true; m.computeBoundingSphere(); }
+    tPoles.castShadow = true; tPoles.name = 'TrafficLights_NoCol'; tLenses.name = 'TrafficLenses_NoCol';
+    this.scene.add(tPoles, tLenses);
+    // colliders: thin poles so you can't walk through them
+    for (const sp of [...spots, ...tl]) {
+      const c = new THREE.Mesh(new THREE.BoxGeometry(0.3, 6, 0.3), new THREE.MeshBasicMaterial());
+      c.position.set(sp.x, groundHeight(sp.x, sp.z) + 3, sp.z); c.visible = false; c.name = 'PoleCollider';
+      this.scene.add(c); this.colliderRoots.push(c);
     }
-    // sagging wires (one span has snapped and hangs down)
-    const broken = 6;
-    for (let i = 0; i < tops.length - 1; i++) for (let w = 0; w < 3; w++) {
-      const a = tops[i][w], b = tops[i + 1][w];
-      const pts = [];
-      const sag = 0.9 + w * 0.08;
-      const snapped = i === broken && w === 2;
-      for (let k = 0; k <= 24; k++) {
-        const t = k / 24; const p = a.clone().lerp(b, t);
-        if (snapped) {
-          if (t > 0.5) continue;
-          const drop = t * 2; p.copy(a).lerp(b, t * 0.55); p.y = THREE.MathUtils.lerp(a.y, terrainHeight(p.x, p.z) + 0.05, drop ** 1.6); p.x += drop * 0.6;
-        } else p.y -= sag * 4 * t * (1 - t);
-        pts.push(p);
-      }
-      wireGeos.push(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), snapped ? 20 : 24, 0.012, 4, false));
+    // night-time behaviour
+    const col = new THREE.Color(), warm = new THREE.Color(1.0, 0.72, 0.42);
+    let acc = 0;
+    this.updatables.push((dt, t) => {
+      acc += dt; if (acc < 1 / 30) return; acc = 0;
+      const night = 1 - this.lightLevel;                      // 0 day .. 1 night
+      states.forEach((st, i) => {
+        let k = st.dead ? 0.02 : 0.08 + 2.6 * night;
+        if (st.flicker && !st.dead) { const f = Math.sin(t * 23 + st.phase) * Math.sin(t * 7.3 + st.phase * 3); if (f > 0.55 || (Math.sin(t * 0.7 + st.phase) > 0.8 && Math.random() < 0.5)) k *= 0.08; }
+        lenses.setColorAt(i, col.copy(warm).multiplyScalar(k));
+      });
+      lenses.instanceColor.needsUpdate = true;
+      const blink = Math.sin(t * Math.PI * 1.1) > 0 ? 1 : 0;
+      tLensMat.color.setRGB(1.6 * blink, 0.7 * blink, 0.05 * blink);
+    });
+  }
+
+  /** distant city skyline outside the district – silhouettes in the fog (one draw call) */
+  #skyline() {
+    const r = rng(311), D = CITY.DISTRICT;
+    const boxes = [];
+    for (let i = 0; i < 160; i++) {
+      const side = r() < 0.5 ? -1 : 1, alongX = r() < 0.35;
+      let x, z;
+      if (alongX) { x = (r() - 0.5) * 360; z = side < 0 ? D.z0 - 25 - r() * 120 : D.z1 + 25 + r() * 120; }
+      else { x = side * (D.x1 + 30 + r() ** 0.7 * 150); z = D.z0 - 60 + r() * (D.z1 - D.z0 + 120); }
+      const w = 10 + r() * 22, d = 10 + r() * 22, h = 12 + r() ** 1.6 * 60;
+      boxes.push([x, z, w, d, h]);
     }
-    const pm = this.#mat(this.tex.pole, { bumpScale: 2 });
-    const poles = new THREE.Mesh(mergeGeometries(poleGeos), pm);
-    poles.castShadow = poles.receiveShadow = true; poles.name = 'TelephonePoles';
-    const wires = new THREE.Mesh(mergeGeometries(wireGeos), new THREE.MeshStandardMaterial({ color: 0x151515, roughness: 0.55, metalness: 0.3 }));
-    wires.name = 'Wires_NoCol';
-    this.scene.add(poles, wires);
+    const geo = new THREE.BoxGeometry(1, 1, 1); geo.translate(0, 0.5, 0);
+    const mat = new THREE.MeshStandardMaterial({ color: 0x2d2a28, roughness: 0.95, metalness: 0 });
+    const inst = new THREE.InstancedMesh(geo, mat, boxes.length);
+    const M = new THREE.Matrix4(), Q = new THREE.Quaternion(), P = new THREE.Vector3(), S = new THREE.Vector3(), c = new THREE.Color();
+    boxes.forEach(([x, z, w, d, h], i) => {
+      inst.setMatrixAt(i, M.compose(P.set(x, terrainHeight(x, z) - 1, z), Q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), (r() - 0.5) * 0.3), S.set(w, h, d)));
+      inst.setColorAt(i, c.setHSL(0.07, 0.08, 0.1 + r() * 0.08));
+    });
+    inst.instanceMatrix.needsUpdate = true; inst.computeBoundingSphere(); inst.name = 'Skyline_NoCol';
+    this.scene.add(inst);
   }
 
   #deadTrees() {
     // Phase 8: three branching tree shapes drawn as InstancedMeshes (3 draw calls instead of one per tree)
     const r = rng(7);
     const mat = this.#mat(this.tex.bark, { bumpScale: 2.5 });
-    const spots = [[-27, -16], [-14, 6], [-30, 3], [17, -22], [21, 12], [-9.8, -28], [13, 34], [-24, 26], [30, -6], [-40, -30], [35, 28]];
+    const spots = [[-24.6, -20.5], [-13.5, -21.2], [23, -40], [-23.2, 28], [23.4, -150], [-23.5, -118], [24.4, -84], [23.6, -182], [-40, -146], [22.8, 48], [-23, -70]];   // v1.1: lots & back yards
     const group = new THREE.Group(); group.name = 'DeadTrees';
     const makeTree = () => {
       const geos = [];
@@ -338,7 +466,7 @@ export class Environment {
     let placed = 0, tries = 0;
     while (placed < count && tries < count * 40) {
       tries++;
-      const x = (r() < 0.5 ? -1 : 1) * (36 + r() ** 0.7 * 230), z = (r() - 0.5) * 560;
+      const x = (r() < 0.5 ? -1 : 1) * (75 + r() ** 0.7 * 200), z = (r() - 0.5) * 560;   // v1.1: out past the city edge
       if (fbm2D(x * 0.018, z * 0.018, 3, 5) < 0.47) continue; // forest patches
       const sc = 0.8 + r() * 0.9;
       p.set(x, terrainHeight(x, z) - 0.3, z); q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r() * 6.28); s.set(sc, sc * (0.85 + r() * 0.4), sc);
@@ -354,7 +482,7 @@ export class Environment {
     const r = rng(5);
     const X = -10.2;
     const mat = this.#mat(this.tex.fence, { bumpScale: 2 });
-    const runs = [[-24, -9.8], [-6.2, 6]];
+    const runs = [[-24, -14], [-6.0, -1.6]];   // v1.1: safehouse yard along the sidewalk, gate in the middle
     const group = new THREE.Group(); group.name = 'Fence';
     const postM = [], railM = [];
     const M = new THREE.Matrix4(), E = new THREE.Euler(), Qn = new THREE.Quaternion(), P = new THREE.Vector3(), ONE = new THREE.Vector3(1, 1, 1);
@@ -488,26 +616,24 @@ export class Environment {
     const inst = new THREE.InstancedMesh(geo, mat, count);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
     const c = new THREE.Color(), green = new THREE.Color(0x6f7a3a), straw = new THREE.Color(0xa89a62), brown = new THREE.Color(0x6b5a3a);
-    const cx = -6, cz = -2; // play-area centre
+    // v1.1: lots, back yards and the fields just outside the district; never on the street or inside buildings
+    for (const sl of CITY.buildingSlots()) { const q = CITY.slotRect(sl); excl.push({ x0: q.x0 - 0.2, x1: q.x1 + 0.2, z0: q.z0 - 0.2, z1: q.z1 + 0.2 }); }
+    const D = CITY.DISTRICT;
     let placed = 0, tries = 0;
     while (placed < count && tries < count * 25) {
       tries++;
-      const ang = r() * Math.PI * 2, dist = 70 * Math.pow(r(), 0.75);
-      const x = cx + Math.cos(ang) * dist * 1.1, z = cz + Math.sin(ang) * dist * 1.6;
-      const ax = Math.abs(x);
-      let d = 1;
-      if (ax < ROAD_HALF - 0.4) continue;
-      if (ax < ROAD_HALF + 0.2) d = 0.12;           // weeds in the crumbling edge
-      else if (ax < ROAD_HALF + 2.0) d = 0.3;       // sparse on the gravel
+      const x = D.x0 - 25 + r() * (D.x1 - D.x0 + 50), z = D.z0 - 25 + r() * (D.z1 - D.z0 + 50);
+      const surf = CITY.surfaceAt(x, z);
+      if (surf === 'street' || surf === 'alley') continue;
+      let d = surf === 'sidewalk' ? 0.05 : surf === 'outside' ? 0.55 : 1;
       d *= 0.35 + 0.65 * smoothstep(0.25, 0.55, fbm2D(x * 0.06, z * 0.06, 3, 77));
-      d *= 1 + 0.5 * Math.exp(-(((ax - 8.6) / 1.5) ** 2));
-      d *= 1 - smoothstep(45, 95, Math.hypot((x - cx) / 1.1, (z - cz) / 1.6));
+      const ax = Math.abs(x);
       if (r() > d) continue;
       let blocked = false;
       for (const e of excl) if (x > e.x0 && x < e.x1 && z > e.z0 && z < e.z1 && !(e.keep && r() < e.keep)) { blocked = true; break; }
       if (blocked) continue;
-      const sc = 0.55 + r() * 0.7, tall = 0.5 + r() * 0.9 * (1 - smoothstep(4, 3, ax));
-      p.set(x, terrainHeight(x, z) - 0.02, z); q.setFromAxisAngle(up, r() * 6.28); s.set(sc, sc * tall, sc);
+      const sc = 0.55 + r() * 0.7, tall = 0.5 + r() * 0.9 * (surf === 'sidewalk' ? 0.4 : 1);
+      p.set(x, groundHeight(x, z) - 0.02, z); q.setFromAxisAngle(up, r() * 6.28); s.set(sc, sc * tall, sc);
       inst.setMatrixAt(placed, m.compose(p, q, s));
       const k = r(); c.copy(green).lerp(straw, smoothstep(0.2, 0.9, k + 0.4 * fbm2D(x * 0.04, z * 0.04, 2, 8))).lerp(brown, r() * 0.25);
       inst.setColorAt(placed, c);

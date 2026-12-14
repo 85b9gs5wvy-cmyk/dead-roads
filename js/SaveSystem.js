@@ -12,6 +12,7 @@
 // Truck condition is part of the vehicle record.
 
 const KEY = 'deadroads.save.v1';
+export const WORLD = 'city-1';   // v1.1: positions in saves made before the city overhaul are re-checked on load
 
 export const SaveSystem = {
   has() { try { return !!localStorage.getItem(KEY); } catch { return false; } },
@@ -42,7 +43,7 @@ export class SaveManager {
     const { game, community, base, dayNight, scavenge, vehicle, outposts = [], controller } = this;
     const p = controller.position;
     return {
-      v: 1, savedAt: Date.now(),
+      v: 1, savedAt: Date.now(), world: WORLD,
       day: dayNight.day, hour: dayNight.hour,
       resources: { ...game.resources }, rucksack: game.rucksack, durability: game.weaponDurability,
       community: {
@@ -120,12 +121,18 @@ export class SaveManager {
     this.followers?.restore(d.followers);
     this.map?.restore(d.waypoint);
     this.radio?.restore(d.radio);
+    // v1.1: a save from the old rural map (or any spot that is now inside a building / off the map) is moved
+    // somewhere safe instead of trapping the player or the truck in a wall
+    const oldWorld = d.world !== WORLD, ok = (x, z) => !this.isValidPos || this.isValidPos(x, z);
+    if (vehicle && d.vehicle && (oldWorld || !ok(d.vehicle.x, d.vehicle.z))) this.relocate?.('vehicle');
     const p = d.player;
     if (p) {
-      if (p.driving && vehicle) vehicle.placePlayerBeside();
+      if (p.driving && vehicle && !oldWorld) vehicle.placePlayerBeside();
+      else if (oldWorld || !ok(p.x, p.z)) this.relocate?.('player');
       else { controller.position.set(p.x, p.y, p.z); controller.yaw = p.yaw ?? controller.yaw; }
       controller._eyeY = controller.position.y + controller.eyeHeight;
     }
+    this.relocated = oldWorld;
     return true;
   }
 }

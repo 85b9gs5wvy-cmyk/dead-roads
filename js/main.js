@@ -4,6 +4,9 @@ import * as THREE from 'three';
 // Phase 8: post-processing, camera feel, pause/settings
 import { PostFX, CameraFeel } from './PostFX.js';
 import { SettingsMenu } from './SettingsMenu.js';
+// v1.1: urban city district
+import * as CITY from './CityLayout.js';
+import { CityProps } from './CityProps.js';
 
 import { ModelLoader } from './ModelLoader.js';
 import { FirstPersonController } from './FirstPersonController.js';
@@ -192,20 +195,20 @@ const postfx = new PostFX({ renderer, scene, camera, quality: Q, qualityName: qN
 // -------------------------------------------------------------------------------------
 // World + models
 // -------------------------------------------------------------------------------------
-const HOUSE = { x: -19, z: -8, ry: Math.PI / 2 };   // porch faces the road (+X)
-const ROAD_EDGE = 5.6;                                // where the driveway meets the shoulder
+// v1.1 Urban City District (see CityLayout.js): Main Avenue runs north–south at x = 0, 1st Street crosses at z = 6,
+// Mill Street at z = −132. The safehouse is the fortified building on the SW corner of 1st & Main.
+const HOUSE = { x: -19, z: -8, ry: Math.PI / 2 };   // corner lot, porch faces Main Avenue (+X)
 addFlatPad(HOUSE.x, HOUSE.z, 8.5, 12);
-// Phase 4 locations
-const OUTPOST = { x: 16, z: -72, ry: -Math.PI / 2 };       // garage down the road, door facing the road
-const TRUCK = { x: -6.9, z: -11.4, yaw: 0.05 };              // parked by the driveway, nose toward the road
+const OUTPOST = { x: 16, z: -72, ry: -Math.PI / 2 };       // the gated depot in the east block, door facing the avenue
+const TRUCK = { x: -5.4, z: -14, yaw: Math.PI / 2 };        // parallel-parked at the curb outside the safehouse, nose north
 addFlatPad(OUTPOST.x, OUTPOST.z, 7, 11);
-const GAS = { x: -16, z: -150, ry: Math.PI / 2 };          // Phase 5: gas station, forecourt facing the road
-addFlatPad(-13, GAS.z, 13, 18);
-// Phase 7: Plague Heart sites (behind the gas station store, beside the garage, far down the road)
+const GAS = { x: -22.4, z: -150, ry: Math.PI / 2 };        // corner gas station at Mill & Main, forecourt on the avenue
+addFlatPad(GAS.x + 3, GAS.z, 13, 18);
+// Plague Heart sites: behind the gas station store, inside the depot yard, the far south corner lot
 const HEARTS = [
-  { id: 'gas', name: 'Gas Station', x: -27.5, z: -150, guards: 2 },
-  { id: 'garage', name: 'Garage', x: 22, z: -64, guards: 2 },
-  { id: 'south', name: 'Far South', x: 15, z: -186, guards: 3, sprinter: true },
+  { id: 'gas', name: 'Gas Station', x: -33.9, z: -150, guards: 2 },
+  { id: 'garage', name: 'Depot', x: 22, z: -64, guards: 2 },
+  { id: 'south', name: 'Far South', x: 18, z: -189, guards: 3, sprinter: true },
 ];
 for (const h of HEARTS) addFlatPad(h.x, h.z, 4, 8);
 
@@ -229,15 +232,17 @@ const audio = new AudioDirector();
 let flashlight = null, dayNight = null, community = null, base = null;
 let paused = false;            // Community menu / KIA screen freeze the world
 const LOCKER_LOCAL = new THREE.Vector3(3.5, 0.56, 3.85);   // on the porch, right of the door
-const ZOMBIE_SPAWNS = [[-4, 32], [12, -6], [-9, -24], [14, 26], [-27, 6], [-12, 16], [16, -30], [3, -42],
-  [20, -62], [9, -80], [24, -80],     // Phase 4: guard the outpost
-  [-24, -138], [-8, -164]];            // Phase 5: around the gas station
+const ZOMBIE_SPAWNS = [[-4, 32], [5, -22], [-3, -48], [28, 22], [-20, 6], [28, -30], [3, -42],   // v1.1: streets & alleys
+  [-12, -90], [9, -80], [24, -80],     // the depot
+  [-24, -138], [-8, -164],             // the gas station
+  [-28, 40], [16, -132]];
 if (!Q.extraZombies) ZOMBIE_SPAWNS.splice(3, 3);   // low quality: fewer walkers on the street
 let vehicle = null, outpost = null, saves = null, mobile = null;
 let weather = null, siege = null, cheats = null;   // Phase 5
 let followers = null, map = null, radio = null;     // Phase 6
 let throwables = null, hearts = null;               // Phase 7
 let settings = null;                                // Phase 8: pause / settings menu
+let cityProps = null;                               // v1.1: instanced storefronts, cruisers, dumpsters, barricades
 
 /** Phase 6: shared pause + pointer-lock handling for overlays (cheat menu, map, trader) */
 function overlayOpen(st) { st.lock = controller.enabled; st.paused = !paused; paused = true; controller.releaseLock(); }
@@ -268,13 +273,10 @@ async function placeModels() {
     h.position.set(HOUSE.x, terrainHeight(HOUSE.x, HOUSE.z), HOUSE.z); h.rotation.y = HOUSE.ry;
     scene.add(h); h.updateMatrixWorld(true);
     controller.addColliders(h); exclusions.push(rectOf(h, 0.1));
-    // dirt driveway from the road to the porch steps
-    const steps = h.localToWorld(new THREE.Vector3(0, 0, 7.0));
-    env.addDriveway(-ROAD_EDGE, steps.x, steps.z, 1.25);
   }
   if (car) {
     const c = car.scene;
-    c.position.set(5.5, terrainHeight(5.5, 4), 4); c.rotation.y = Math.PI / 2 - 0.36; // nosed toward the ditch
+    c.position.set(4.2, groundHeight(4.2, 5), 5); c.rotation.y = Math.PI / 2 - 0.5;   // v1.1: crashed in the 1st & Main intersection
     scene.add(c); c.updateMatrixWorld(true);
     controller.addColliders(c); exclusions.push(rectOf(c, 0.0));
   }
@@ -295,10 +297,10 @@ async function placeModels() {
     extraSpots.push([house.scene.localToWorld(new THREE.Vector3(-2.2, 0, -5.5)), 2.4]);
     extraSpots.push([house.scene.localToWorld(new THREE.Vector3(5.7, 0, -1.2)), -0.7]);
   }
-  extraSpots.push([new THREE.Vector3(-13.1, 0, 4.7), 1.1]);
+  extraSpots.push([new THREE.Vector3(-13.1, 0, 4.7), 1.1]);   // on 1st Street
   extraSpots.forEach(([p, ry], i) => {
     const inst = extraCrates[i]; if (!inst) return;
-    inst.scene.position.set(p.x, terrainHeight(p.x, p.z), p.z); inst.scene.rotation.y = ry; crates.push(inst.scene);
+    inst.scene.position.set(p.x, groundHeight(p.x, p.z), p.z); inst.scene.rotation.y = ry; crates.push(inst.scene);
   });
   for (const c of crates) { scene.add(c); c.updateMatrixWorld(true); controller.addColliders(c); exclusions.push(rectOf(c, 0.05)); }
 
@@ -329,7 +331,11 @@ async function placeModels() {
       gasCrates.push(inst.scene);
     });
   }
-  return { exclusions, crates, blockers: [house?.scene, car?.scene, shed?.scene, gas?.scene].filter(Boolean), house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene, gas: gas?.scene, gasCrates };
+  // v1.1: the city blocks – storefronts, cruisers, dumpsters, barricades (InstancedMesh) + their colliders
+  setStatus('Building the city blocks…', 0.88);
+  cityProps = await new CityProps({ scene, loader: models, quality: Q, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m) }).build();
+  for (const r of cityProps.footprints()) exclusions.push(r);
+  return { exclusions, crates, blockers: [house?.scene, car?.scene, shed?.scene, gas?.scene, ...cityProps.colliders].filter(Boolean), house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene, gas: gas?.scene, gasCrates };
 }
 // -------------------------------------------------------------------------------------
 // Boot
@@ -351,6 +357,7 @@ async function boot() {
   particles = new Particles(scene, { heightAt: groundHeight });
   zombies = new ZombieManager({ scene, loader: models, game, controller, heightAt: groundHeight, blockers: [...blockers, ...env.colliderRoots] });
   zombies.cullDist = Q.cullDist ?? 150;   // Phase 8: hide far zombies (fog hides them anyway)
+  zombies.snap = (p) => { const [x, z] = CITY.snapWalkable(p.x, p.z); p.x = x; p.z = z; };   // v1.1
   await zombies.spawn(ZOMBIE_SPAWNS);
   weapon = new WeaponSystem({ camera, loader: models, controller, game, particles, zombies, world: [...blockers, ...crates, ...env.colliderRoots] });
   await weapon.init();
@@ -539,9 +546,9 @@ async function boot() {
   vehicle?.addEventListener('enter', () => followers.onVehicleEnter());
   vehicle?.addEventListener('exit', () => followers.onVehicleExit());
   const V = (x, y, z) => new THREE.Vector3(x, y, z);
-  const pois = [{ name: 'Safehouse', kind: 'home', x: HOUSE.x, z: HOUSE.z }, { name: 'Route 9 Garage', kind: 'outpost', x: OUTPOST.x, z: OUTPOST.z }, { name: 'Gas Station', kind: 'gas', x: GAS.x, z: GAS.z }];
+  const pois = [{ name: 'Safehouse', kind: 'home', x: HOUSE.x, z: HOUSE.z }, { name: 'Depot', kind: 'outpost', x: OUTPOST.x, z: OUTPOST.z }, { name: 'Gas Station', kind: 'gas', x: GAS.x, z: GAS.z }];
   map = new MapSystem({
-    scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: outpost ? [outpost] : [], pois, heightAt: groundHeight, touch: TOUCH,
+    scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: outpost ? [outpost] : [], pois, heightAt: groundHeight, touch: TOUCH, city: CITY,
     canOpen: () => !!community && controller.enabled && !hud.menuOpen && !kiaOpen && !cheats?.isOpen && !radio?.isTrading && !game.dead,
     onOpen: () => { overlayOpen(mapSt); hud.prompt(null); },
     onClose: () => overlayClose(mapSt),
@@ -605,10 +612,19 @@ async function boot() {
   saves.weapon = weapon; saves.weather = weather; saves.siege = siege;
   saves.followers = followers; saves.map = map; saves.radio = radio;
   saves.hearts = hearts;
+  // v1.1: saves from before the city overhaul (or spots now inside a building) are moved somewhere safe
+  saves.isValidPos = (x, z) => CITY.isValidStandPoint(x, z);
+  saves.relocate = (what) => {
+    if (what === 'vehicle') vehicle?.placeAt(TRUCK.x, TRUCK.z, TRUCK.yaw);
+    else placeAtBase();
+  };
   if (OPTS.continueSave) {
     setStatus('Loading world… restoring your community', 0.995);
     if (!saves.apply(SaveSystem.load())) hud.toast('Save could not be restored — starting fresh');
-    else { zombies.resetAll(); hud.toast(`Welcome back, ${community.active.name}. Day ${dayNight.day}.`); }
+    else {
+      zombies.resetAll(); hud.toast(`Welcome back, ${community.active.name}. Day ${dayNight.day}.`);
+      if (saves.relocated) setTimeout(() => hud.banner('Route 9 has changed', ['The road has become a city district – you wake at the safehouse on 1st & Main.', 'Your community, supplies and progress are all intact.']), 1500);
+    }
   }
 
   // warm up: compile shaders + first shadow pass before showing the scene
@@ -816,6 +832,7 @@ function loop() {
   }
   models.update(dt);
   env.update(dt, t, camera);
+  cityProps?.update(dt, t);                            // v1.1: cruiser lightbars
   updateSun(controller.position);
   sky.position.copy(camera.position);
   sky.material.uniforms.time.value = t;

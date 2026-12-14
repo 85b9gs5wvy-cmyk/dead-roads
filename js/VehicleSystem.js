@@ -114,7 +114,7 @@ export class VehicleSystem extends EventTarget {
     // absolute camera yaw back to the controller
     this.controller.yaw = this.yaw - Math.PI / 2 + THREE.MathUtils.clamp(this.controller.yaw, -1.9, 1.9);
     this.placePlayerBeside();
-    this.audio?.engineStop();
+    this.audio?.engineStop(); this.audio?.setSkid?.(0);
     this.dispatchEvent(new CustomEvent('exit'));
   }
 
@@ -234,6 +234,10 @@ export class VehicleSystem extends EventTarget {
     const resist = v * CFG.drag * dt + Math.sign(v) * (gas || rev ? 0.2 : CFG.roll) * dt;
     v = Math.abs(resist) > Math.abs(v) ? 0 : v - resist;
     this.speed = v;
+    // v1.1: tire screech when braking hard (or slamming into reverse) at speed, plus hard cornering
+    const hardBrake = (brake || (rev && v > 0.5)) ? Math.min(1, Math.max(0, Math.abs(v) - 4) / 10) : 0;
+    const corner = Math.max(0, Math.abs(this.steer) / CFG.maxSteer - 0.6) * Math.max(0, Math.abs(v) - 12) / 9;
+    this.audio?.setSkid?.(this.driving ? Math.min(1, hardBrake + corner) : 0);
 
     // steering (less lock at speed)
     const lock = CFG.maxSteer * (1 - 0.55 * Math.min(1, Math.abs(v) / CFG.maxSpeed));

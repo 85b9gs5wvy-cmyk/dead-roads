@@ -35,7 +35,7 @@ export function lookFor(id = '') {
 }
 
 // guard posts in safehouse-local space (porch faces local +Z)
-const POSTS = [[1.8, 0.56, 4.5], [5.4, 0, 7.8], [-6.2, 0, 7.0], [6.8, 0, -1.6], [-7.0, 0, -1.2], [1.0, 0, 10.2], [-3.2, 0, 10.0]];
+const POSTS = [[1.8, 0.56, 4.5], [5.4, 0, 7.8], [-4.8, 0, 8.2], [6.8, 0, -1.6], [-5.0, 0, -1.2], [1.0, 0, 10.2], [-3.2, 0, 10.0]];   // v1.1: clear of the yard barricades
 const ONCE = new Set(['Melee', 'Hit', 'Death']);
 const _v = new THREE.Vector3(), _w = new THREE.Vector3();
 

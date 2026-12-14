@@ -98,6 +98,7 @@ export class ZombieManager {
     this.npcs = [];
     // Phase 8 performance: zombies beyond cullDist are hidden and not animated; beyond shadowDist they cast no shadow
     this.cullDist = 150; this.shadowDist = 40;
+    this.snap = null;          // v1.1: (Vector3) => void – moves a spawn point onto walkable city ground
     this._slump = null;
   }
 
@@ -227,6 +228,7 @@ export class ZombieManager {
 
   /** Bring a pooled zombie in at `pos`, rushing toward `target` (siege). */
   deploy(z, pos, target) {
+    this.snap?.(pos);                 // v1.1: never inside a building / outside the district
     z.hp = z.cfg.health; z.flinch = 0; z.fly = null; z.deadT = 0; z.screamCd = 2;
     z.mixer?.stopAllAction(); z.anim = null; z.root.visible = true;
     z.state = STATE.IDLE; z.home.copy(target);
