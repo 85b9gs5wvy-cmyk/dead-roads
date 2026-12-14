@@ -2,7 +2,14 @@
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="Dead Roads – a first-person zombie survival game on Route 9. Scavenge, keep your community alive, and burn out the Plague Hearts. Runs in the browser on desktop and mobile." />
+  <meta name="theme-color" content="#15110e" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%2315110e'/%3E%3Cpath d='M14 50 L30 14 L34 14 L50 50' fill='none' stroke='%23c9a25c' stroke-width='5'/%3E%3Cpath d='M32 24 v6 M32 36 v6' stroke='%23e9e1d2' stroke-width='3'/%3E%3C/svg%3E" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
   <title>Dead Roads</title>
   <style>
     :root { --ink: #e9e1d2; --dim: rgba(233, 225, 210, 0.55); --accent: #c9a25c; --danger: #b5523b; }
@@ -63,32 +70,38 @@
   "imports": {
     "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
     "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
-    "./js/AudioDirector.js": "./js/AudioDirector.js?v=6",
-    "./js/BaseManager.js": "./js/BaseManager.js?v=6",
-    "./js/CheatMenu.js": "./js/CheatMenu.js?v=6",
-    "./js/CommunityManager.js": "./js/CommunityManager.js?v=6",
-    "./js/Environment.js": "./js/Environment.js?v=6",
-    "./js/FirstPersonController.js": "./js/FirstPersonController.js?v=6",
-    "./js/FlashlightSystem.js": "./js/FlashlightSystem.js?v=6",
-    "./js/GameState.js": "./js/GameState.js?v=6",
-    "./js/HUD.js": "./js/HUD.js?v=6",
-    "./js/MainMenu.js": "./js/MainMenu.js?v=6",
-    "./js/MobileControls.js": "./js/MobileControls.js?v=6",
-    "./js/ModelLoader.js": "./js/ModelLoader.js?v=6",
-    "./js/OutpostSystem.js": "./js/OutpostSystem.js?v=6",
-    "./js/Particles.js": "./js/Particles.js?v=6",
-    "./js/ProceduralTextures.js": "./js/ProceduralTextures.js?v=6",
-    "./js/SaveSystem.js": "./js/SaveSystem.js?v=6",
-    "./js/ScavengeSystem.js": "./js/ScavengeSystem.js?v=6",
-    "./js/SiegeManager.js": "./js/SiegeManager.js?v=6",
-    "./js/VehicleSystem.js": "./js/VehicleSystem.js?v=6",
-    "./js/WeaponSystem.js": "./js/WeaponSystem.js?v=6",
-    "./js/WeatherSystem.js": "./js/WeatherSystem.js?v=6",
-    "./js/ZombieManager.js": "./js/ZombieManager.js?v=6",
-    "./js/main.js": "./js/main.js?v=6",
-    "./js/FollowerSystem.js": "./js/FollowerSystem.js?v=6",
-    "./js/MapSystem.js": "./js/MapSystem.js?v=6",
-    "./js/RadioSystem.js": "./js/RadioSystem.js?v=6"
+    "./js/AudioDirector.js": "./js/AudioDirector.js?v=8",
+    "./js/BaseManager.js": "./js/BaseManager.js?v=8",
+    "./js/CheatMenu.js": "./js/CheatMenu.js?v=8",
+    "./js/CommunityManager.js": "./js/CommunityManager.js?v=8",
+    "./js/Environment.js": "./js/Environment.js?v=8",
+    "./js/FirstPersonController.js": "./js/FirstPersonController.js?v=8",
+    "./js/FlashlightSystem.js": "./js/FlashlightSystem.js?v=8",
+    "./js/GameState.js": "./js/GameState.js?v=8",
+    "./js/HUD.js": "./js/HUD.js?v=8",
+    "./js/MainMenu.js": "./js/MainMenu.js?v=8",
+    "./js/MobileControls.js": "./js/MobileControls.js?v=8",
+    "./js/ModelLoader.js": "./js/ModelLoader.js?v=8",
+    "./js/OutpostSystem.js": "./js/OutpostSystem.js?v=8",
+    "./js/Particles.js": "./js/Particles.js?v=8",
+    "./js/ProceduralTextures.js": "./js/ProceduralTextures.js?v=8",
+    "./js/SaveSystem.js": "./js/SaveSystem.js?v=8",
+    "./js/ScavengeSystem.js": "./js/ScavengeSystem.js?v=8",
+    "./js/SiegeManager.js": "./js/SiegeManager.js?v=8",
+    "./js/VehicleSystem.js": "./js/VehicleSystem.js?v=8",
+    "./js/WeaponSystem.js": "./js/WeaponSystem.js?v=8",
+    "./js/WeatherSystem.js": "./js/WeatherSystem.js?v=8",
+    "./js/ZombieManager.js": "./js/ZombieManager.js?v=8",
+    "./js/main.js": "./js/main.js?v=8",
+    "./js/FollowerSystem.js": "./js/FollowerSystem.js?v=8",
+    "./js/MapSystem.js": "./js/MapSystem.js?v=8",
+    "./js/RadioSystem.js": "./js/RadioSystem.js?v=8",
+    "./js/ThrowableSystem.js": "./js/ThrowableSystem.js?v=8",
+    "./js/PlagueHeartSystem.js": "./js/PlagueHeartSystem.js?v=8",
+    "./js/PostFX.js": "./js/PostFX.js?v=8",
+    "./js/SettingsMenu.js": "./js/SettingsMenu.js?v=8",
+    "./js/Settings.js": "./js/Settings.js?v=8",
+    "./js/GuideModal.js": "./js/GuideModal.js?v=8"
   }
 }
   </script>
@@ -134,6 +147,6 @@
     setTimeout(function () { if (!document.getElementById('mainmenu') && !window.__GAME_OPTS) { var l = document.getElementById('loading'); if (l) l.classList.remove('hidden'); showErr('js/MainMenu.js never started – check that the js/ folder was uploaded next to index.html'); } }, 8000);
   </script>
   <!-- Phase 4: only the lightweight main menu runs on page open; it imports main.js on Start -->
-  <script type="module" src="./js/MainMenu.js?v=6"></script>
+  <script type="module" src="./js/MainMenu.js?v=8"></script>
 </body>
 </html>
