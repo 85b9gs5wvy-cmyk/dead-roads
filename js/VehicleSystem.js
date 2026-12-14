@@ -3,6 +3,8 @@
 //   Fuel drains while driving (auto top-up from Fuel resources when you get in below 50 %)
 //   Engine noise emits NoiseEvents · hitting zombies at speed launches/kills them
 //   E at the tailgate: store / take rucksacks (up to 4)
+//   Phase 7: condition can hit 0 % (wrecked – the engine won't start). Hold E at the front hood with a Vehicle Toolkit
+//   (crafted at the Workshop) to repair it to 100 %.
 import * as THREE from 'three';
 
 const CFG = {
@@ -96,11 +98,12 @@ export class VehicleSystem extends EventTarget {
       if (this.trunk.length < CFG.trunkSize) { this.trunk.push(this.game.rucksack); this.game.setRucksack(null); this.hud.toast('Rucksack thrown in the bed'); }
     }
     if (this.fuel < 50 && this.game.resources.fuel > 0) this.refuel();
+    if (this.health <= 0) this.hud.toast('The engine is wrecked — repair it at the hood with a Vehicle Toolkit', true);
     this.driving = true;
     this._lookYaw0 = this.controller.yaw;
     this.controller.yaw = 0; this.controller.pitch = 0;
     this.controller.movementLocked = true;
-    this.audio?.engineStart();
+    if (this.health > 0) this.audio?.engineStart();
     this.dispatchEvent(new CustomEvent('enter'));
   }
 
@@ -151,7 +154,7 @@ export class VehicleSystem extends EventTarget {
 
   // ---------------------------------------------------------------------------------
   /** Looking at the truck on foot: door (get in / refuel) or tailgate (trunk). */
-  #interact(pressed) {
+  #interact(pressed, held = false) {
     if (this.game.dead) return;
     const cam = this.camera; cam.getWorldPosition(_w); cam.getWorldDirection(_v);
     const ray = this._ray ?? (this._ray = new THREE.Raycaster());
@@ -160,6 +163,26 @@ export class VehicleSystem extends EventTarget {
     if (!hit) return;
     const local = this.root.worldToLocal(hit.point.clone());
     const kind = 'interact';
+    if (local.x > 1.3) {   // Phase 7: front hood – repairs
+      const hp = Math.round(this.health), kits = this.game.inventory?.toolkit ?? 0;
+      if (hp >= 100) { this.hud.prompt('Truck · engine & body 100%', 'Nothing to fix', null); this._repairT = 0; return; }
+      if (kits <= 0) { this.hud.prompt(`Truck · condition ${hp}%${hp <= 0 ? ' · WRECKED' : ''}`, 'Craft a Vehicle Toolkit at the Workshop (Tab menu) to repair it', null); this._repairT = 0; return; }
+      this.hud.prompt(`<kbd>E</kbd> hold — repair the truck (${hp}%)`, `Uses 1 Vehicle Toolkit (${kits} carried) · noisy work`, 'interact');
+      if (held) {
+        this._repairT = (this._repairT ?? 0) + (this._dt ?? 1 / 60);
+        this._ratchetT = (this._ratchetT ?? 0) - (this._dt ?? 1 / 60);
+        if (this._ratchetT <= 0) { this._ratchetT = 0.45; this.audio?.ratchet(); this.game.emitNoise(this.pos, 14, { loudness: 0.4, source: 'impact' }); }
+        this.hud.progress(this._repairT / 3);
+        if (this._repairT >= 3) {
+          this._repairT = 0; this.hud.progress(0);
+          this.game.addItem('toolkit', -1); this.repair(true);
+          this.hud.toast('Truck repaired — engine and body back to 100%');
+          this.audio?.upgrade?.();
+        }
+      } else if (this._repairT > 0) { this._repairT = 0; this.hud.progress(0); }
+      return;
+    }
+    this._repairT = 0;
     if (local.x < -0.75) {
       const n = this.trunk.length, r = this.game.rucksack;
       if (r && n < CFG.trunkSize) {
@@ -179,15 +202,17 @@ export class VehicleSystem extends EventTarget {
 
   // ---------------------------------------------------------------------------------
   update(dt, { paused = false } = {}) {
+    this._dt = dt;
     const k = this.controller.keys;
     const e = k.has('KeyE'), pressed = e && !this._ePrev; this._ePrev = e;
     if (paused) { this.#sync(); return; }
     if (!this.driving) {
-      if (this.controller.enabled) this.#interact(pressed);
+      if (this.controller.enabled) this.#interact(pressed, e);
+      else this._repairT = 0;
       if (this.driving) { this.#sync(); this.#driveCamera(0.016); return; }   // just got in: don't treat the same E press as "exit"
     }
 
-    const alive = true, hasFuel = this.fuel > 0;   // damage never strands you – it just saps top speed
+    const alive = this.health > 0, hasFuel = this.fuel > 0;   // Phase 7: a wrecked engine strands you until repaired
     let gas = 0, rev = 0, brake = 0, steerIn = 0;
     if (this.driving) {
       if (pressed) { this.exit(); return; }
@@ -271,7 +296,7 @@ export class VehicleSystem extends EventTarget {
         this.pos.x += push.x; this.pos.z += push.z;
         const impact = Math.abs(this.speed);
         if (impact > 3) {
-          this.health = Math.max(15, this.health - impact * 0.7);
+          this.#hurt(impact * 0.7);
           this.audio?.thud(true); this.dispatchEvent(new CustomEvent('crash', { detail: impact }));
           this.game.emitNoise(this.pos, 20, { loudness: 0.7, source: 'impact' });
         }
@@ -280,6 +305,20 @@ export class VehicleSystem extends EventTarget {
     }
     const L = 240; this.pos.x = THREE.MathUtils.clamp(this.pos.x, -L, L); this.pos.z = THREE.MathUtils.clamp(this.pos.z, -L, L);
   }
+
+  #hurt(n) {
+    const before = this.health;
+    this.health = Math.max(0, this.health - n);
+    if (before > 25 && this.health <= 25) this.hud.toast('The truck is badly damaged — craft a Vehicle Toolkit at the Workshop', true);
+    if (before > 0 && this.health <= 0) {
+      this.hud.toast('The engine dies in a cloud of steam — the truck is wrecked', true);
+      this.audio?.engineStop(); this.audio?.thud(true);
+      this.dispatchEvent(new CustomEvent('wrecked'));
+    }
+  }
+
+  /** Phase 7: repair to full (toolkit or cheat) */
+  repair(full = true) { this.health = full ? 100 : Math.min(100, this.health + 60); this.dispatchEvent(new CustomEvent('repaired')); }
 
   #roadkill() {
     const v = this.speed; if (Math.abs(v) < 2.5) return;
@@ -299,7 +338,7 @@ export class VehicleSystem extends EventTarget {
       else this.zombies.damage(z, Math.abs(v) * 14, point, dir, false);
       this.particles.bloodBurst(point, dir, 34);
       this.audio?.thud(false);
-      this.health = Math.max(15, this.health - 2.5);
+      this.#hurt(2.5);
       this.speed *= 0.9;
       this.dispatchEvent(new CustomEvent('roadkill', { detail: z }));
       this.game.emitNoise(point, 12, { loudness: 0.4, source: 'impact' });
@@ -335,7 +374,10 @@ export class VehicleSystem extends EventTarget {
     const lookYaw = THREE.MathUtils.clamp(c.yaw, -1.9, 1.9), lookPitch = THREE.MathUtils.clamp(c.pitch, -0.7, 0.5);
     c.yaw = lookYaw; c.pitch = lookPitch;
     const bump = Math.min(1, Math.abs(this.speed) / 12) * 0.004;
-    cam.rotation.set(lookPitch + this.pitch * 0.9 + (Math.random() - 0.5) * bump, this.yaw - Math.PI / 2 + lookYaw, -this.roll * 0.8);
+    // Phase 8: the cab leans out of hard turns (smoothed), on top of the body roll
+    const leanT = -this.steer * THREE.MathUtils.clamp(Math.abs(this.speed) / 14, 0, 1) * 0.07;
+    this._lean = (this._lean ?? 0) + (leanT - (this._lean ?? 0)) * (1 - Math.exp(-5 * dt));
+    cam.rotation.set(lookPitch + this.pitch * 0.9 + (Math.random() - 0.5) * bump, this.yaw - Math.PI / 2 + lookYaw, -this.roll * 0.8 + this._lean);
     cam.fov += (74 + Math.min(10, Math.abs(this.speed) * 0.5) - cam.fov) * (1 - Math.exp(-4 * dt)); cam.updateProjectionMatrix();
     // the survivor rides along: zombies track the driver's seat
     const p = this.root.localToWorld(_w.set(0, 0, -0.42));

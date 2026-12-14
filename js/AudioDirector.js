@@ -13,6 +13,7 @@ export class AudioDirector {
     this.night = 0;           // 0..1 from the day/night cycle
     this.voices = new Map();  // zombie -> { panner, stepT, vocalT, lastState }
     this.volume = 0.9;
+    this.vol = { master: 0.9, sfx: 1, ambience: 1 };   // Phase 8: Settings menu
     this._fwd = new THREE.Vector3(); this._up = new THREE.Vector3();
   }
 
@@ -34,6 +35,7 @@ export class AudioDirector {
     this.ambBus = this.#bus(0.9, 0.5);
     this.sfxBus = this.#bus(1.0, 0.25);
     this.zBus = this.#bus(1.0, 0.35);
+    this.setVolumes(this.vol);
 
     this.white = this.#noise(2, 'white');
     this.brown = this.#noise(6, 'brown');
@@ -45,6 +47,24 @@ export class AudioDirector {
   }
 
   get ready() { return !!this.ctx && this.ctx.state === 'running'; }
+
+  // ---- Phase 8: settings + pausing -----------------------------------------------------
+  /** master / sfx (weapons, impacts, zombies) / ambience (wind, drones, rain, distant horror), each 0..1 */
+  setVolumes({ master = this.vol.master, sfx = this.vol.sfx, ambience = this.vol.ambience } = {}) {
+    this.vol = { master, sfx, ambience };
+    if (!this.ctx) return;
+    const t = this.ctx.currentTime, set = (g, v) => g && g.gain.setTargetAtTime(v, t, 0.05);
+    set(this.master, master); set(this.sfxBus, 1.0 * sfx); set(this.zBus, 1.0 * sfx); set(this.ambBus, 0.9 * ambience);
+  }
+  /** freeze all sound (pause menu, tab hidden, phone locked) */
+  suspend() { if (this.ctx && this.ctx.state === 'running') { this._held = true; this.ctx.suspend().catch(() => {}); } }
+  resume() { if (this.ctx && this.ctx.state !== 'running' && this._held !== 'hidden') { this._held = false; this.ctx.resume().catch(() => {}); } }
+  /** tab hidden / visible: always wins over the pause menu */
+  setHidden(hidden, { stayPaused = false } = {}) {
+    if (!this.ctx) return;
+    if (hidden) { if (this._held !== 'hidden') this._wasRunning = this.ctx.state === 'running' || this._held === true; this._held = 'hidden'; this.ctx.suspend().catch(() => {}); }
+    else { this._held = stayPaused; if (this._wasRunning && !stayPaused) this.ctx.resume().catch(() => {}); }
+  }
 
   // -----------------------------------------------------------------------------------
   // per-frame: listener, ambience scheduling, zombie voices, heartbeat
@@ -244,6 +264,75 @@ export class AudioDirector {
     o.connect(f).connect(vg).connect(this.sfxBus); o.start(t + 0.2); o.stop(t + seconds);
     this.#noiseHit(this.sfxBus, t + seconds, 0.14, 'bandpass', 2000, 0.45);           // squelch tail
   }
+
+  // ---- Phase 7: shotgun, throwables, plague hearts, repairs ------------------------------
+  /** 12-gauge: deep boom, long low tail */
+  shotgun() {
+    if (!this.ready) return; const ctx = this.ctx, t = ctx.currentTime;
+    this.#noiseHit(this.sfxBus, t, 0.08, 'highpass', 1200, 1.0);
+    this.#noiseHit(this.sfxBus, t, 0.45, 'lowpass', 900, 1.2);
+    const o = ctx.createOscillator(); o.frequency.setValueAtTime(95, t); o.frequency.exponentialRampToValueAtTime(30, t + 0.3);
+    const g = ctx.createGain(); this.#env(g.gain, t, 0.002, 1.3, 0.35); o.connect(g).connect(this.sfxBus); o.start(t); o.stop(t + 0.4);
+    const echo = ctx.createGain(); echo.gain.value = 1; echo.connect(this.reverb);
+    this.#noiseHit(echo, t + 0.03, 0.8, 'lowpass', 700, 0.8); this.#noiseHit(echo, t + 0.45, 0.9, 'lowpass', 450, 0.35);
+  }
+  /** pump: ka-chunk */
+  pump(delay = 0.08) {
+    if (!this.ready) return; const t = this.ctx.currentTime + delay;
+    this.#noiseHit(this.sfxBus, t, 0.05, 'bandpass', 1400, 0.6); this.#noiseHit(this.sfxBus, t + 0.16, 0.06, 'bandpass', 1000, 0.7);
+    this.#tick(2600, 0.02, 0.25, delay + 0.17);
+  }
+  shellIn() { if (!this.ready) return; this.#noiseHit(this.sfxBus, this.ctx.currentTime, 0.04, 'bandpass', 2200, 0.4); this.#tick(1700, 0.02, 0.15, 0.03); }
+  throwItem() { if (!this.ready) return; const t = this.ctx.currentTime; this.#noiseHit(this.sfxBus, t, 0.25, 'bandpass', 700, 0.25); }
+  /** glass shatter + whoomph of fuel catching (distance 0..1) */
+  molotov(distance = 0.3) {
+    if (!this.ready) return; const t = this.ctx.currentTime, k = Math.max(0.15, 1 - distance);
+    for (let i = 0; i < 6; i++) this.#noiseHit(this.sfxBus, t + i * 0.018, 0.05, 'highpass', 4000 + i * 500, 0.5 * k);
+    this.#noiseHit(this.sfxBus, t + 0.05, 0.7, 'lowpass', 500, 1.1 * k);
+  }
+  /** crackling fire for `seconds` (one-shot bed) */
+  fire(seconds = 9, distance = 0.3) {
+    if (!this.ready) return; const ctx = this.ctx, t = ctx.currentTime, k = Math.max(0.1, 1 - distance);
+    const src = this.#src(this.brown, true); const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 600;
+    const g = ctx.createGain(); g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.35 * k, t + 0.4);
+    g.gain.setValueAtTime(0.35 * k, t + seconds - 1.5); g.gain.exponentialRampToValueAtTime(0.0001, t + seconds);
+    src.connect(lp).connect(g).connect(this.sfxBus); src.start(t); src.stop(t + seconds + 0.1);
+    for (let i = 0; i < seconds * 9; i++) this.#noiseHit(this.sfxBus, t + Math.random() * seconds, 0.015, 'highpass', 3000, (0.1 + Math.random() * 0.25) * k);
+  }
+  /** one firecracker pop */
+  pop(distance = 0.3) {
+    if (!this.ready) return; const t = this.ctx.currentTime, k = Math.max(0.12, 1 - distance);
+    this.#noiseHit(this.sfxBus, t, 0.03, 'highpass', 2000, 0.8 * k); this.#noiseHit(this.sfxBus, t, 0.12, 'bandpass', 900, 0.4 * k);
+  }
+  /** plague heart wounded: wet, layered shriek */
+  heartShriek(distance = 0.2) {
+    if (!this.ready) return; const ctx = this.ctx, t = ctx.currentTime, k = Math.max(0.25, 1 - distance);
+    for (const [f0, f1, d] of [[520, 260, 1.6], [780, 300, 1.3], [180, 90, 1.8]]) {
+      const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + d);
+      const lfo = ctx.createOscillator(); lfo.frequency.value = 23; const lg = ctx.createGain(); lg.gain.value = f0 * 0.06; lfo.connect(lg).connect(o.frequency);
+      const bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f0 * 1.5; bp.Q.value = 2;
+      const g = ctx.createGain(); this.#env(g.gain, t, 0.05, 0.45 * k, d);
+      o.connect(bp).connect(g); g.connect(this.sfxBus); const w = ctx.createGain(); w.gain.value = 0.7; g.connect(w).connect(this.reverb);
+      o.start(t); lfo.start(t); o.stop(t + d + 0.1); lfo.stop(t + d + 0.1);
+    }
+    this.#noiseHit(this.sfxBus, t, 0.6, 'lowpass', 400, 0.8 * k);
+  }
+  /** slow organic heartbeat (call once per beat) */
+  heartBeat(distance = 0.5) {
+    if (!this.ready) return; const ctx = this.ctx, t = ctx.currentTime, k = Math.max(0, 1 - distance);
+    if (k <= 0.02) return;
+    for (const [dt, amp] of [[0, 1], [0.22, 0.7]]) {
+      const o = ctx.createOscillator(); o.frequency.setValueAtTime(58, t + dt); o.frequency.exponentialRampToValueAtTime(34, t + dt + 0.2);
+      const g = ctx.createGain(); this.#env(g.gain, t + dt, 0.01, 0.6 * amp * k * k, 0.25); o.connect(g).connect(this.sfxBus); o.start(t + dt); o.stop(t + dt + 0.3);
+    }
+  }
+  /** heart destroyed: tearing, collapsing boom */
+  heartDeath() {
+    if (!this.ready) return; const t = this.ctx.currentTime;
+    this.heartShriek(0); this.#noiseHit(this.sfxBus, t + 0.3, 1.6, 'lowpass', 300, 1.4); this.thunder(0.6);
+  }
+  /** wrench ratchet while repairing */
+  ratchet() { if (!this.ready) return; for (let i = 0; i < 5; i++) this.#tick(2900 - i * 60, 0.012, 0.2, i * 0.045); }
 
   /** trade accepted: coins-and-canvas shuffle */
   trade() { if (!this.ready) return; const t = this.ctx.currentTime; this.#noiseHit(this.sfxBus, t, 0.18, 'bandpass', 900, 0.35); this.#tick(2200, 0.03, 0.2, 0.12); this.#tick(2600, 0.03, 0.15, 0.2); }

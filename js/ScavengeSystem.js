@@ -119,6 +119,15 @@ export class ScavengeSystem {
       this.game.addResource(type, n);
       this.hud.toast(`+${n} ${LOOT_TABLE.find((l) => l.type === type).label}`);
     }
+    // Phase 7: gear – the shotgun waits in a premium (gas station) crate, throwables turn up anywhere
+    const inv = this.game.inventory;
+    if (inv && c.premium && !inv.shotgun && (Math.random() < 0.5 || this.containers.filter((x) => x.premium && !x.searched).length === 0)) {
+      this.game.addItem('shotgun', 1); this.hud.toast('Found a 12-gauge PUMP SHOTGUN — press 3 (or Swap)'); this.onLoot?.('shotgun');
+    }
+    if (inv && Math.random() < (c.premium ? 0.55 : 0.22)) {
+      const t = Math.random() < 0.55 ? 'molotov' : 'firecracker', n = this.game.addItem(t, 1);
+      if (n) this.hud.toast(`+1 ${t === 'molotov' ? 'Molotov Cocktail' : 'Firecrackers'} (G to throw)`);
+    }
     // pop the lid open so searched crates read at a glance
     if (c.lid) { c.lid.rotation.x = -0.55; c.lid.position.set(0, 0.12, -0.02); }
     this.onLoot?.('items');

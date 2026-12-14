@@ -261,11 +261,12 @@ export class Environment {
   }
 
   #deadTrees() {
+    // Phase 8: three branching tree shapes drawn as InstancedMeshes (3 draw calls instead of one per tree)
     const r = rng(7);
     const mat = this.#mat(this.tex.bark, { bumpScale: 2.5 });
     const spots = [[-27, -16], [-14, 6], [-30, 3], [17, -22], [21, 12], [-9.8, -28], [13, 34], [-24, 26], [30, -6], [-40, -30], [35, 28]];
     const group = new THREE.Group(); group.name = 'DeadTrees';
-    for (const [x, z] of spots) {
+    const makeTree = () => {
       const geos = [];
       const branch = (start, dir, len, rad, depth) => {
         const g = new THREE.CylinderGeometry(rad * 0.62, rad, len, depth > 2 ? 7 : 5, 1, true);
@@ -284,17 +285,27 @@ export class Environment {
           branch(at, nd, len * (0.62 + r() * 0.15), rad * 0.62, depth - 1);
         }
       };
-      const h0 = terrainHeight(x, z) - 0.2;
-      branch(new THREE.Vector3(x, h0, z), new THREE.Vector3((r() - 0.5) * 0.15, 1, (r() - 0.5) * 0.15).normalize(), 3.5 + r() * 2.5, 0.2 + r() * 0.12, 5);
-      const mesh = new THREE.Mesh(mergeGeometries(geos), mat);
-      mesh.castShadow = mesh.receiveShadow = true;
-      group.add(mesh);
+      branch(new THREE.Vector3(0, 0, 0), new THREE.Vector3((r() - 0.5) * 0.15, 1, (r() - 0.5) * 0.15).normalize(), 3.5 + r() * 2.5, 0.2 + r() * 0.12, 5);
+      const g = mergeGeometries(geos); geos.forEach((x) => x.dispose());
+      return g;
+    };
+    const VARIANTS = 3;
+    const meshes = Array.from({ length: VARIANTS }, () => {
+      const m = new THREE.InstancedMesh(makeTree(), mat, Math.ceil(spots.length / VARIANTS));
+      m.castShadow = m.receiveShadow = true; m.count = 0; m.name = 'DeadTree_NoCol';
+      return m;
+    });
+    const M = new THREE.Matrix4(), Qn = new THREE.Quaternion(), S = new THREE.Vector3(), P = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
+    spots.forEach(([x, z], i) => {
+      const h0 = terrainHeight(x, z) - 0.2, inst = meshes[i % VARIANTS], sc = 0.85 + r() * 0.3;
+      inst.setMatrixAt(inst.count++, M.compose(P.set(x, h0, z), Qn.setFromAxisAngle(up, r() * 6.28), S.set(sc, sc, sc)));
       this.exclusions.push({ x0: x - 0.4, x1: x + 0.4, z0: z - 0.4, z1: z + 0.4 });
       // only the trunk should block the player
       const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.25, 3, 6), new THREE.MeshBasicMaterial());
       trunk.position.set(x, h0 + 1.5, z); trunk.visible = false; trunk.name = 'TrunkCollider';
       group.add(trunk); this.colliderRoots.push(trunk);
-    }
+    });
+    for (const m of meshes) { m.instanceMatrix.needsUpdate = true; m.computeBoundingSphere(); group.add(m); }
     this.scene.add(group);
   }
 
@@ -339,30 +350,38 @@ export class Environment {
 
   #fence() {
     // weathered split-rail fence along the yard, gap for the driveway, some rails down
+    // Phase 8: posts and rails are two InstancedMeshes; each run gets one invisible box collider
     const r = rng(5);
     const X = -10.2;
     const mat = this.#mat(this.tex.fence, { bumpScale: 2 });
     const runs = [[-24, -9.8], [-6.2, 6]];
     const group = new THREE.Group(); group.name = 'Fence';
+    const postM = [], railM = [];
+    const M = new THREE.Matrix4(), E = new THREE.Euler(), Qn = new THREE.Quaternion(), P = new THREE.Vector3(), ONE = new THREE.Vector3(1, 1, 1);
     for (const [z0, z1] of runs) {
-      const geos = [];
+      let hMin = Infinity, hMax = -Infinity;
       for (let z = z0; z <= z1 + 0.01; z += 2.4) {
-        const h = terrainHeight(X, z);
-        const post = new THREE.BoxGeometry(0.13, 1.35, 0.13); post.rotateY(r()); post.rotateZ((r() - 0.5) * 0.12);
-        post.translate(X, h + 0.55, z); geos.push(post);
+        const h = terrainHeight(X, z); hMin = Math.min(hMin, h); hMax = Math.max(hMax, h);
+        postM.push(M.compose(P.set(X, h + 0.55, z), Qn.setFromEuler(E.set(0, r(), (r() - 0.5) * 0.12, 'ZYX')), ONE).clone());
         if (z + 2.4 > z1 + 0.01) break;
         for (const y of [0.5, 1.0]) {
           const fallen = r() < 0.12;
-          const rail = new THREE.BoxGeometry(0.08, 0.11, 2.55);
-          if (fallen) { rail.rotateX(0.35 * (r() < 0.5 ? 1 : -1)); rail.translate(X + 0.12, h + 0.25, z + 1.2); }
-          else { rail.rotateX((r() - 0.5) * 0.05); rail.translate(X, h + y, z + 1.2); }
-          geos.push(rail);
+          if (fallen) railM.push(M.compose(P.set(X + 0.12, h + 0.25, z + 1.2), Qn.setFromEuler(E.set(0.35 * (r() < 0.5 ? 1 : -1), 0, 0)), ONE).clone());
+          else railM.push(M.compose(P.set(X, h + y, z + 1.2), Qn.setFromEuler(E.set((r() - 0.5) * 0.05, 0, 0)), ONE).clone());
         }
       }
-      const mesh = new THREE.Mesh(mergeGeometries(geos), mat);
-      mesh.castShadow = mesh.receiveShadow = true;
-      group.add(mesh); this.colliderRoots.push(mesh);
+      // collider for the whole run (same footprint the merged mesh used to have)
+      const col = new THREE.Mesh(new THREE.BoxGeometry(0.42, hMax - hMin + 1.3, z1 - z0 + 0.15), new THREE.MeshBasicMaterial());
+      col.position.set(X + 0.05, (hMin + hMax) / 2 + 0.6, (z0 + z1) / 2); col.visible = false; col.name = 'FenceCollider';
+      group.add(col); this.colliderRoots.push(col);
     }
+    const inst = (geo, list, name) => {
+      const m = new THREE.InstancedMesh(geo, mat, list.length); m.name = name;
+      list.forEach((mm, i) => m.setMatrixAt(i, mm)); m.instanceMatrix.needsUpdate = true; m.computeBoundingSphere();
+      m.castShadow = m.receiveShadow = true; group.add(m);
+    };
+    inst(new THREE.BoxGeometry(0.13, 1.35, 0.13), postM, 'FencePosts_NoCol');
+    inst(new THREE.BoxGeometry(0.08, 0.11, 2.55), railM, 'FenceRails_NoCol');
     this.scene.add(group);
   }
 

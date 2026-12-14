@@ -68,7 +68,7 @@ export class NpcActor {
     const done = new Map();
     for (const m of this.meshes) {
       const name = m.material?.name; if (!(name in tint)) continue;
-      if (!done.has(name)) { const c = m.material.clone(); c.color = new THREE.Color(tint[name]); done.set(name, c); }
+      if (!done.has(name)) { const c = m.material.clone(); c.color = new THREE.Color(tint[name]); done.set(name, c); (this._ownMats ??= []).push(c); }
       m.material = done.get(name);
     }
     if (this.capNode) this.capNode.visible = look.capOn !== false;
@@ -141,7 +141,13 @@ export class NpcActor {
     if (this.busyT > 0) { this.busyT -= dt; if (this.busyT <= 0 && !this.dead) this.anim = null; }
   }
 
-  dispose() { this.root.parent?.remove(this.root); this.mixer?.stopAllAction(); }
+  /** Phase 8: free everything this actor owns (traders / rescued survivors come and go all session) */
+  dispose() {
+    this.root.parent?.remove(this.root);
+    this.mixer?.stopAllAction(); this.mixer?.uncacheRoot?.(this.root);
+    for (const m of this._ownMats ?? []) m.dispose?.();
+    this._ownMats = [];
+  }
 }
 
 // =====================================================================================

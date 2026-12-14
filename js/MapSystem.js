@@ -31,7 +31,7 @@ body.touch.driving .p6-compass { top: 10px; }
 `;
 
 const COL = { player: '#f2e6c8', truck: '#d9b26b', follower: '#78c98a', house: '#e3c98c', poi: '#c9a25c', crate: '#e8b04a', looted: '#6c665c',
-  horde: '#d2442f', screamer: '#b6ff7a', way: '#5fd3ff', sos: '#6fb6ff', trader: '#f0c35a' };
+  horde: '#d2442f', screamer: '#b6ff7a', way: '#5fd3ff', sos: '#6fb6ff', trader: '#f0c35a', heart: '#ff2a3a' };
 
 export class MapSystem {
   /**
@@ -41,6 +41,8 @@ export class MapSystem {
   constructor(o) {
     Object.assign(this, o);
     this.radio = null;          // set later (RadioSystem) – adds event icons
+    this.hearts = null;         // Phase 7: PlagueHeartSystem – pulsing crimson icons
+    this.throwables = null;     // Phase 7: fires / firecrackers
     this.waypoint = null;       // THREE.Vector3 | null
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
 
@@ -52,7 +54,7 @@ export class MapSystem {
       <div class="mbar"><div class="legend">
         <span><i style="background:${COL.crate}"></i>Supplies</span><span><i style="background:${COL.looted}"></i>Looted</span>
         <span><i style="background:${COL.horde}"></i>Horde</span><span><i style="background:${COL.screamer}"></i>Screamer</span>
-        <span><i style="background:${COL.follower}"></i>Follower</span><span><i style="background:${COL.way}"></i>Waypoint</span></div>
+        <span><i style="background:${COL.heart}"></i>Plague Heart</span><span><i style="background:${COL.follower}"></i>Follower</span><span><i style="background:${COL.way}"></i>Waypoint</span></div>
         <div style="display:flex;gap:6px"><button data-clear>Clear waypoint</button><button data-close>Close</button></div></div></div>`;
     document.body.appendChild(el);
     this.canvas = el.querySelector('canvas'); this.ctx = this.canvas.getContext('2d');
@@ -193,6 +195,23 @@ export class MapSystem {
       g.beginPath(); g.arc(x, y, (8 + group.length * 1.5) * s, 0, Math.PI * 2); g.fillStyle = 'rgba(210,68,47,.35)'; g.fill(); g.strokeStyle = COL.horde; g.lineWidth = 1.5 * s; g.stroke();
       label(`${group.length}`, x, y + 3.5 * s, '#ffd0c4');
     }
+    // Phase 7: plague hearts (pulsing crimson) + fires
+    const now = performance.now() / 1000;
+    for (const h of this.hearts?.markers?.() ?? []) {
+      const [x, y] = this.toMap(h.x, h.z);
+      if (h.dead) {
+        g.strokeStyle = 'rgba(150,140,130,.7)'; g.lineWidth = 2 * s; const r = 5 * s;
+        g.beginPath(); g.moveTo(x - r, y - r); g.lineTo(x + r, y + r); g.moveTo(x + r, y - r); g.lineTo(x - r, y + r); g.stroke();
+        label('destroyed', x, y + 16 * s, 'rgba(180,170,160,.7)');
+        continue;
+      }
+      const pulse = Math.max(0, Math.sin(now * 5.6)) ** 4;
+      g.beginPath(); g.arc(x, y, (11 + 7 * pulse) * s, 0, Math.PI * 2); g.fillStyle = `rgba(255,30,40,${0.12 + 0.2 * pulse})`; g.fill();
+      dot(x, y, 6.5 * s, COL.heart, 'rgba(0,0,0,.75)');
+      g.fillStyle = '#2a0005'; g.font = `800 ${Math.round(9 * s)}px sans-serif`; g.textAlign = 'center'; g.fillText('♥', x, y + 3.2 * s); g.textAlign = 'left';
+      label(`${h.name} · ${Math.round(h.frac * 100)}%`, x, y - 13 * s, '#ff8a8a');
+    }
+    for (const f of this.throwables?.markers?.() ?? []) { const [x, y] = this.toMap(f.x, f.z); dot(x, y, 3.5 * s, f.kind === 'fire' ? '#ff8a30' : '#ffe27a', null); }
     // radio events
     for (const ev of this.radio?.mapMarkers?.() ?? []) {
       const [x, y] = this.toMap(ev.x, ev.z);
@@ -267,7 +286,7 @@ export class MapSystem {
       const p = this.controller.position;
       if (Math.hypot(p.x - this.waypoint.x, p.z - this.waypoint.z) < 4) { this.setWaypoint(null, { silent: true }); this.hud.toast('Waypoint reached'); }
     }
-    if (this.isOpen) { this._drawT = (this._drawT ?? 0) - dt; if (this._drawT <= 0) { this._drawT = 0.1; this.#draw(); } }
+    if (this.isOpen) { this._drawT = (this._drawT ?? 0) - dt; if (this._drawT <= 0) { this._drawT = 0.05; this.#draw(); } }
     this.#drawCompass();
   }
 

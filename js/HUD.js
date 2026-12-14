@@ -203,13 +203,14 @@ export class HUD {
       <div class="p3-who"><span class="p3-name">—</span><em class="p3-trait"></em></div>
       <div class="p3-ruck"></div>`);
     vit.insertAdjacentHTML('beforeend', `
-      <div class="p3-status"><span class="dur">Crowbar <b>100%</b></span><span class="torch">Torch <b>off</b></span></div>`);
+      <div class="p3-status"><span class="dur">Crowbar <b>100%</b></span><span class="torch">Torch <b>off</b></span><span class="thr" style="display:none">Molotov <b>0</b></span></div>`);
     for (const tr of root.querySelectorAll('.p2-health .p2-track, .p2-stam .p2-track')) tr.insertAdjacentHTML('beforeend', '<div class="p3-cap"></div>');
     root.insertAdjacentHTML('beforeend', '<div class="p3-clock">Day <b class="d">1</b> <b class="t">16:30</b> <span class="ph">Day</span></div>');
     Object.assign(this.el, {
       name: root.querySelector('.p3-name'), trait: root.querySelector('.p3-trait'), ruck: root.querySelector('.p3-ruck'),
       dur: root.querySelector('.p3-status .dur'), durB: root.querySelector('.p3-status .dur b'),
       torch: root.querySelector('.p3-status .torch'), torchB: root.querySelector('.p3-status .torch b'),
+      thr: root.querySelector('.p3-status .thr'), thrB: root.querySelector('.p3-status .thr b'),
       hpCap: root.querySelector('.p2-health .p3-cap'), stCap: root.querySelector('.p2-stam .p3-cap'),
       clockD: root.querySelector('.p3-clock .d'), clockT: root.querySelector('.p3-clock .t'), clockP: root.querySelector('.p3-clock .ph'),
     });
@@ -276,6 +277,8 @@ export class HUD {
       <span>In the truck</span><span>WASD drive · Space brake · F headlights · C camera</span>
       <span><kbd>1</kbd> <kbd>2</kbd></span><span>Crowbar / 9mm pistol</span>
       <span><kbd>M</kbd></span><span>Tactical map · click to set a waypoint</span>
+      <span><kbd>3</kbd></span><span>Pump shotgun (once found)</span>
+      <span><kbd>G</kbd> · <kbd>B</kbd></span><span>Throw Molotov / Firecrackers · switch which</span>
       <span><kbd>E</kbd> on a survivor</span><span>Take them along as a follower / send them home</span>
       <span><kbd>RMB</kbd> · <kbd>R</kbd></span><span>Aim down sights · reload</span>
       <span><kbd>F9</kbd> or <kbd>\`</kbd></span><span>Dev / cheat menu</span>`);
@@ -400,6 +403,10 @@ export class HUD {
       <div><h4>Stockpile</h4>
         <div class="p3-stock"><div>Food<b>${m.resources.food}</b></div><div>Meds<b>${m.resources.meds}</b></div><div>Materials<b>${m.resources.materials}</b></div><div>Crowbar<b>${Math.round(m.durability)}%</b></div></div>
         <h4>Facilities</h4>${facs}
+        ${m.crafts ? `<h4>Workshop · crafting</h4>${Object.entries(m.crafts).map(([id, c]) => { const ok = m.canCraft(id), cost = m.craftCost(id), have = m.inventory?.[id] ?? 0;
+          return `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">${c.name}</div><div class="tr">Carrying ${have}</div></div>
+          <button class="p3-btn" data-craft="${id}" ${ok.ok ? '' : 'disabled'} title="${ok.why ?? ''}">Craft · ${Object.entries(cost).map(([k, n]) => `${n} ${k === 'materials' ? 'mats' : k}`).join(' + ')}</button></div>
+          <div class="td">${c.desc}${ok.ok ? '' : ` · <span class="warn">${ok.why}</span>`}</div></div>`; }).join('')}` : ''}
         ${m.siegeNoise !== undefined ? `<div class="p3-note ${m.siegeNoise > 70 ? 'warn' : ''}">Base noise: ${Math.round(m.siegeNoise)}/100 — upgrades, gunshots and engines near home draw sieges. Every second night or so, they come anyway.</div>` : ''}
         <div class="p3-note ${short ? 'warn' : ''}">Upkeep each dawn: −${m.forecast.food} Food (1 per survivor), −${m.forecast.materials} Materials (1 per facility level).
         ${short ? 'You will come up short — scavenge before morning.' : ''}</div></div>
@@ -408,6 +415,7 @@ export class HUD {
     this.menuEl.classList.add('show');
     this.menuEl.querySelectorAll('[data-switch]').forEach((b) => b.addEventListener('click', () => h.onSwitch(+b.dataset.switch)));
     this.menuEl.querySelectorAll('[data-up]').forEach((b) => b.addEventListener('click', () => h.onUpgrade(b.dataset.up)));
+    this.menuEl.querySelectorAll('[data-craft]').forEach((b) => b.addEventListener('click', () => h.onCraft?.(b.dataset.craft)));
     this.menuEl.querySelectorAll('[data-enlist]').forEach((b) => b.addEventListener('click', () => h.onEnlist?.(+b.dataset.enlist)));
     this.menuEl.querySelectorAll('[data-dismiss]').forEach((b) => b.addEventListener('click', () => h.onDismiss?.()));
     this.menuEl.querySelector('[data-close]').addEventListener('click', () => h.onClose());
@@ -432,8 +440,73 @@ export class HUD {
 
   hideKIA() { this.kiaEl.classList.remove('show'); }
 
+  // ---- Phase 8: screen-space damage & lens effects (cheap CSS – the only version on Low) -------------
+  #initScreenFx() {
+    const st = document.createElement('style');
+    st.textContent = `
+      .p8-fx { position: fixed; inset: 0; pointer-events: none; z-index: 0; }   /* under the HUD text */
+      .p8-blood { position: fixed; width: min(46vw, 420px); height: min(46vw, 420px); margin: calc(min(46vw, 420px) / -2) 0 0 calc(min(46vw, 420px) / -2);
+        pointer-events: none; z-index: 5; background-size: contain; background-repeat: no-repeat; mix-blend-mode: multiply; opacity: 0; animation: p8blood .95s ease-out forwards; }
+      @keyframes p8blood { 0% { opacity: 0; transform: var(--r) scale(.7); } 8% { opacity: .95; transform: var(--r) scale(1.05); } 100% { opacity: 0; transform: var(--r) scale(1.12); } }
+      .p8-tunnel { background: radial-gradient(ellipse at center, transparent 38%, rgba(70,0,0,.55) 78%, rgba(20,0,0,.92) 100%); opacity: 0; transition: opacity .4s; }
+      .p8-tunnel.beat { animation: p8beat .9s ease-in-out infinite; }
+      @keyframes p8beat { 0%, 100% { filter: brightness(1); } 18% { filter: brightness(1.5); } }
+      .p8-wet { opacity: 0; transition: opacity 2s; background-size: cover; }`;
+    document.head.appendChild(st);
+    // blood splatter texture (drawn once)
+    const c = document.createElement('canvas'); c.width = c.height = 256; const x = c.getContext('2d');
+    const blob = (cx, cy, r, a) => { const g = x.createRadialGradient(cx, cy, 0, cx, cy, r); g.addColorStop(0, `rgba(120,0,0,${a})`); g.addColorStop(0.7, `rgba(90,0,0,${a * 0.8})`); g.addColorStop(1, 'rgba(60,0,0,0)'); x.fillStyle = g; x.beginPath(); x.arc(cx, cy, r, 0, 6.29); x.fill(); };
+    for (let i = 0; i < 26; i++) { const a = Math.random() * 6.28, d = Math.random() ** 1.6 * 100; blob(128 + Math.cos(a) * d, 128 + Math.sin(a) * d * 0.7, 8 + Math.random() * (40 - d * 0.25), 0.6 + Math.random() * 0.4); }
+    for (let i = 0; i < 14; i++) { const a = Math.random() * 6.28, d = 60 + Math.random() * 60; blob(128 + Math.cos(a) * d, 128 + Math.sin(a) * d, 2 + Math.random() * 5, 0.9); }
+    this.bloodUrl = `url(${c.toDataURL()})`;
+    // wet lens texture for Low (droplets near the edges, highlight + shadow rim)
+    const w = document.createElement('canvas'); w.width = 512; w.height = 288; const y = w.getContext('2d');
+    y.fillStyle = 'rgba(0,0,0,0)'; y.fillRect(0, 0, 512, 288);
+    const edge = y.createRadialGradient(256, 144, 90, 256, 144, 300); edge.addColorStop(0, 'rgba(20,30,40,0)'); edge.addColorStop(1, 'rgba(20,30,40,.35)'); y.fillStyle = edge; y.fillRect(0, 0, 512, 288);
+    for (let i = 0; i < 70; i++) {
+      let px = Math.random() * 512, py = Math.random() * 288; if (Math.hypot((px - 256) / 256, (py - 144) / 144) < 0.55) continue;
+      const r = 2 + Math.random() * 7;
+      y.fillStyle = 'rgba(0,0,0,.18)'; y.beginPath(); y.ellipse(px + 1, py + 1.5, r, r * 1.15, 0, 0, 6.29); y.fill();
+      y.fillStyle = 'rgba(220,235,255,.22)'; y.beginPath(); y.ellipse(px, py, r, r * 1.15, 0, 0, 6.29); y.fill();
+      y.fillStyle = 'rgba(255,255,255,.55)'; y.beginPath(); y.arc(px - r * 0.35, py - r * 0.4, r * 0.22, 0, 6.29); y.fill();
+    }
+    this.fxTunnel = document.createElement('div'); this.fxTunnel.className = 'p8-fx p8-tunnel';
+    this.fxWet = document.createElement('div'); this.fxWet.className = 'p8-fx p8-wet'; this.fxWet.style.backgroundImage = `url(${w.toDataURL()})`;
+    this.root.prepend(this.fxTunnel, this.fxWet);
+    this.postEnabled = false;   // set by main: the shader already does tunnel / wet lens on Medium & High
+    this.rain = 0;
+    this.game.addEventListener('damaged', (e) => this.#bloodHit(e.detail));
+  }
+
+  /** red splatter on the side of the screen the hit came from */
+  #bloodHit({ amount = 10, from = null } = {}) {
+    if (this.game.cheats?.god) return;
+    let rel = Math.PI;                                    // unknown source: bottom
+    if (from) {
+      const p = this.controller.position, yaw = this.controller.yaw;
+      const dx = from.x - p.x, dz = from.z - p.z;
+      const fwd = -dx * Math.sin(yaw) - dz * Math.cos(yaw), right = dx * Math.cos(yaw) - dz * Math.sin(yaw);
+      rel = Math.atan2(right, fwd);
+    }
+    const el = document.createElement('div'); el.className = 'p8-blood';
+    el.style.left = `${50 + Math.sin(rel) * 36}%`; el.style.top = `${50 - Math.cos(rel) * 34}%`;
+    el.style.setProperty('--r', `rotate(${rel}rad)`);
+    el.style.backgroundImage = this.bloodUrl; el.style.animationDuration = `${0.7 + Math.min(0.8, amount / 30)}s`;
+    document.body.appendChild(el);
+    setTimeout(() => el.remove(), 1700);
+    if (document.querySelectorAll('.p8-blood').length > 4) document.querySelector('.p8-blood')?.remove();
+  }
+
   update(dt) {
     const g = this.game, c = this.controller;
+    if (!this.fxTunnel) this.#initScreenFx();
+    // Phase 8: low-health tunnel (pulses with the heartbeat) + wet lens on Low
+    const frac = g.health / Math.max(1, g.maxHealth || 100), low = g.dead ? 1 : Math.max(0, Math.min(1, (0.35 - frac) / 0.3));
+    const op = (low * (this.postEnabled ? 0.55 : 1)).toFixed(2);
+    if (this.fxTunnel.style.opacity !== op) this.fxTunnel.style.opacity = op;
+    this.fxTunnel.classList.toggle('beat', low > 0.05 && !g.dead);
+    const wet = this.postEnabled ? '0' : Math.min(1, this.rain * 1.1).toFixed(2);
+    if (this.fxWet.style.opacity !== wet) this.fxWet.style.opacity = wet;
     // dual caps (Phase 3): the bar is the survivor's full potential, the hatched end is lost to Trauma / Fatigue
     const hp = g.health / g.maxHealth;
     this.el.hpFill.style.transform = `scaleX(${g.health / 100})`; this.el.hpNum.textContent = Math.ceil(g.health);
@@ -444,7 +517,12 @@ export class HUD {
     this.el.stCap.style.width = `${Math.max(0, (1 - c.maxStamina / base) * 100)}%`;
     // status line
     const d = Math.round(g.weaponDurability ?? 100), w = this.weapon;
-    if (w?.current === 'pistol') {
+    if (w?.current === 'shotgun') {   // Phase 7
+      const res = g.cheats?.infAmmo ? '∞' : w.shellReserve;
+      if (this.el.dur.firstChild.nodeValue !== '12ga ') this.el.dur.firstChild.nodeValue = '12ga ';
+      this.el.durB.textContent = w.loadingShells ? `loading ${w.shells}/${w.shellSize}` : `${w.shells}/${res}`;
+      this.el.dur.classList.toggle('bad', w.shells === 0);
+    } else if (w?.current === 'pistol') {
       const res = g.cheats?.infAmmo ? '∞' : (g.resources.ammo ?? 0);
       if (this.el.dur.firstChild.nodeValue !== '9mm ') this.el.dur.firstChild.nodeValue = '9mm ';
       this.el.durB.textContent = w.reloadT > 0 ? 'reloading' : `${w.mag}/${res}`;
@@ -458,6 +536,15 @@ export class HUD {
     this.el.siege.classList.toggle('show', !!ss);
     if (ss) { if (this.el.siege.textContent !== ss.text) this.el.siege.textContent = ss.text; this.el.siege.classList.toggle('warning', ss.phase === 'warning'); }
     this.el.torch.classList.toggle('on', this.info.flashlight); this.el.torchB.textContent = this.info.flashlight ? 'on' : 'off';
+    // Phase 7: selected throwable (only when you carry any)
+    const th = this.throwables, inv = g.inventory ?? {};
+    const anyT = (inv.molotov ?? 0) + (inv.firecracker ?? 0) > 0;
+    this.el.thr.style.display = th && anyT ? '' : 'none';
+    if (th && anyT) {
+      const lbl = th.selected === 'molotov' ? 'Molotov ' : 'Crackers ';
+      if (this.el.thr.firstChild.nodeValue !== lbl) this.el.thr.firstChild.nodeValue = lbl;
+      const n = `${th.count}`; if (this.el.thrB.textContent !== n) this.el.thrB.textContent = n;
+    }
     const r = g.rucksack;
     this.el.ruck.classList.toggle('show', !!r);
     if (r) { const txt = `Rucksack · ${r.label} ×${r.amount} — heavy`; if (this.el.ruck.textContent !== txt) this.el.ruck.textContent = txt; }

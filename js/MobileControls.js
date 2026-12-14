@@ -27,6 +27,9 @@ const CSS = `
 #touchui .attack { right: 4%; bottom: 10%; width: 86px; height: 86px; font-size: 11px; }
 #touchui .torch { right: calc(4% + 96px); bottom: 7%; width: 56px; height: 56px; }
 #touchui .menu { right: 3%; top: 12px; width: 48px; height: 48px; border-radius: 12px; }
+#touchui .throw { right: calc(4% + 228px); bottom: 7%; width: 52px; height: 52px; font-size: 9px; letter-spacing: .06em; border-color: rgba(255,150,70,.55); }
+#touchui .throw small { display: block; font-size: 8px; opacity: .75; letter-spacing: .04em; margin-top: 1px; }
+#touchui .pause { right: calc(3% + 170px); top: 12px; width: 40px; height: 30px; border-radius: 8px; font-size: 13px; letter-spacing: 0; }
 #touchui .map { right: calc(3% + 116px); top: 12px; width: 46px; height: 30px; border-radius: 8px; font-size: 10px; letter-spacing: .15em; }
 #touchui .use { right: calc(4% + 14px); bottom: calc(10% + 100px); width: 62px; height: 62px; }
 #touchui .fast { right: calc(4% + 92px); bottom: calc(10% + 106px); width: 56px; height: 56px; border-color: rgba(224,112,63,.7); }
@@ -51,10 +54,10 @@ const ICON = {
 
 export class MobileControls {
   /**
-   * @param {object} o { controller, weapon, hud, vehicle, onFlashlight(), onMenu(), onMap(), lookSensitivity }
+   * @param {object} o { controller, weapon, hud, vehicle, onFlashlight(), onMenu(), onMap(), throwables, lookSensitivity }
    */
-  constructor({ controller, weapon, hud, vehicle = null, onFlashlight, onMenu, onMap = null, lookSensitivity = 0.0052 }) {
-    Object.assign(this, { controller, weapon, hud, vehicle, onFlashlight, onMenu, onMap, sens: lookSensitivity });
+  constructor({ controller, weapon, hud, vehicle = null, onFlashlight, onMenu, onMap = null, throwables = null, lookSensitivity = 0.0052 }) {
+    Object.assign(this, { controller, weapon, hud, vehicle, onFlashlight, onMenu, onMap, throwables, sens: lookSensitivity });
     controller.touchMode = true;
     hud.setTouch(true);
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
@@ -66,8 +69,10 @@ export class MobileControls {
       <div class="btn torch" data-b="torch">${ICON.torch}</div>
       <div class="btn menu" data-b="menu">${ICON.menu}</div>
       <div class="btn map" data-b="map">Map</div>
+      <div class="btn pause" data-b="pause" aria-label="Pause">‖</div>
       <div class="btn jump" data-b="jump">Jump</div>
       <div class="btn swap" data-b="swap">Swap</div>
+      <div class="btn throw hide" data-b="throw">Throw<small></small></div>
       <div class="btn aim hide" data-b="aim">Aim</div>
       <div class="btn reload hide" data-b="reload">Reload</div>
       <div class="btn use hide" data-b="use">Use</div>
@@ -111,7 +116,7 @@ export class MobileControls {
       if (e.pointerId !== this.lookId || !controller.enabled) return;
       e.preventDefault();
       const dx = e.clientX - this.last.x, dy = e.clientY - this.last.y; this.last = { x: e.clientX, y: e.clientY };
-      controller.yaw -= dx * this.sens; controller.pitch = Math.max(-1.53, Math.min(1.53, controller.pitch - dy * this.sens));
+      controller.yaw -= dx * this.sens; controller.pitch = Math.max(-1.53, Math.min(1.53, controller.pitch - dy * this.sens * (controller.invertY ? -1 : 1)));
     });
     const lookEnd = (e) => { if (e.pointerId === this.lookId) this.lookId = null; };
     right.addEventListener('pointerup', lookEnd); right.addEventListener('pointercancel', lookEnd);
@@ -126,6 +131,15 @@ export class MobileControls {
     tap('torch', () => this.onFlashlight?.());
     tap('menu', () => this.onMenu?.());
     tap('map', () => this.onMap?.());   // Phase 6
+    tap('pause', () => this.onPause?.()); // Phase 8
+    // Phase 7: Throw – tap throws, long-press switches Molotov / Firecrackers
+    {
+      const b = this.b.throw; let timer = null, cycled = false;
+      b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); b.classList.add('on'); cycled = false;
+        timer = setTimeout(() => { cycled = true; this.throwables?.cycle(); }, 450); });
+      const up = (e) => { e?.preventDefault?.(); b.classList.remove('on'); if (timer) { clearTimeout(timer); timer = null; if (!cycled) this.throwables?.throw(); } };
+      b.addEventListener('pointerup', up); b.addEventListener('pointercancel', () => { clearTimeout(timer); timer = null; b.classList.remove('on'); });
+    }
     hold('jump', ['Space']);
     hold('use', ['KeyE']);
     hold('fast', ['KeyE', 'ShiftLeft']);
@@ -177,8 +191,12 @@ export class MobileControls {
     const driving = !!this.vehicle?.driving;
     const show = (name, v) => this.b[name].classList.toggle('hide', !v);
     for (const n of ['attack', 'torch', 'jump']) show(n, !driving);
-    const gun = !driving && this.weapon.current === 'pistol';
-    show('swap', !driving && !!this.weapon.hasPistol); show('aim', gun); show('reload', gun);
+    const gun = !driving && (this.weapon.current === 'pistol' || this.weapon.current === 'shotgun');
+    show('swap', !driving && (!!this.weapon.hasPistol || !!this.weapon.hasShotgun)); show('aim', gun); show('reload', gun);
+    const th = this.throwables, inv = th?.game?.inventory ?? {};
+    const anyT = (inv.molotov ?? 0) + (inv.firecracker ?? 0) > 0;
+    show('throw', !driving && !!th && anyT);
+    if (th && anyT) { const t = `${th.selected === 'molotov' ? 'Molotov' : 'Crackers'} ${th.count}`; const sm = this.b.throw.querySelector('small'); if (sm.textContent !== t) sm.textContent = t; }
     this.b.aim.classList.toggle('on', !!this.weapon.aiming);
     const atk = gun ? 'Fire' : 'Hit';
     if (this.b.attack.lastChild.nodeValue !== atk) this.b.attack.lastChild.nodeValue = atk;

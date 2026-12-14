@@ -96,6 +96,8 @@ export class ZombieManager {
     // Phase 6: other living targets (followers, base guards, stranded survivors).
     //   each: { pos: Vector3 (feet), alive: bool, hurt(amount, zombie) }  – zombies pick the nearest one they see
     this.npcs = [];
+    // Phase 8 performance: zombies beyond cullDist are hidden and not animated; beyond shadowDist they cast no shadow
+    this.cullDist = 150; this.shadowDist = 40;
     this._slump = null;
   }
 
@@ -374,9 +376,13 @@ export class ZombieManager {
     const eye = _l.set(playerPos.x, playerPos.y + 1.6, playerPos.z).clone();
     for (const z of this.zombies) {
       if (z.pooled && !z.root.visible) continue;    // hidden siege reserve
-      z.mixer?.update(dt);
+      // Phase 8: distance culling (lost in the fog anyway) + shadow LOD – each zombie is ~20 draw calls
+      const ddx = playerPos.x - z.pos.x, ddz = playerPos.z - z.pos.z, d2 = ddx * ddx + ddz * ddz;
+      const culled = d2 > this.cullDist * this.cullDist, shadow = d2 < this.shadowDist * this.shadowDist;
+      if (culled !== !!z.culled) { z.culled = culled; for (const m of z.meshes) m.visible = !culled; }
+      if (shadow !== z.shadowOn) { z.shadowOn = shadow; for (const m of z.meshes) m.castShadow = shadow; }
       this._t = (this._t ?? 0) + dt / this.zombies.length;
-      this.#posture(z, this._t);
+      if (!culled) { z.mixer?.update(dt); this.#posture(z, this._t); }
       if (z.state === STATE.DEAD) { this.#updateDead(z, dt, playerPos); continue; }
       if (z.state === STATE.SLEEP) { this.#updateSleeper(z, dt, playerPos); continue; }
 
@@ -553,7 +559,7 @@ export class ZombieManager {
     for (const z of this.zombies) {
       if (z.state === STATE.DEAD || z.state === STATE.CHASE || z.state === STATE.ATTACK || z.state === STATE.SCREAM) continue;
       if (z.type === 'screamer' && e.source === 'scream') continue;
-      if (this.ignorePlayer && e.source !== 'siege' && e.source !== 'npc') continue;
+      if (this.ignorePlayer && !['siege', 'npc', 'firecracker', 'heart', 'fire'].includes(e.source)) continue;   // Ghost Mode only hides *your* sounds
       const d = Math.hypot(e.position.x - z.pos.x, e.position.z - z.pos.z);
       if (d > e.radius) continue;
       if (z.state === STATE.SLEEP) { if (d < CFG.sleeperNoiseDist && e.source !== 'footsteps') this.wake(z); continue; }

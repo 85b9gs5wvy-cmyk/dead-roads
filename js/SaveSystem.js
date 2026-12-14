@@ -7,7 +7,9 @@
 // Saved: survivors (alive/KIA + stats), active survivor, base facilities, resources, carried rucksack,
 // crowbar condition, looted crates, vehicle (position, fuel, condition, trunk), outposts, time of day, player position,
 // and (Phase 5) current weapon + magazine, weather, base-noise / siege counters,
-// and (Phase 6) radio recruits, who is following you + their rucksack, the map waypoint, an active radio event.
+// and (Phase 6) radio recruits, who is following you + their rucksack, the map waypoint, an active radio event,
+// and (Phase 7) carried gear (shotgun, Molotovs, firecrackers, toolkits), loaded shells, Plague Hearts' health / victory.
+// Truck condition is part of the vehicle record.
 
 const KEY = 'deadroads.save.v1';
 
@@ -61,6 +63,9 @@ export class SaveManager {
       followers: this.followers?.serialize() ?? null,
       waypoint: this.map?.serialize() ?? null,
       radio: this.radio?.serialize() ?? null,
+      // Phase 7 – plain values only
+      inventory: { ...(game.inventory ?? {}) },
+      hearts: this.hearts?.serialize() ?? null,
     };
   }
 
@@ -107,6 +112,8 @@ export class SaveManager {
     scavenge.restore(d.crates ?? []);
     if (vehicle && d.vehicle) vehicle.restore(d.vehicle);
     (d.outposts ?? []).forEach((o, i) => outposts[i]?.restore(o));
+    if (d.inventory && game.setInventory) game.setInventory(d.inventory);   // Phase 7 – before the weapon, so a saved shotgun can be in hand
+    this.hearts?.restore(d.hearts);
     this.weapon?.restore(d.weapon);
     this.weather?.restore(d.weather);
     this.siege?.restore(d.siege);

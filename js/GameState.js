@@ -33,6 +33,8 @@ export class GameState extends EventTarget {
     this.weaponDurability = 100;   // crowbar condition, repaired by the Workshop
     this.day = 1;
     this.healMul = 1;              // Medic trait boosts meds
+    // Phase 7: carried gear (not part of the community stockpile)
+    this.inventory = { shotgun: false, molotov: 0, firecracker: 0, toolkit: 0 };
     this.reset();
   }
 
@@ -91,6 +93,20 @@ export class GameState extends EventTarget {
       this.dispatchEvent(new CustomEvent('resources', { detail: { type: k, n: 0, resources: { ...this.resources } } }));
     }
   }
+
+  // ---- Phase 7 ----------------------------------------------------------------------
+  static ITEM_CAP = { molotov: 5, firecracker: 5, toolkit: 2 };
+  /** add (or remove, n < 0) carried gear. Returns how many were actually added. */
+  addItem(type, n = 1) {
+    const inv = this.inventory;
+    if (type === 'shotgun') { const had = inv.shotgun; inv.shotgun = n > 0; this.dispatchEvent(new CustomEvent('inventory', { detail: { type, n } })); return had ? 0 : 1; }
+    const cap = GameState.ITEM_CAP[type] ?? 99, before = inv[type] ?? 0;
+    inv[type] = Math.max(0, Math.min(cap, before + n));
+    const d = inv[type] - before;
+    if (d) this.dispatchEvent(new CustomEvent('inventory', { detail: { type, n: d } }));
+    return d;
+  }
+  setInventory(d) { for (const k of Object.keys(this.inventory)) if (d && k in d) this.inventory[k] = k === 'shotgun' ? !!d[k] : Math.max(0, d[k] | 0); this.dispatchEvent(new CustomEvent('inventory', { detail: {} })); }
 
   /** Raise or lower the health cap (Trauma). Health never exceeds the cap. */
   setMaxHealth(v) {

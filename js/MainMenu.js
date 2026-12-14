@@ -2,6 +2,7 @@
 // Pure HTML/CSS: no WebGL, no Three.js, no .glb fetches until the player presses Continue / New Game.
 // On start it stores the chosen options on window.__GAME_OPTS and dynamically imports main.js.
 import { SaveSystem } from './SaveSystem.js';
+import { showGuide } from './GuideModal.js';   // Phase 8
 
 const SETTINGS_KEY = 'deadroads.settings.v1';
 
@@ -19,9 +20,9 @@ function loadSettings() {
 function saveSettings(s) { try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch { /* ignore */ } }
 
 const QUALITY_INFO = {
-  low: 'Pixel ratio 1 · 512 px shadows · close fog & short draw distance · fewer particles. Best for phones.',
-  medium: 'Pixel ratio up to 1.5 · 1024 px shadows · medium draw distance · bloom.',
-  high: 'Pixel ratio up to 2 · 2048 px soft shadows · full draw distance · ambient occlusion · flashlight shadows.',
+  low: 'Pixel ratio 1 · 512 px shadows · close fog & short draw distance · no post-processing. Best for phones.',
+  medium: 'Pixel ratio up to 1.5 · 1024 px shadows · medium draw distance · half-res bloom, film grain & lens effects.',
+  high: 'Pixel ratio up to 2 · 2048 px soft shadows · full draw distance · ambient occlusion · bloom & lens effects · flashlight shadows.',
 };
 
 const CSS = `
@@ -47,6 +48,7 @@ const CSS = `
 #mainmenu button.big:hover, #mainmenu button.big:focus-visible { background: rgba(201,162,92,.18); padding-left: 24px; outline: none; }
 #mainmenu button.big small { display: block; margin-top: 4px; font-weight: 500; font-size: 11px; letter-spacing: .12em; text-transform: none; color: rgba(233,225,210,.6); }
 #mainmenu button.big.warn { border-left-color: #c8432f; }
+#mainmenu button.big.guide { border-left-color: rgba(233,225,210,.45); }
 #mainmenu .group { display: grid; gap: 8px; }
 #mainmenu .label { font-size: 10px; letter-spacing: .35em; text-transform: uppercase; color: #c9a25c; }
 #mainmenu .seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; border: 1px solid rgba(233,225,210,.18); }
@@ -91,6 +93,7 @@ function build() {
         <div class="btns">
           ${peek ? `<button class="big" data-act="continue">Continue<small>${peek.name ?? 'Survivor'} · Day ${peek.day} · ${peek.alive} alive · saved ${ago(peek.savedAt)}</small></button>` : ''}
           <button class="big ${peek ? 'warn' : ''}" data-act="new">New Game<small>${peek ? 'Starts a fresh community — your current save will be overwritten' : 'Three survivors, one safehouse, a long night ahead'}</small></button>
+          <button class="big guide" data-act="guide">Controls &amp; survival guide<small>Searching, noise, rucksacks, permadeath, Plague Hearts</small></button>
         </div>
         <div class="group"><div class="label">Graphics quality</div>
           <div class="seg" data-seg="quality">${['low', 'medium', 'high'].map((q) => `<button data-v="${q}" class="${settings.quality === q ? 'on' : ''}">${q}</button>`).join('')}</div>
@@ -104,6 +107,7 @@ function build() {
       settings[b.parentElement.dataset.seg] = b.dataset.v; saveSettings(settings); render();
     }));
     el.querySelector('[data-act="continue"]')?.addEventListener('click', () => start(true));
+    el.querySelector('[data-act="guide"]').addEventListener('click', () => showGuide({ touch: settings.controls === 'touch' || (settings.controls === 'auto' && touchDetected) }));
     const nb = el.querySelector('[data-act="new"]');
     nb.addEventListener('click', () => {
       if (peek && !nb.dataset.confirm) { nb.dataset.confirm = '1'; nb.innerHTML = 'Are you sure?<small>Tap again to abandon your community and start over</small>'; return; }

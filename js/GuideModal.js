@@ -1,0 +1,123 @@
+// GuideModal.js – Phase 8: "Controls & Survival Guide" modal. Pure DOM (no Three.js) so the Main Menu can show it
+// before the engine loads; the Pause menu reuses it in-game.  showGuide({ touch, onClose })
+
+const CSS = `
+#p8guide { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; background: rgba(5,4,3,.82); font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif; color: #e9e1d2; }
+#p8guide .box { width: min(760px, 94vw); max-height: 92vh; display: grid; grid-template-rows: auto auto 1fr auto; background: #16120e; border: 1px solid rgba(233,225,210,.16); border-top: 3px solid #c9a25c; box-shadow: 0 30px 80px rgba(0,0,0,.7); }
+#p8guide header { display: flex; justify-content: space-between; align-items: baseline; padding: 14px 18px 8px; }
+#p8guide h2 { margin: 0; font-size: 13px; letter-spacing: .35em; text-transform: uppercase; color: #c9a25c; font-weight: 700; }
+#p8guide header button { all: unset; cursor: pointer; font-size: 22px; line-height: 1; padding: 0 4px; color: #e9e1d2; }
+#p8guide .tabs { display: flex; gap: 0; padding: 0 18px; border-bottom: 1px solid rgba(233,225,210,.1); }
+#p8guide .tabs button { cursor: pointer; padding: 9px 14px; background: none; border: 0; border-bottom: 2px solid transparent; color: rgba(233,225,210,.55);
+  font: 600 11px "Segoe UI", system-ui, sans-serif; letter-spacing: .2em; text-transform: uppercase; }
+#p8guide .tabs button.on { color: #fff; border-bottom-color: #c9a25c; }
+#p8guide .body { overflow: auto; padding: 14px 18px 6px; font-size: 13px; line-height: 1.55; -webkit-overflow-scrolling: touch; }
+#p8guide .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 22px; }
+#p8guide h3 { margin: 14px 0 6px; font-size: 10px; letter-spacing: .3em; text-transform: uppercase; color: #c9a25c; } #p8guide h3:first-child { margin-top: 2px; }
+#p8guide .keys { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; align-items: baseline; }
+#p8guide kbd { display: inline-block; min-width: 1.4em; padding: 1px 6px; border: 1px solid rgba(233,225,210,.35); border-bottom-width: 2px; border-radius: 4px; font: 600 11px ui-monospace, monospace; text-align: center; color: #f3ead8; }
+#p8guide .keys span:nth-child(odd) { white-space: nowrap; }
+#p8guide .tip { padding: 9px 12px; margin: 8px 0; background: rgba(201,162,92,.08); border-left: 3px solid #c9a25c; }
+#p8guide .tip.red { background: rgba(200,67,47,.1); border-left-color: #c8432f; }
+#p8guide p { margin: 4px 0 8px; color: rgba(233,225,210,.82); }
+#p8guide b { color: #fff; }
+#p8guide footer { padding: 10px 18px 14px; display: flex; justify-content: flex-end; }
+#p8guide footer button { cursor: pointer; padding: 10px 20px; background: rgba(201,162,92,.16); border: 1px solid #c9a25c; color: #e9e1d2; font: 600 11px "Segoe UI", system-ui, sans-serif; letter-spacing: .2em; text-transform: uppercase; }
+@media (max-width: 640px), (max-height: 520px) { #p8guide .cols { grid-template-columns: 1fr; } #p8guide .body { font-size: 12px; } #p8guide header { padding: 10px 14px 6px; } #p8guide footer { padding: 6px 14px 10px; } }
+`;
+
+const k = (...keys) => keys.map((x) => `<kbd>${x}</kbd>`).join(' ');
+
+const PC = `
+<div class="cols"><div>
+  <h3>Moving</h3><div class="keys">
+    <span>${k('W', 'A', 'S', 'D')}</span><span>Move</span>
+    <span>${k('Shift')}</span><span>Sprint (noisy, uses stamina)</span>
+    <span>${k('Space')}</span><span>Jump</span>
+    <span>Mouse</span><span>Look</span>
+    <span>${k('F')}</span><span>Flashlight / headlights</span>
+    <span>${k('M')}</span><span>Tactical map & waypoint</span>
+    <span>${k('Esc')}</span><span>Pause & settings</span></div>
+  <h3>Fighting</h3><div class="keys">
+    <span>${k('1')} ${k('2')} ${k('3')}</span><span>Crowbar · 9mm · shotgun</span>
+    <span>Left click</span><span>Swing / fire</span>
+    <span>Right click</span><span>Aim down sights</span>
+    <span>${k('R')}</span><span>Reload (refuel while driving)</span>
+    <span>${k('G')} · ${k('B')}</span><span>Throw · switch Molotov / firecrackers</span>
+    <span>${k('H')}</span><span>Use Meds</span></div>
+</div><div>
+  <h3>Interacting</h3><div class="keys">
+    <span>hold ${k('E')}</span><span>Search a crate quietly</span>
+    <span>${k('Shift')}+${k('E')}</span><span>Fast search (may crash loudly)</span>
+    <span>${k('E')}</span><span>Use: locker, truck door / bed / hood, people, traders</span>
+    <span>${k('Tab')}</span><span>Community & Base: switch survivors, followers, upgrades, crafting</span></div>
+  <h3>Driving</h3><div class="keys">
+    <span>${k('W')} ${k('S')}</span><span>Gas · brake / reverse</span>
+    <span>${k('A')} ${k('D')}</span><span>Steer</span>
+    <span>${k('Space')}</span><span>Handbrake</span>
+    <span>${k('C')}</span><span>Cab / hood camera</span>
+    <span>${k('E')}</span><span>Get out</span></div>
+  <h3>Testing</h3><div class="keys"><span>${k('F9')} or ${k('~')}</span><span>Dev / cheat menu (FPS counter inside)</span></div>
+</div></div>`;
+
+const TOUCH = `
+<div class="cols"><div>
+  <h3>On foot</h3><div class="keys">
+    <span>Left thumb</span><span>Move – push to the rim to sprint</span>
+    <span>Right side</span><span>Drag to look</span>
+    <span>Hit / Fire</span><span>Swing or shoot</span>
+    <span>Swap · Aim · Reload</span><span>Weapons (shown when you have a gun)</span>
+    <span>Throw</span><span>Tap: throw · hold: switch Molotov / firecrackers</span>
+    <span>Use · Search · Fast</span><span>Appear when you look at something</span></div>
+</div><div>
+  <h3>Top bar</h3><div class="keys">
+    <span>‖</span><span>Pause & settings</span>
+    <span>MAP</span><span>Tactical map – tap to set a waypoint</span>
+    <span>≡</span><span>Community & Base</span>
+    <span>DEV</span><span>Dev / cheat menu (FPS counter)</span></div>
+  <h3>Driving</h3><div class="keys"><span>◀ ▶ · Gas · Brake</span><span>Steer, accelerate, brake / reverse</span><span>Lights · Exit</span><span>Headlights, get out</span></div>
+</div></div>`;
+
+const GUIDE = `
+<h3>The goal</h3>
+<p>Keep your community alive on Route 9 – and burn out the <b>three Plague Hearts</b> that keep the dead coming. Destroy all three to complete your legacy.</p>
+<h3>Noise is everything</h3>
+<p>Zombies hunt by sound and sight. Sprinting, gunfire, engines, fast searches and smashing things all make <b>noise</b> – watch the meter. Gunshots carry across the whole valley. At night they see your flashlight.</p>
+<div class="tip"><b>Slow vs. fast search.</b> Holding Use searches a crate quietly (4 s). Fast search takes 1.5 s but can <b>crash loudly</b> and drag every zombie nearby onto you – sometimes one is already behind you.</div>
+<h3>Rucksacks & the stockpile</h3>
+<p>Crates sometimes hold a heavy <b>rucksack</b> of one resource. It slows you down until you drop it in the <b>locker on the safehouse porch</b> (or the truck bed). A follower can carry a second one. Only stored supplies count for the community.</p>
+<h3>Your community & permadeath</h3>
+<p>You play one survivor at a time; the others rest at the safehouse and stand guard. Every survivor has a trait. <b>Death is permanent</b> – if your survivor dies, you continue as someone else. Lose everyone and the save is gone. Radio distress calls let you recruit replacements.</p>
+<div class="tip red"><b>Trauma & fatigue</b> lower your maximum health and stamina. Switch survivors and let the hurt ones rest at base.</div>
+<h3>The base</h3>
+<p>Each dawn the community eats Food and facilities need Materials. Upgrade the Sleeping Area, Infirmary and Workshop, and craft Molotovs, Firecrackers and Vehicle Toolkits in the <b>Tab / ≡ menu</b>. Noise near home builds toward a <b>siege</b> – be ready to defend.</p>
+<h3>Plague Hearts</h3>
+<p>Three pulsing hearts sit behind the gas station, beside the Route 9 Garage and far down the road. Hurting one makes it <b>shriek</b> and send waves of the dead (Sprinters included). Bring the shotgun, Molotovs and firecrackers – and a plan to get out.</p>
+<h3>Tips</h3>
+<p>Use the map (waypoints glow through fog). Lure hordes with firecrackers, then Molotov them. Keep the truck repaired – a wrecked engine won't start. Headphones recommended.</p>`;
+
+export function showGuide({ touch = false, tab = 'guide', onClose } = {}) {
+  if (!document.getElementById('p8guide-css')) { const st = document.createElement('style'); st.id = 'p8guide-css'; st.textContent = CSS; document.head.appendChild(st); }
+  document.getElementById('p8guide')?.remove();
+  const el = document.createElement('div'); el.id = 'p8guide';
+  el.innerHTML = `<div class="box" role="dialog" aria-label="Controls and survival guide">
+    <header><h2>Controls &amp; survival guide</h2><button data-x aria-label="Close">×</button></header>
+    <div class="tabs"><button data-t="guide">Survival guide</button><button data-t="controls">Controls</button></div>
+    <div class="body"></div>
+    <footer><button data-x>Got it</button></footer></div>`;
+  document.body.appendChild(el);
+  const body = el.querySelector('.body');
+  const show = (t) => {
+    el.querySelectorAll('[data-t]').forEach((b) => b.classList.toggle('on', b.dataset.t === t));
+    body.innerHTML = t === 'guide' ? GUIDE : (touch ? TOUCH + '<h3>Keyboard & mouse</h3>' + PC : PC + '<h3>Touch screens</h3>' + TOUCH);
+    body.scrollTop = 0;
+  };
+  el.querySelectorAll('[data-t]').forEach((b) => b.addEventListener('click', () => show(b.dataset.t)));
+  const close = () => { el.remove(); window.removeEventListener('keydown', onKey, true); onClose?.(); };
+  const onKey = (e) => { if (e.code === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } };
+  window.addEventListener('keydown', onKey, true);
+  el.querySelectorAll('[data-x]').forEach((b) => b.addEventListener('click', close));
+  el.addEventListener('pointerdown', (e) => { if (e.target === el) close(); });
+  show(tab);
+  return { close };
+}

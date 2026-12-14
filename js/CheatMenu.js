@@ -49,6 +49,9 @@ export class CheatMenu {
         ${tog('ghost', 'Ghost mode', 'Zombies ignore you – free roam & inspect')}
         ${tog('infAmmo', 'Infinite ammo & fuel', 'Magazine never empties · truck tank stays full')}
       </div></details>
+      <details open><summary>Performance</summary><div class="body">
+        ${tog('perf', 'FPS & draw-call counter', 'Frame time, draw calls, triangles, memory – bottom-left')}
+      </div></details>
       <details open><summary>World</summary><div class="body">
         <div class="lbl">Time of day</div>
         <div class="row"><button class="b" data-time="day">Day</button><button class="b" data-time="dusk">Dusk</button><button class="b" data-time="night">Night</button></div>
@@ -58,9 +61,11 @@ export class CheatMenu {
       <details open><summary>Quick actions</summary><div class="body">
         <div class="row"><button class="b" data-act="addAll">+10 all resources</button><button class="b" data-act="refuel">Refill truck fuel</button></div>
         <div class="row"><button class="b" data-act="killNearby">Kill nearby zombies</button><button class="b" data-act="siege">Trigger base siege</button></div>
-        <div class="row"><button class="b" data-act="radio">Trigger radio call</button></div>
+        <div class="row"><button class="b" data-act="radio">Trigger radio call</button><button class="b" data-act="repairTruck">Repair truck</button></div>
+        <div class="row"><button class="b" data-act="giveGear">Give shotgun &amp; throwables</button></div>
         <div class="lbl">Teleport</div>
         <div class="row"><button class="b" data-tp="safehouse">Safehouse</button><button class="b" data-tp="outpost">Outpost</button><button class="b" data-tp="gas">Gas station</button></div>
+        <div class="row"><button class="b" data-tp="heart">Next Plague Heart</button></div>
       </div></details>
       <div class="foot">F9 or \` to close · cheats are not saved</div>`;
     document.body.appendChild(el);

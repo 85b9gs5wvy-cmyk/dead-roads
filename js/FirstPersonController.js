@@ -216,7 +216,7 @@ export class FirstPersonController {
     document.addEventListener('mousemove', (e) => {
       if (!this.enabled) return;
       this.yaw -= e.movementX * this.sensitivity;
-      this.pitch -= e.movementY * this.sensitivity;
+      this.pitch -= e.movementY * this.sensitivity * (this.invertY ? -1 : 1);   // Phase 8: Invert Y setting
       this.pitch = THREE.MathUtils.clamp(this.pitch, -1.53, 1.53);
     });
     window.addEventListener('keydown', (e) => {

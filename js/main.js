@@ -1,12 +1,9 @@
 // main.js – the game. Phase 4: imported by MainMenu.js only after the player presses Start / Continue,
 // with options on window.__GAME_OPTS = { quality, touch, continueSave }.
 import * as THREE from 'three';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
-import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+// Phase 8: post-processing, camera feel, pause/settings
+import { PostFX, CameraFeel } from './PostFX.js';
+import { SettingsMenu } from './SettingsMenu.js';
 
 import { ModelLoader } from './ModelLoader.js';
 import { FirstPersonController } from './FirstPersonController.js';
@@ -23,7 +20,7 @@ import { DayNightCycle } from './Environment.js';
 import { AudioDirector } from './AudioDirector.js';
 import { FlashlightSystem } from './FlashlightSystem.js';
 import { CommunityManager, TRAITS } from './CommunityManager.js';
-import { BaseManager, FACILITIES } from './BaseManager.js';
+import { BaseManager, FACILITIES, CRAFTS } from './BaseManager.js';
 // Phase 4
 import { VehicleSystem } from './VehicleSystem.js';
 import { OutpostSystem } from './OutpostSystem.js';
@@ -37,14 +34,17 @@ import { CheatMenu } from './CheatMenu.js';
 import { FollowerSystem } from './FollowerSystem.js';
 import { MapSystem } from './MapSystem.js';
 import { RadioSystem } from './RadioSystem.js';
+// Phase 7
+import { ThrowableSystem } from './ThrowableSystem.js';
+import { PlagueHeartSystem } from './PlagueHeartSystem.js';
 
 // -------------------------------------------------------------------------------------
 // Quality presets – chosen in the Main Menu (or ?q=low|medium|high when main.js is opened directly)
 // -------------------------------------------------------------------------------------
 const PRESETS = {
-  low:    { shadow: 512,  softShadows: false, grass: 9000,  pines: 160, dust: 250, ao: false, msaa: 0, dpr: 1,   bloom: false, texSize: 512,  far: 240,  fogMul: 1.55, torchShadow: false, extraZombies: false, rain: 1200, wetRoads: false, siegeMax: 5 },
-  medium: { shadow: 1024, softShadows: false, grass: 26000, pines: 380, dust: 600, ao: false, msaa: 2, dpr: 1.5, bloom: true,  texSize: 1024, far: 650,  fogMul: 1.15, torchShadow: false, extraZombies: true,  rain: 3500, wetRoads: true,  siegeMax: 7 },
-  high:   { shadow: 2048, softShadows: true,  grass: 48000, pines: 600, dust: 900, ao: true,  msaa: 4, dpr: 2,   bloom: true,  texSize: 1024, far: 3000, fogMul: 1.0,  torchShadow: true,  extraZombies: true,  rain: 6000, wetRoads: true,  siegeMax: 9 },
+  low:    { shadow: 512,  softShadows: false, grass: 9000,  pines: 160, dust: 250, ao: false, msaa: 0, dpr: 1,   bloom: false, texSize: 512,  far: 240,  fogMul: 1.55, torchShadow: false, extraZombies: false, rain: 1200, wetRoads: false, siegeMax: 5, post: false, cullDist: 75 },
+  medium: { shadow: 1024, softShadows: false, grass: 26000, pines: 380, dust: 600, ao: false, msaa: 2, dpr: 1.5, bloom: true,  texSize: 1024, far: 650,  fogMul: 1.15, torchShadow: false, extraZombies: true,  rain: 3500, wetRoads: true,  siegeMax: 7, post: true,  cullDist: 120 },
+  high:   { shadow: 2048, softShadows: true,  grass: 48000, pines: 600, dust: 900, ao: true,  msaa: 4, dpr: 2,   bloom: true,  texSize: 1024, far: 3000, fogMul: 1.0,  torchShadow: true,  extraZombies: true,  rain: 6000, wetRoads: true,  siegeMax: 9, post: true,  cullDist: 180 },
 };
 const OPTS = window.__GAME_OPTS ?? {};
 const qName = OPTS.quality ?? new URLSearchParams(location.search).get('q') ?? 'high';
@@ -184,45 +184,10 @@ function updateSun(focus) {
 }
 
 // -------------------------------------------------------------------------------------
-// Post-processing: MSAA HDR target -> GTAO -> bloom -> grade/vignette/grain -> ACES output
+// Post-processing (Phase 8: PostFX.js) – Medium/High: half-res bloom, grade, vignette, grain, lens & damage FX.
+// Low: renders straight to the screen.
 // -------------------------------------------------------------------------------------
-const rt = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, { type: THREE.HalfFloatType, samples: Q.msaa });
-const composer = new EffectComposer(renderer, rt);
-composer.setPixelRatio(renderer.getPixelRatio());
-composer.setSize(window.innerWidth, window.innerHeight);
-composer.addPass(new RenderPass(scene, camera));
-
-let gtao = null;
-if (Q.ao) {
-  try {
-    gtao = new GTAOPass(scene, camera, window.innerWidth, window.innerHeight);
-    gtao.output = GTAOPass.OUTPUT.Default;
-    gtao.blendIntensity = 0.85;
-    gtao.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1.6, thickness: 1.5, scale: 1.0, samples: 12 });
-    gtao.updatePdMaterial({ lumaPhi: 10, depthPhi: 2, normalPhi: 3, radius: 6, rings: 2, samples: 12 });
-    composer.addPass(gtao);
-  } catch (e) { console.warn('GTAO unavailable, continuing without it', e); gtao = null; }
-}
-if (Q.bloom) composer.addPass(new UnrealBloomPass(new THREE.Vector2(window.innerWidth, window.innerHeight), 0.32, 0.55, 0.9));
-
-const gradePass = new ShaderPass({
-  uniforms: { tDiffuse: { value: null }, time: { value: 0 }, res: { value: new THREE.Vector2() } },
-  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
-  fragmentShader: /* glsl */`
-    uniform sampler2D tDiffuse; uniform float time; uniform vec2 res; varying vec2 vUv;
-    void main() {
-      vec3 c = texture2D(tDiffuse, vUv).rgb;
-      float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
-      c = mix(vec3(l), c, 0.84);                                                   // muted, post-collapse palette
-      c *= mix(vec3(0.90, 0.97, 1.04), vec3(1.05, 1.0, 0.90), smoothstep(0.02, 0.6, l)); // teal shadows / warm highlights
-      vec2 q = vUv - 0.5; c *= 1.0 - dot(q, q) * 0.85;                             // vignette
-      float g = fract(sin(dot(vUv * res + fract(time) * 917.0, vec2(12.9898, 78.233))) * 43758.5453) - 0.5;
-      c += g * 0.016 * (0.25 + l);                                                 // film grain
-      gl_FragColor = vec4(max(c, 0.0), 1.0);
-    }`,
-});
-composer.addPass(gradePass);
-composer.addPass(new OutputPass());
+const postfx = new PostFX({ renderer, scene, camera, quality: Q, qualityName: qName });
 
 // -------------------------------------------------------------------------------------
 // World + models
@@ -236,6 +201,13 @@ const TRUCK = { x: -6.9, z: -11.4, yaw: 0.05 };              // parked by the dr
 addFlatPad(OUTPOST.x, OUTPOST.z, 7, 11);
 const GAS = { x: -16, z: -150, ry: Math.PI / 2 };          // Phase 5: gas station, forecourt facing the road
 addFlatPad(-13, GAS.z, 13, 18);
+// Phase 7: Plague Heart sites (behind the gas station store, beside the garage, far down the road)
+const HEARTS = [
+  { id: 'gas', name: 'Gas Station', x: -27.5, z: -150, guards: 2 },
+  { id: 'garage', name: 'Garage', x: 22, z: -64, guards: 2 },
+  { id: 'south', name: 'Far South', x: 15, z: -186, guards: 3, sprinter: true },
+];
+for (const h of HEARTS) addFlatPad(h.x, h.z, 4, 8);
 
 const env = new Environment(scene, { quality: Q, anisotropy: renderer.capabilities.getMaxAnisotropy(), onStatus: (m) => setStatus(m) });
 
@@ -248,6 +220,7 @@ const controller = new FirstPersonController(camera, renderer.domElement, {
   heightAt: groundHeight, spawn: SPAWN, yaw: SPAWN_YAW,
 });
 scene.add(camera); // Phase 2: the crowbar viewmodel is parented to the camera
+const camFeel = new CameraFeel(camera, controller);   // Phase 8: lean into strafes / turns
 
 // Phase 2 systems (created in boot)
 let game = null, hud = null, particles = null, zombies = null, weapon = null, scavenge = null;
@@ -263,6 +236,8 @@ if (!Q.extraZombies) ZOMBIE_SPAWNS.splice(3, 3);   // low quality: fewer walkers
 let vehicle = null, outpost = null, saves = null, mobile = null;
 let weather = null, siege = null, cheats = null;   // Phase 5
 let followers = null, map = null, radio = null;     // Phase 6
+let throwables = null, hearts = null;               // Phase 7
+let settings = null;                                // Phase 8: pause / settings menu
 
 /** Phase 6: shared pause + pointer-lock handling for overlays (cheat menu, map, trader) */
 function overlayOpen(st) { st.lock = controller.enabled; st.paused = !paused; paused = true; controller.releaseLock(); }
@@ -375,6 +350,7 @@ async function boot() {
   hud = new HUD(game, controller);
   particles = new Particles(scene, { heightAt: groundHeight });
   zombies = new ZombieManager({ scene, loader: models, game, controller, heightAt: groundHeight, blockers: [...blockers, ...env.colliderRoots] });
+  zombies.cullDist = Q.cullDist ?? 150;   // Phase 8: hide far zombies (fog hides them anyway)
   await zombies.spawn(ZOMBIE_SPAWNS);
   weapon = new WeaponSystem({ camera, loader: models, controller, game, particles, zombies, world: [...blockers, ...crates, ...env.colliderRoots] });
   await weapon.init();
@@ -429,6 +405,7 @@ async function boot() {
   });
 
   game.addEventListener('died', () => onSurvivorDied());
+  game.addEventListener('damaged', (e) => postfx.flashHurt(Math.min(1.5, e.detail.amount / 15)));   // Phase 8
 
   // ---- Phase 4 ----------------------------------------------------------------------
   setStatus('Loading world… special infected', 0.985);
@@ -473,10 +450,11 @@ async function boot() {
       onFlashlight: () => toggleLight(),
       onMenu: () => (hud.menuOpen ? closeMenu() : openMenu()),
       onMap: () => { if (map?.isOpen) map.close(); else if (map && !hud.menuOpen && !kiaOpen && !game.dead) map.open(); },
+      throwables: null,   // set in Phase 7 setup
     });
     ui.overlay.querySelector('h2').textContent = 'Tap to play';
     const go = ui.overlay.querySelector('.go'); if (go) go.textContent = '— Tap anywhere —';
-    const keys = ui.overlay.querySelector('.keys'); if (keys) keys.innerHTML = '<span>Left thumb</span><span>Move (push to the edge to sprint)</span><span>Right side</span><span>Drag to look</span><span>Buttons</span><span>Hit/Fire · Swap · Aim · Reload · torch · menu · Use/Search/Fast appear when you look at something</span><span>MAP</span><span>Tactical map · tap to set a waypoint</span><span>DEV</span><span>Cheat / testing menu</span>';
+    const keys = ui.overlay.querySelector('.keys'); if (keys) keys.innerHTML = '<span>Left thumb</span><span>Move (push to the edge to sprint)</span><span>Right side</span><span>Drag to look</span><span>Buttons</span><span>Hit/Fire · Swap · Aim · Reload · torch · menu · Use/Search/Fast appear when you look at something</span><span>Throw</span><span>Tap: Molotov / Firecrackers · hold: switch</span><span>MAP</span><span>Tactical map · tap to set a waypoint</span><span>DEV</span><span>Cheat / testing menu</span>';
   }
 
   // ---- Phase 5 ----------------------------------------------------------------------
@@ -498,13 +476,15 @@ async function boot() {
   }
   // weapons: audio, siege noise, ADS
   weapon.toast = (m) => hud.toast(m);
-  weapon.onShot = () => {
-    audio.gunshot();
+  weapon.onShot = (p, kind) => {
+    if (kind === 'shotgun') audio.shotgun(); else audio.gunshot();
     if (Math.hypot(controller.position.x - base.center.x, controller.position.z - base.center.z) < 45) siege.addNoise(6, 'gunshots');
   };
   weapon.onDry = () => audio.dryFire();
   weapon.onReload = () => audio.reload();
-  weapon.onSwap = (w) => { audio.weaponSwap(); hud.toast(w === 'pistol' ? `9mm · ${weapon.mag}/${game.cheats.infAmmo ? '∞' : game.resources.ammo}` : 'Crowbar'); };
+  weapon.onSwap = (w) => { audio.weaponSwap(); hud.toast(w === 'pistol' ? `9mm · ${weapon.mag}/${game.cheats.infAmmo ? '∞' : game.resources.ammo}` : w === 'shotgun' ? `12-gauge · ${weapon.shells} loaded` : 'Crowbar'); };
+  weapon.onPump = () => audio.pump();
+  weapon.onShellIn = () => audio.shellIn();
   game.addResource('ammo', 12);   // a little starting ammo (overwritten by a save)
 
   // dev / cheat menu
@@ -514,6 +494,13 @@ async function boot() {
     if (name === 'safehouse') { p = base.spawn.clone(); yaw = base.spawnYaw; }
     else if (name === 'outpost' && shed) { p = shed.localToWorld(new THREE.Vector3(0, 0, 6.5)); yaw = -Math.PI / 2; }
     else if (name === 'gas' && gas) { p = gas.localToWorld(new THREE.Vector3(0, 0, 13)); yaw = Math.PI / 2; }
+    else if (name === 'heart') {   // Phase 7: 10 m from the nearest living heart, facing it
+      const h = hearts?.nextAlive(); if (!h) { hud.toast('No Plague Hearts left'); return; }
+      const a = Math.atan2(controller.position.x - h.pos.x, controller.position.z - h.pos.z);
+      p = new THREE.Vector3(h.pos.x + Math.sin(a) * 10, 0, h.pos.z + Math.cos(a) * 10);
+      p.y = groundHeight(p.x, p.z); yaw = Math.atan2(p.x - h.pos.x, p.z - h.pos.z);   // controller yaw: forward = (−sin, −cos)
+      name = `${h.name} Plague Heart`;
+    }
     if (!p) return;
     controller.position.set(p.x, Math.max(groundHeight(p.x, p.z), p.y), p.z);
     controller.velocity.set(0, 0, 0); controller.yaw = yaw; controller.pitch = 0;
@@ -532,6 +519,12 @@ async function boot() {
       siege: () => { if (!siege.warn('noise')) hud.toast('A siege is already under way'); },
       radio: async () => { const kind = await radio.trigger(); hud.toast(kind === 'trader' ? 'Radio: a trader is on the air' : 'Radio: distress call'); },
       teleport: teleportTo,
+      giveGear: () => {   // Phase 7
+        game.addItem('shotgun', 1); game.addItem('molotov', 5); game.addItem('firecracker', 5); game.addItem('toolkit', 2);
+        game.addResource('ammo', 30); weapon.shells = weapon.shellSize;
+        hud.toast('Shotgun, 5 Molotovs, 5 Firecrackers, 2 Toolkits, +30 Ammo');
+      },
+      repairTruck: () => { if (vehicle) { vehicle.repair(true); hud.toast('Truck repaired to 100%'); } },
     },
     onOpen: () => overlayOpen(cheatSt),
     onClose: () => overlayClose(cheatSt),
@@ -565,9 +558,53 @@ async function boot() {
   community.addEventListener('recruited', () => saves.saveNow('recruit'));
   try { const w = await models.load('./models/survivor.glb'); models.dispose(w); } catch { /* actors report a missing model themselves */ }
 
+  // ---- Phase 7 ----------------------------------------------------------------------
+  setStatus('Loading world… something is growing in the valley', 0.995);
+  throwables = new ThrowableSystem({ scene, camera, controller, game, zombies, particles, audio, hud, heightAt: groundHeight,
+    isBusy: () => weapon.busy() || !!vehicle?.driving || paused });
+  throwables.onBurn = () => weapon.addShake(0.15);
+  hud.throwables = throwables; if (mobile) mobile.throwables = throwables;
+  map.throwables = throwables;
+  const heartSt = {};
+  hearts = new PlagueHeartSystem({
+    scene, loader: models, zombies, game, hud, audio, controller, particles, community, dayNight,
+    spots: HEARTS.map((h) => ({ ...h, pos: new THREE.Vector3(h.x, groundHeight(h.x, h.z), h.z), yaw: Math.random() * 6.28 })),
+    onOpen: () => overlayOpen(heartSt), onClose: () => overlayClose(heartSt),
+    onNewGame: () => { SaveSystem.clear(); location.reload(); },
+  });
+  await hearts.init();
+  weapon.extraTargets = hearts; throwables.hearts = hearts; map.hearts = hearts;
+  hearts.addEventListener('destroyed', () => saves.saveNow('heart'));
+  hearts.addEventListener('victory', () => saves.saveNow('victory'));
+  base.addEventListener('crafted', () => saves.saveNow('craft'));
+  vehicle?.addEventListener('repaired', () => saves.saveNow('repair'));
+  game.addEventListener('inventory', (e) => { if (e.detail?.type === 'shotgun' && e.detail.n > 0) saves.saveNow('shotgun'); });
+
+  // ---- Phase 8: pause & settings ---------------------------------------------------------
+  const pauseSt = {};
+  settings = new SettingsMenu({
+    audio, controller, weapon, mobile, touch: TOUCH, quality: qName,
+    canOpen: () => !!community && !kiaOpen && !game.dead && !hud.menuOpen && !cheats?.isOpen && !map?.isOpen && !radio?.isTrading && !hearts?.isVictoryOpen,
+    canSave: () => !game.dead && !kiaOpen,
+    onOpen: () => { pauseSt.paused = !paused; paused = true; hud.prompt(null); hud.progress(0); if (TOUCH) controller.releaseLock(); else if (controller.enabled) controller.releaseLock(); },
+    onClose: () => {
+      if (pauseSt.paused) paused = false; pauseSt.paused = false;
+      controller.requestLock();
+      // Chrome refuses pointer lock for ~1 s after Esc: fall back to "click to play"
+      setTimeout(() => { if (!controller.enabled && !settings.isOpen) { ui.overlay.classList.remove('hidden'); } }, 350);
+    },
+    onSaveQuit: () => { saves.saveNow('quit'); setTimeout(() => location.reload(), 150); },
+  });
+  if (mobile) mobile.onPause = () => (settings.isOpen ? settings.close() : settings.open());
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) { audio.setHidden(true); if (!settings.isOpen) settings.open(); saves?.saveNow('background'); }
+    else { audio.setHidden(false, { stayPaused: settings.isOpen }); clock.getDelta(); }
+  });
+
   // continue a saved game (after every system that stores state exists)
   saves.weapon = weapon; saves.weather = weather; saves.siege = siege;
   saves.followers = followers; saves.map = map; saves.radio = radio;
+  saves.hearts = hearts;
   if (OPTS.continueSave) {
     setStatus('Loading world… restoring your community', 0.995);
     if (!saves.apply(SaveSystem.load())) hud.toast('Save could not be restored — starting fresh');
@@ -577,7 +614,7 @@ async function boot() {
   // warm up: compile shaders + first shadow pass before showing the scene
   controller.update(0.016); updateSun(controller.position);
   renderer.compile(scene, camera);
-  composer.render();
+  postfx.render(0);
 
   ui.loading.classList.add('hidden');
   ui.overlay.classList.remove('hidden');
@@ -586,7 +623,9 @@ async function boot() {
 
 ui.overlay.addEventListener('click', () => { audio.start(); controller.requestLock(); });
 controller.onLockChange = (locked) => {
-  const modal = hud?.menuOpen || kiaOpen || cheats?.isOpen || map?.isOpen || radio?.isTrading;
+  let modal = hud?.menuOpen || kiaOpen || cheats?.isOpen || map?.isOpen || radio?.isTrading || hearts?.isVictoryOpen || settings?.isOpen;
+  // Phase 8: losing mouse-look (Esc) mid-game opens the Pause menu instead of the "click to play" card
+  if (!locked && !modal && !TOUCH && settings?.open()) modal = true;
   ui.overlay.classList.toggle('hidden', locked || modal);
   ui.hud.classList.toggle('dim', !locked);
   hud?.setVisible(locked);
@@ -621,6 +660,7 @@ function menuModel() {
     atBase: base.atBase, rucksack: game.rucksack, durability: game.weaponDurability, day: dayNight.day,
     siegeNoise: siege?.noise,
     canEnlist: followers ? (s) => followers.canEnlist(s) : null,
+    crafts: CRAFTS, canCraft: (id) => base.canCraft(id), craftCost: (id) => base.craftCost(id), inventory: game.inventory,
   };
 }
 
@@ -636,6 +676,7 @@ function openMenu() {
     onUpgrade: (id) => { const r = base.upgrade(id); if (!r.ok) hud.toast(r.why); hud.showBaseMenu(menuModel(), handlers); },
     onEnlist: (i) => { followers?.enlist(community.survivors[i]); hud.showBaseMenu(menuModel(), handlers); },
     onDismiss: () => { followers?.dismiss(); hud.showBaseMenu(menuModel(), handlers); },
+    onCraft: (id) => { const r = base.craft(id); hud.toast(r.ok ? `Crafted: ${CRAFTS[id].name}` : r.why); hud.showBaseMenu(menuModel(), handlers); },
     onClose: () => closeMenu(),
   };
   hud.showBaseMenu(menuModel(), handlers);
@@ -703,10 +744,8 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('resize', () => {
   const w = window.innerWidth, h = window.innerHeight;
   camera.aspect = w / h; camera.updateProjectionMatrix();
-  renderer.setSize(w, h); composer.setSize(w, h);
-  gradePass.uniforms.res.value.set(w, h);
+  renderer.setSize(w, h); postfx.setSize(w, h);
 });
-gradePass.uniforms.res.value.set(window.innerWidth, window.innerHeight);
 
 // -------------------------------------------------------------------------------------
 // Loop
@@ -726,6 +765,7 @@ function loop() {
     camera.position.y += (controller.position.y + 0.35 - camera.position.y) * (1 - Math.exp(-3 * dt));
     camera.rotation.z += (0.7 - camera.rotation.z) * (1 - Math.exp(-2 * dt));
   }
+  camFeel.update(dt, !paused && !driving && !game?.dead);   // Phase 8: subtle lean into strafes / turns
   vehicle?.update(dt, { paused });                     // Phase 4: driving / interaction / headlights
   if (zombies) zombies.damageMul = driving ? 0.5 : 1;
   weapon?.update(dt);                                  // viewmodel + screen shake (after the camera is placed)
@@ -733,6 +773,7 @@ function loop() {
     zombies?.update(dt * ts, controller.position);
     if (!driving) scavenge?.update(dt);
     particles?.update(dt * ts);
+    throwables?.update(dt * ts);                       // Phase 7: Molotovs / firecrackers
     dayNight?.update(dt);          // also applies WeatherSystem lighting via dayNight.post
     weather?.update(dt, t);
     siege?.update(dt);
@@ -743,6 +784,7 @@ function loop() {
     if (ch.infStamina) { controller.stamina = controller.maxStamina; controller.exhausted = false; }
     if (ch.infAmmo && vehicle) vehicle.fuel = 100;
     if (zombies) zombies.ignorePlayer = ch.ghost;
+    if (!!ch.perf !== !!postfx.perfOn) postfx.showPerf(!!ch.perf);   // Phase 8: FPS & draw-call counter
     if (siege && vehicle?.driving && Math.abs(vehicle.speed) > 1 && Math.hypot(vehicle.pos.x - base.center.x, vehicle.pos.z - base.center.z) < 40) siege.addNoise(0.6 * dt, 'engine');
     hud.weatherLabel = weather?.label ?? '';
   }
@@ -752,6 +794,7 @@ function loop() {
     outpost?.update(dt, t, !driving);
     followers?.update(dt, { paused, driving });          // Phase 6 (after crates/locker so its prompt wins when you look at someone)
     radio?.update(dt, { paused, driving });
+    hearts?.update(dt, { paused });
     saves?.update(dt);
     // flashlight flickers when anything is close – sleepers included
     let nearest = 99;
@@ -776,7 +819,6 @@ function loop() {
   updateSun(controller.position);
   sky.position.copy(camera.position);
   sky.material.uniforms.time.value = t;
-  gradePass.uniforms.time.value = t;
 
   // HUD: stamina bar fades out when full
   const s = controller.staminaFraction;
@@ -784,7 +826,10 @@ function loop() {
   ui.stamina.classList.toggle('full', s > 0.995 && !controller.sprinting);
   ui.stamina.classList.toggle('exhausted', controller.exhausted);
 
-  composer.render(dt);
+  // Phase 8: screen effects follow the weather and your health
+  if (hud) { hud.postEnabled = postfx.enabled; hud.rain = driving ? 0 : (weather?.cur?.rain ?? 0); }
+  if (game) postfx.update(dt, { rain: driving ? 0 : (weather?.cur?.rain ?? 0), healthFrac: game.health / Math.max(1, game.maxHealth || 100), dead: game.dead });
+  postfx.render(dt);
 
   fpsAcc += dt; fpsFrames++;
   if (fpsAcc > 0.5) { ui.fps.textContent = `${Math.round(fpsFrames / fpsAcc)} fps · ${qName}`; fpsAcc = 0; fpsFrames = 0; }

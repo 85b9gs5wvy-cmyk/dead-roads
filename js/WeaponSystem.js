@@ -1,5 +1,7 @@
-// WeaponSystem.js – first-person viewmodels: crowbar (melee) and, from Phase 5, a 9mm pistol.
-//   1 / 2 switch weapons · LMB swing / fire · RMB aim down sights · R reload
+// WeaponSystem.js – first-person viewmodels: crowbar (melee), from Phase 5 a 9mm pistol, from Phase 7 a pump shotgun.
+//   1 / 2 / 3 switch weapons · LMB swing / fire · RMB aim down sights · R reload
+// Shotgun: 9-pellet blast with falloff, pump between shots, loads one shell at a time (3 Ammo per shell).
+// extraTargets (Phase 7): { meshes(), hitObject(obj, amount, point, dir) } – lets every weapon hurt Plague Hearts.
 // Crowbar: keyframed swing, stamina cost, ray + cone hits, hit-stop, shake, blood/sparks.
 // Pistol : hitscan with spread, muzzle-flash PointLight, recoil, brass, Ammo stockpile, huge NoiseEvent.
 import * as THREE from 'three';
@@ -69,11 +71,18 @@ export class WeaponSystem {
     camera.add(this.flash);
     this.baseFov = controller.baseFov; this.baseSens = controller.sensitivity;
     this.onShot = null; this.onDry = null; this.onReload = null; this.onSwap = null; this.toast = null;
+    // ---- Phase 7: pump shotgun -------------------------------------------------------------
+    this.shellSize = 6; this.shells = 6; this.shellCost = 3;          // Ammo per shell
+    this.pumpT = 0; this.shellLoadT = 0; this.loadingShells = false;
+    this.pellets = 9; this.pelletDamage = 24; this.pelletHead = 70; this.shotgunNoise = 85;
+    this.sg = new THREE.Group(); this.sg.visible = false; this.sway.add(this.sg);
+    this.extraTargets = null;
+    this.onPump = null; this.onShellIn = null;
 
     document.addEventListener('mousedown', (e) => {
       if (!controller.enabled) return;
       if (e.button === 0) this.primary();
-      if (e.button === 2 && this.current === 'pistol') this.aiming = true;
+      if (e.button === 2 && this.isGun) this.aiming = true;
     });
     document.addEventListener('mouseup', (e) => { if (e.button === 2) this.aiming = false; });
     document.addEventListener('contextmenu', (e) => { if (controller.enabled || controller.touchMode) e.preventDefault(); });
@@ -81,6 +90,7 @@ export class WeaponSystem {
       if (!controller.enabled) return;
       if (e.code === 'Digit1') this.switchTo('crowbar');
       if (e.code === 'Digit2') this.switchTo('pistol');
+      if (e.code === 'Digit3') { if (!this.switchTo('shotgun') && !this.hasShotgun && this.shotgunModel) this.toast?.('No shotgun yet — search premium crates at the gas station'); }
       if (e.code === 'KeyR' && !this.busy()) this.reload();
     });
   }
@@ -116,26 +126,119 @@ export class WeaponSystem {
       this.flashSprite.position.set(0, 0.062, -0.21); this.flashSprite.visible = false; this.flashSprite.renderOrder = 11;
       pistol.add(this.flashSprite);
     } catch (e) { console.warn('pistol_9mm.glb not found – pistol disabled', e); }
+
+    // Phase 7: pump shotgun (optional)
+    try {
+      const { scene: sg } = await this.loader.load('./models/shotgun_pump.glb');
+      sg.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = true; o.frustumCulled = false; o.renderOrder = 10; } });
+      this.shotgunModel = sg; this.pumpNode = sg.getObjectByName('Pump');
+      this.sg.add(sg);
+      if (this.flashSprite) {
+        this.sgFlash = new THREE.Mesh(this.flashSprite.geometry, this.flashSprite.material); this.sgFlash.scale.setScalar(2.2);
+        this.sgFlash.position.set(0, 0.058, -0.68); this.sgFlash.visible = false; this.sgFlash.renderOrder = 11; sg.add(this.sgFlash);
+      }
+    } catch (e) { console.warn('shotgun_pump.glb not found – shotgun disabled', e); }
+  }
+
+  // ---- Phase 7 ---------------------------------------------------------------------------
+  get hasShotgun() { return !!this.shotgunModel && !!this.game.inventory?.shotgun; }
+  get isGun() { return this.current === 'pistol' || this.current === 'shotgun'; }
+  /** shells you could still load from the stockpile */
+  get shellReserve() { return this.game.cheats?.infAmmo ? Infinity : Math.floor((this.game.resources.ammo ?? 0) / this.shellCost); }
+
+  /** ray hit against Plague Hearts etc. that is nearer than `limit` */
+  #extraHit(limit = Infinity) {
+    const meshes = this.extraTargets?.meshes?.() ?? [];
+    if (!meshes.length) return null;
+    const h = this._ray.intersectObjects(meshes, false)[0];
+    return h && h.distance < limit ? h : null;
+  }
+
+  fireShotgun() {
+    if (this.current !== 'shotgun' || this.game.dead || this.busy() || this.switchT > 0 || this.fireCd > 0 || this.pumpT > 0) return false;
+    if (this.shells <= 0) { this.onDry?.(); this.fireCd = 0.3; if (this.shellReserve > 0) this.reload(); else this.toast?.('No shells — each shell takes 3 Ammo'); return false; }
+    this.loadingShells = false; this.shellLoadT = 0;                          // firing interrupts loading
+    if (!this.game.cheats?.infAmmo) this.shells--;
+    this.fireCd = 0.2; this.pumpT = 0.75;
+    const cam = this.camera;
+    cam.getWorldPosition(this._org);
+    const fwd = new THREE.Vector3(); cam.getWorldDirection(fwd);
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion), up = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion);
+    const spread = THREE.MathUtils.lerp(0.085, 0.055, this.aimBlend);
+    const zmeshes = this.zombies.hitMeshes();
+    const perZombie = new Map(); let firstHit = null, extraDmg = 0;
+    for (let i = 0; i < this.pellets; i++) {
+      const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * spread;
+      this._dir.copy(fwd).addScaledVector(right, Math.cos(a) * r).addScaledVector(up, Math.sin(a) * r).normalize();
+      this._ray.set(this._org, this._dir); this._ray.far = 36;
+      const zh = this._ray.intersectObjects(zmeshes, false)[0];
+      const wh = this.world.length ? this._ray.intersectObjects(this.world, true)[0] : null;
+      const xh = this.#extraHit(Math.min(zh?.distance ?? Infinity, wh?.distance ?? Infinity));
+      const fall = (d) => THREE.MathUtils.clamp(1 - (d - 10) / 24, 0.25, 1);
+      if (xh) {
+        const flat = new THREE.Vector3(this._dir.x, 0, this._dir.z).normalize();
+        const dmg = this.pelletDamage * fall(xh.distance);
+        if (this.extraTargets.hitObject(xh.object, dmg, xh.point, flat, 'shotgun')) { extraDmg += dmg; firstHit ??= xh.point; continue; }
+      }
+      if (zh && (!wh || zh.distance <= wh.distance)) {
+        const z = this.zombies.zombieFromObject(zh.object); if (!z) continue;
+        const head = !!zh.object.userData.isHead;
+        const e = perZombie.get(z) ?? { dmg: 0, head: false, point: zh.point, n: 0 };
+        e.dmg += (head ? this.pelletHead : this.pelletDamage) * fall(zh.distance); e.head ||= head; e.n++;
+        perZombie.set(z, e); firstHit ??= zh.point;
+      } else if (wh && i % 3 === 0) {
+        const n = wh.face ? wh.face.normal.clone().transformDirection(wh.object.matrixWorld) : this._dir.clone().negate();
+        this.particles.sparkBurst(wh.point, n, 5); firstHit ??= wh.point;
+      }
+    }
+    const flat = new THREE.Vector3(fwd.x, 0, fwd.z).normalize();
+    for (const [z, e] of perZombie) {
+      this.zombies.damage(z, e.dmg, e.point, flat.clone().multiplyScalar(1 + e.n * 0.15), e.head);
+      this.particles.bloodBurst(e.point, flat, 14 + e.n * 4);
+      this.onHitZombie?.(z, e.head);
+    }
+    if (perZombie.size || extraDmg) this.hitStop = Math.max(this.hitStop, 0.06);
+    this.game.emitNoise(this.controller.position, this.shotgunNoise, { loudness: 1, source: 'gunshot' });
+    const kick = THREE.MathUtils.lerp(0.11, 0.075, this.aimBlend);
+    this.controller.pitch = Math.min(1.5, this.controller.pitch + kick);
+    this.controller.yaw += (Math.random() - 0.5) * kick * 0.5;
+    this.recoil = 1.6; this.flashT = 0.07; this.addShake(0.55);
+    if (this.sgFlash) { this.sgFlash.visible = true; this.sgFlash.rotation.z = Math.random() * 6.28; }
+    this.onShot?.(firstHit, 'shotgun');
+    this.onPump?.();
+    return true;
   }
 
   // ---- Phase 5: weapons ------------------------------------------------------------------
   get hasPistol() { return !!this.pistol; }
 
   /** LMB / Attack button: swing or fire depending on the weapon in hand */
-  primary() { return this.current === 'pistol' ? this.fire() : this.trySwing(); }
+  primary() { return this.current === 'pistol' ? this.fire() : this.current === 'shotgun' ? this.fireShotgun() : this.trySwing(); }
 
   switchTo(name) {
     if (name === this.current || this.switchT > 0 || this.swinging || this.reloadT > 0) return false;
     if (name === 'pistol' && !this.hasPistol) return false;
+    if (name === 'shotgun' && !this.hasShotgun) return false;
+    this.loadingShells = false;
     this.nextWeapon = name; this.switchT = 0.4; this.aiming = false;
     this.onSwap?.(name);
     return true;
   }
-  toggleWeapon() { return this.switchTo(this.current === 'pistol' ? 'crowbar' : 'pistol'); }
+  /** Swap button: crowbar → pistol → shotgun (whatever you have) */
+  toggleWeapon() {
+    const list = ['crowbar', ...(this.hasPistol ? ['pistol'] : []), ...(this.hasShotgun ? ['shotgun'] : [])];
+    return this.switchTo(list[(list.indexOf(this.current) + 1) % list.length]);
+  }
 
   get reserve() { return this.game.cheats?.infAmmo ? Infinity : this.game.resources.ammo ?? 0; }
 
   reload() {
+    if (this.current === 'shotgun') {   // Phase 7: thumb shells in one at a time
+      if (this.loadingShells || this.switchT > 0 || this.shells >= this.shellSize) return false;
+      if (this.shellReserve <= 0) { this.toast?.('No shells — each shell takes 3 Ammo'); return false; }
+      this.loadingShells = true; this.shellLoadT = 0.55; this.aiming = false;
+      return true;
+    }
     if (this.current !== 'pistol' || this.reloadT > 0 || this.switchT > 0 || this.mag >= this.magSize) return false;
     if (this.reserve <= 0) { this.toast?.('No 9mm ammo — scavenge crates (gas station!)'); return false; }
     this.reloadT = 1.35; this.aiming = false;
@@ -167,7 +270,9 @@ export class WeaponSystem {
     const zh = this._ray.intersectObjects(this.zombies.hitMeshes(), false)[0];
     const wh = this.world.length ? this._ray.intersectObjects(this.world, true)[0] : null;
     let hitPoint = null;
-    if (zh && (!wh || zh.distance <= wh.distance)) {
+    const xh = this.#extraHit(Math.min(zh?.distance ?? Infinity, wh?.distance ?? Infinity));   // Phase 7: plague hearts
+    if (xh && this.extraTargets.hitObject(xh.object, this.gunDamage, xh.point, new THREE.Vector3(this._dir.x, 0, this._dir.z).normalize(), 'pistol')) hitPoint = xh.point;
+    else if (zh && (!wh || zh.distance <= wh.distance)) {
       const z = this.zombies.zombieFromObject(zh.object);
       if (z) {
         const head = !!zh.object.userData.isHead;
@@ -204,12 +309,27 @@ export class WeaponSystem {
     if (this.switchT > 0) {
       const before = this.switchT; this.switchT = Math.max(0, this.switchT - dt);
       if (before > 0.2 && this.switchT <= 0.2) { this.current = this.nextWeapon; this.nextWeapon = null; }
-      lower = Math.sin(((0.4 - this.switchT) / 0.4) * Math.PI);
+      const t = (0.4 - this.switchT) / 0.4, k = t < 0.5 ? t * 2 : (1 - t) * 2;   // Phase 8: eased down / up, not a sine bob
+      lower = k * k * (3 - 2 * k);
     }
     this.swing.visible = this.current === 'crowbar';
     this.gun.visible = this.current === 'pistol' && this.hasPistol;
+    this.sg.visible = this.current === 'shotgun' && this.hasShotgun;
+    if (this.current === 'shotgun' && !this.hasShotgun && this.switchT <= 0) this.current = 'crowbar';   // lost it (new game / save)
+    // Phase 7: pump + shell loading
+    if (this.pumpT > 0) this.pumpT = Math.max(0, this.pumpT - dt);
+    if (this.loadingShells) {
+      this.shellLoadT -= dt;
+      if (this.shellLoadT <= 0) {
+        if (this.shells < this.shellSize && this.shellReserve > 0) {
+          if (!this.game.cheats?.infAmmo) this.game.addResource('ammo', -this.shellCost);
+          this.shells++; this.onShellIn?.(); this.shellLoadT = 0.48;
+        }
+        if (this.shells >= this.shellSize || this.shellReserve <= 0) { this.loadingShells = false; if (this.shells > 0) this.onPump?.(); }
+      }
+    }
     if (this.reloadT > 0) { this.reloadT -= dt; if (this.reloadT <= 0) { this.reloadT = 0; this.#finishReload(); } }
-    const wantAim = this.aiming && this.current === 'pistol' && this.reloadT <= 0 && this.switchT <= 0 && !c.sprinting;
+    const wantAim = this.aiming && this.isGun && this.reloadT <= 0 && !this.loadingShells && this.switchT <= 0 && !c.sprinting;
     this.aimBlend += ((wantAim ? 1 : 0) - this.aimBlend) * (1 - Math.exp(-14 * dt));
     c.baseFov = THREE.MathUtils.lerp(this.baseFov, this.baseFov - 20, this.aimBlend);
     c.sensitivity = this.baseSens * (1 - 0.45 * this.aimBlend);
@@ -223,21 +343,40 @@ export class WeaponSystem {
       THREE.MathUtils.lerp(hip[2], ads[2], A) - rp.z + 0.045 * this.recoil);
     this.gun.rotation.set(0.12 * this.recoil + 0.5 * rel, 0.04 * (1 - A), 0.6 * rel);
     if (this.slide) this.slide.position.z = 0.028 * Math.min(1, this.recoil * 1.6) + (this.mag === 0 && this.current === 'pistol' ? 0.028 : 0);
+    // Phase 7: shotgun pose (sight line at y ≈ 0.079 in model space), pump stroke, shell-loading tilt
+    if (this.shotgunModel) {
+      const load = this.loadingShells ? 1 : 0;
+      this._sgLoad = (this._sgLoad ?? 0) + (load - (this._sgLoad ?? 0)) * (1 - Math.exp(-10 * dt));
+      const L = this._sgLoad, sHip = [0.15, -0.2, -0.34], sAds = [0, -0.079, -0.22];
+      this.sg.position.set(
+        THREE.MathUtils.lerp(sHip[0], sAds[0], A) - rp.x - 0.04 * L,
+        THREE.MathUtils.lerp(sHip[1], sAds[1], A) - rp.y - 0.3 * lower - 0.05 * L + 0.02 * this.recoil,
+        THREE.MathUtils.lerp(sHip[2], sAds[2], A) - rp.z + 0.07 * this.recoil);
+      this.sg.rotation.set(0.1 * this.recoil + 0.25 * L, 0.05 * (1 - A), 0.5 * L);
+      const ph = this.pumpT > 0 ? 1 - this.pumpT / 0.75 : 0;
+      if (this.pumpNode) this.pumpNode.position.z = ph > 0.25 && ph < 0.9 ? Math.sin(((ph - 0.25) / 0.65) * Math.PI) * 0.085 : 0;
+    }
     this.swing.position.y -= 0.3 * lower;
+    // Phase 8: weapons tilt away and back as they're swapped
+    if (lower > 0) { this.sway.rotation.x += 0.5 * lower; this.sway.rotation.z -= 0.35 * lower; this.sway.position.x += 0.06 * lower; }
     // muzzle flash light
     if (this.flashT > 0) {
       this.flashT -= dt;
-      if (this.pistol) this.flash.position.copy(this.camera.worldToLocal(this.pistol.localToWorld(new THREE.Vector3(0, 0.062, -0.25))));
-      this.flash.intensity = Math.max(0, this.flashT / 0.06) * 60;
-      if (this.flashT <= 0 && this.flashSprite) this.flashSprite.visible = false;
+      const sgun = this.current === 'shotgun' && this.shotgunModel;
+      if (sgun) this.flash.position.copy(this.camera.worldToLocal(this.shotgunModel.localToWorld(new THREE.Vector3(0, 0.058, -0.75))));
+      else if (this.pistol) this.flash.position.copy(this.camera.worldToLocal(this.pistol.localToWorld(new THREE.Vector3(0, 0.062, -0.25))));
+      this.flash.intensity = Math.max(0, this.flashT / 0.06) * (sgun ? 110 : 60);
+      if (this.flashT <= 0) { if (this.flashSprite) this.flashSprite.visible = false; if (this.sgFlash) this.sgFlash.visible = false; }
     } else this.flash.intensity = 0;
   }
 
-  serialize() { return { current: this.current, mag: this.mag }; }
+  serialize() { return { current: this.current, mag: this.mag, shells: this.shells }; }
   restore(d) {
     if (!d) return;
     this.mag = Math.max(0, Math.min(this.magSize, d.mag ?? this.magSize));
+    this.shells = Math.max(0, Math.min(this.shellSize, d.shells ?? this.shellSize));
     if (d.current === 'pistol' && this.hasPistol) this.current = 'pistol';
+    if (d.current === 'shotgun' && this.hasShotgun) this.current = 'shotgun';
   }
 
   get swinging() { return this.state !== null; }
@@ -323,6 +462,10 @@ export class WeaponSystem {
     const zHits = this._ray.intersectObjects(this.zombies.hitMeshes(), false);
     const wHits = this.world.length ? this._ray.intersectObjects(this.world, true) : [];
     const zh = zHits[0], wh = wHits[0];
+    const xh = this.#extraHit(Math.min(zh?.distance ?? Infinity, wh?.distance ?? Infinity) + 0.05);   // Phase 7: plague hearts
+    if (xh && this.extraTargets.hitObject(xh.object, this.damage * 1.5 * dmgMul, xh.point, new THREE.Vector3(this._dir.x, 0, this._dir.z).normalize(), 'melee')) {
+      this.particles.bloodBurst(xh.point, this._dir, 30); this.hitStop = 0.08; this.addShake(0.6); this.onHitZombie?.(null, false); return;
+    }
     if (zh && (!wh || zh.distance <= wh.distance + 0.05)) {
       const z = this.zombies.zombieFromObject(zh.object);
       const head = !!zh.object.userData.isHead;

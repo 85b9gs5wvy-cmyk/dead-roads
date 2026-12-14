@@ -20,6 +20,13 @@ export const FACILITIES = {
   },
 };
 
+// Phase 7: Workshop crafting (carried gear → game.inventory)
+export const CRAFTS = {
+  molotov:     { name: 'Molotov Cocktail', desc: 'Throw (G) — burning patch, heavy damage over time', cost: { fuel: 1, materials: 1 } },
+  firecracker: { name: 'Firecrackers', desc: 'Throw (G) — pops for 8 s and pulls zombies to it', cost: { materials: 2 } },
+  toolkit:     { name: 'Vehicle Toolkit', desc: 'Hold E at the truck\'s hood to repair it to 100%', cost: { materials: 5 } },
+};
+
 export class BaseManager extends EventTarget {
   /**
    * @param {object} o
@@ -70,6 +77,31 @@ export class BaseManager extends EventTarget {
     this.levels[id]++;
     this.audio?.upgrade();
     this.dispatchEvent(new CustomEvent('upgraded', { detail: { id, level: this.levels[id] } }));
+    return { ok: true };
+  }
+
+  // ---- Phase 7: crafting -----------------------------------------------------------------
+  craftCost(id) {
+    const c = { ...(CRAFTS[id]?.cost ?? {}) };
+    if (id === 'toolkit') c.materials = Math.max(3, c.materials - this.levels.workshop);   // a better Workshop wastes less
+    return c;
+  }
+
+  canCraft(id) {
+    const inv = this.game.inventory ?? {}, cap = this.game.constructor.ITEM_CAP?.[id] ?? 99;
+    if (!CRAFTS[id]) return { ok: false, why: '' };
+    if (!this.atBase) return { ok: false, why: 'Only at the safehouse Workshop' };
+    if ((inv[id] ?? 0) >= cap) return { ok: false, why: `You can carry ${cap}` };
+    for (const [k, n] of Object.entries(this.craftCost(id))) if ((this.game.resources[k] ?? 0) < n) return { ok: false, why: `Needs ${n} ${k[0].toUpperCase() + k.slice(1)}` };
+    return { ok: true };
+  }
+
+  craft(id) {
+    const ok = this.canCraft(id); if (!ok.ok) return ok;
+    for (const [k, n] of Object.entries(this.craftCost(id))) this.game.addResource(k, -n);
+    this.game.addItem(id, 1);
+    this.audio?.upgrade();
+    this.dispatchEvent(new CustomEvent('crafted', { detail: id }));
     return { ok: true };
   }
 
