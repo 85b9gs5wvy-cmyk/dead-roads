@@ -97,7 +97,8 @@ export class LandmarkLoader {
       if (this.world) { const i = this.world.indexOf(it.root); if (i >= 0) this.world.splice(i, 1); }
       it.root = null;
     }
-    this.loader.release?.(it.url);                   // GPU geometry + textures freed; the next visit re-downloads
+    // GPU geometry + textures freed – unless downtown uses the model too (keep), or another streamed building still holds it (v2.0)
+    if (!it.keep && !this.items.some((o) => o !== it && o.url === it.url && (o.state === 'in' || o.state === 'loading'))) this.loader.release?.(it.url);
     this.#proxy(it, true);
     this.onUnloaded?.(it.id);
   }

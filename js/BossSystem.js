@@ -12,6 +12,10 @@ const ROUTES = {
     patrol: [[-3, 72], [-3, 138], [-3, 206], [-58, 210], [-60, 140], [-58, 72]] },
   heart:  { name: 'Juggernaut', where: 'the far-south Plague Heart', spawn: [18, -183],
     patrol: [[13, -182], [23, -182], [23, -196], [13, -196]] },
+  creek:  { name: 'Juggernaut', where: 'the Pine Creek Plague Heart', spawn: [-30, 742], always: true,   // v1.7
+    patrol: [[-40, 742], [-20, 742], [-20, 760], [-40, 760]] },
+  oak:    { name: 'Juggernaut', where: 'Oakridge', spawn: [-300, 150], always: true,   // v2.0: walks the town, the log yard and back
+    patrol: [[-300, 168], [-300, 132], [-340, 140], [-363, 120], [-363, 160], [-330, 176]] },
 };
 const LOOT = { ammo: 24, meds: 3, materials: 10 };
 
@@ -57,7 +61,8 @@ export class BossSystem extends EventTarget {
 
   /** spawn the bosses that are still alive (call once the world is built; `count` 1 or 2) */
   async init(count = 2) {
-    const ids = Object.keys(ROUTES).slice(0, Math.max(1, Math.min(2, count)));
+    const base = Object.keys(ROUTES).filter((k) => !ROUTES[k].always);
+    const ids = [...base.slice(0, Math.max(1, Math.min(2, count))), ...Object.keys(ROUTES).filter((k) => ROUTES[k].always)];
     const saved = this.saved ?? {};
     for (const id of ids) {
       const r = ROUTES[id], s = saved[id];

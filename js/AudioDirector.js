@@ -142,7 +142,20 @@ export class AudioDirector {
     // ambience: night makes the drone louder and events more frequent
     this.droneGain.gain.setTargetAtTime(0.025 + 0.06 * this.night, t, 1.5);
     this.windGain.gain.setTargetAtTime(0.10 + 0.05 * this.night, t, 2);
-    const busy = 1 + this.night * 1.5;
+    const C = this.country ?? 0;   // v1.8: 0 in town, 1 out on Route 9 / the farm / the woods
+    if (C > 0.01 && !this.countryBed) this.#countryBed();
+    if (this.countryBed) {
+      const B = this.countryBed;
+      B.wind.gain.setTargetAtTime(0.16 * C * (1 + 0.4 * this.night), t, 1.5);
+      B.crickets.gain.setTargetAtTime(0.05 * C * Math.max(0, this.night - 0.25) / 0.75, t, 2);
+      B.birds = C * (1 - this.night);
+      if (t > (this._nextOwl ?? 0)) { if (C > 0.5 && this.night > 0.5) this.#owl(); this._nextOwl = t + rand(18, 40); }
+      if (t > (this._nextBird ?? 0)) { if (B.birds > 0.5) this.#bird(); this._nextBird = t + rand(4, 11); }
+      if (t > (this._nextCoyote ?? 0)) { if (C > 0.5 && this.night > 0.6) this.#coyote(); this._nextCoyote = t + rand(50, 110); }
+    }
+    this.droneGain.gain.setTargetAtTime((0.025 + 0.06 * this.night) * (1 - 0.6 * C), t, 1.5);
+    const busy = (1 + this.night * 1.5) * (1 - 0.7 * C);   // fewer city groans / sirens out in the fields
+    if (busy < 0.4) { this._nextGroan = Math.max(this._nextGroan, t + 5); this._nextSiren = Math.max(this._nextSiren ?? 0, t + 20); }
     if (t > this._nextGroan) { this.#metalGroan(); this._nextGroan = t + rand(9, 22) / busy; }
     if (t > this._nextCreak) { this.#creak(); this._nextCreak = t + rand(8, 20) / busy; }
     if (t > this._nextHowl) { if (this.night > 0.4) this.#distantHowl(); this._nextHowl = t + rand(20, 45); }
@@ -242,6 +255,12 @@ export class AudioDirector {
     bp.frequency.setValueAtTime(500, t); bp.frequency.exponentialRampToValueAtTime(2600, t + 0.14); bp.frequency.exponentialRampToValueAtTime(700, t + 0.3);
     const g = ctx.createGain(); this.#env(g.gain, t, 0.06, 0.35, 0.26);
     src.connect(bp).connect(g).connect(this.sfxBus); src.start(t); src.stop(t + 0.4);
+    // v1.8: the iron's body – a low "vwoom" sweeping past the ear, panned left→right
+    const b = this.#src(this.brown), lp = ctx.createBiquadFilter(); lp.type = 'bandpass'; lp.Q.value = 1.2;
+    lp.frequency.setValueAtTime(180, t); lp.frequency.exponentialRampToValueAtTime(520, t + 0.12); lp.frequency.exponentialRampToValueAtTime(160, t + 0.3);
+    const bg = ctx.createGain(); this.#env(bg.gain, t + 0.02, 0.08, 0.5, 0.22); const pn = ctx.createStereoPanner();
+    pn.pan.setValueAtTime(-0.6, t); pn.pan.linearRampToValueAtTime(0.6, t + 0.3);
+    b.connect(lp).connect(bg).connect(pn).connect(this.sfxBus); b.start(t, Math.random() * 3); b.stop(t + 0.45);
   }
 
   hitFlesh(head = false) {
@@ -250,7 +269,12 @@ export class AudioDirector {
     const g = ctx.createGain(); this.#env(g.gain, t, 0.003, 0.9, 0.22); o.connect(g).connect(this.sfxBus); o.start(t); o.stop(t + 0.3);
     this.#noiseHit(this.sfxBus, t, 0.22, 'lowpass', head ? 1400 : 900, 0.55);
     this.#noiseHit(this.sfxBus, t + 0.03, 0.15, 'bandpass', 2400, 0.12);   // wet crunch
+    // v1.8: a bone crack (two very fast clicks) and – on a melee blow – the crowbar's dull ring
+    this.#tick(head ? 2100 : 1700, 0.012, 0.5, 0.006); this.#tick(head ? 1500 : 1250, 0.016, 0.35, 0.02);
+    if (this._melee) { this.#ring(rand(820, 900), 0.22, 0.05, 0.004); this.#ring(rand(2100, 2300), 0.12, 0.025, 0.004); this._melee = false; }
   }
+  /** v1.8: call right before hitFlesh() for a crowbar blow so it rings */
+  meleeImpact() { this._melee = true; }
 
   clang() {
     if (!this.ready) return; const ctx = this.ctx, t = ctx.currentTime;
@@ -314,6 +338,20 @@ export class AudioDirector {
     if (!this.ready) return;
     if (this.#sample('gunshot', { gain: 1.1 })) { this.#sample('gunshot', { dest: this.street, gain: 0.5 }); return; }
     this.#gun(1, false);
+    this.#pistolExtras();
+  }
+  /** v1.8: the 9mm's own character – slide cycling and a casing bouncing off the asphalt */
+  #pistolExtras() {
+    const t = this.ctx.currentTime;
+    this.#noiseHit(this.sfxBus, t, 0.012, 'highpass', 6500, 0.55);                 // supersonic snap on top
+    this.#noiseHit(this.sfxBus, t + 0.045, 0.035, 'bandpass', 3100, 0.22);         // slide back
+    this.#noiseHit(this.sfxBus, t + 0.075, 0.03, 'bandpass', 2300, 0.18);          // slide home
+    for (const [d, f, a] of [[0.34, 7200, 0.07], [0.41, 6100, 0.05], [0.47, 6800, 0.035], [0.52, 5900, 0.02]]) this.#ring(f * rand(0.96, 1.04), 0.06, a, d);   // brass
+  }
+  /** short sine ping (casings, metal) */
+  #ring(freq, dur, peak, delay = 0) {
+    const ctx = this.ctx, t = ctx.currentTime + delay, o = ctx.createOscillator(); o.type = 'sine'; o.frequency.value = freq;
+    const g = ctx.createGain(); this.#env(g.gain, t, 0.001, peak, dur); o.connect(g).connect(this.sfxBus); o.start(t); o.stop(t + dur + 0.05);
   }
   dryFire() { if (this.#sample('dry_fire')) return; this.#tick(3200, 0.015, 0.35); }
 
@@ -360,6 +398,13 @@ export class AudioDirector {
     if (!this.ready) return;
     if (this.#sample('shotgun', { gain: 1.15 })) { this.#sample('shotgun', { dest: this.street, gain: 0.6 }); return; }
     this.#gun(1, true);
+    // v1.8: a second, deeper boom and the pellet spray tearing the air, then the hull hitting the ground
+    const ctx = this.ctx, t = ctx.currentTime;
+    const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(78, t + 0.012); o.frequency.exponentialRampToValueAtTime(24, t + 0.42);
+    const g = ctx.createGain(); this.#env(g.gain, t + 0.012, 0.004, 1.2, 0.45); const sat = this.#shaper(4); o.connect(g).connect(sat).connect(this.sfxBus); o.start(t); o.stop(t + 0.6);
+    const sp = this.#src(this.white), hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.setValueAtTime(5200, t); hp.frequency.exponentialRampToValueAtTime(1800, t + 0.25);
+    const sg = ctx.createGain(); this.#env(sg.gain, t + 0.01, 0.002, 0.32, 0.24); sp.connect(hp).connect(sg).connect(this.sfxBus); sp.start(t, Math.random()); sp.stop(t + 0.4);
+    this.#noiseHit(this.sfxBus, t + 0.62, 0.05, 'lowpass', 900, 0.12); this.#ring(1350, 0.05, 0.02, 0.63);   // plastic hull, brass base
   }
   /** pump: ka-chunk */
   pump(delay = 0.08) {
@@ -426,6 +471,10 @@ export class AudioDirector {
     const g = ctx.createGain(); this.#env(g.gain, t, 0.008, 0.95 * k * k, 0.45); o.connect(g).connect(this.sfxBus); o.start(t); o.stop(t + 0.5);
     this.#noiseHit(this.sfxBus, t, 0.22, 'lowpass', 260, 0.7 * k);
     this.#noiseHit(this.sfxBus, t + 0.02, 0.12, 'bandpass', rand(900, 1500), 0.12 * k);
+    // v1.8: the ground answers – a sub-octave boom into the reverb and loose debris rattling after it
+    const ctx2 = this.ctx, o2 = ctx2.createOscillator(); o2.frequency.setValueAtTime(34, t); o2.frequency.exponentialRampToValueAtTime(18, t + 0.5);
+    const g2 = ctx2.createGain(); this.#env(g2.gain, t, 0.01, 0.8 * k, 0.55); const sat = this.#shaper(2); o2.connect(g2).connect(sat); sat.connect(this.sfxBus); sat.connect(this.reverb); o2.start(t); o2.stop(t + 0.7);
+    if (k > 0.35) for (let i = 0; i < 4; i++) this.#noiseHit(this.sfxBus, t + 0.09 + i * rand(0.03, 0.06), 0.03, 'bandpass', rand(2500, 4200), 0.05 * k);
   }
   /** Juggernaut bellow when it charges a noise (dying = the death groan) */
   juggernautRoar(distance = 0.4, dying = false) {
@@ -439,6 +488,14 @@ export class AudioDirector {
       o.start(t); lfo.start(t); o.stop(t + d + 0.1); lfo.stop(t + d + 0.1);
     }
     this.#noiseHit(this.sfxBus, t, d * 0.8, 'bandpass', 420, 0.5 * k);
+    // v1.8: a wet, rattling growl under the bellow and a chest-deep pulse at the start
+    const gr = this.#src(this.brown), gb = ctx.createBiquadFilter(); gb.type = 'bandpass'; gb.frequency.value = 230; gb.Q.value = 1.4;
+    const gm = ctx.createGain(); gm.gain.value = 0; const am = ctx.createOscillator(); am.type = 'square'; am.frequency.value = rand(24, 32);
+    const ad = ctx.createGain(); ad.gain.value = 0.6 * k; am.connect(ad).connect(gm.gain);
+    const ge = ctx.createGain(); this.#env(ge.gain, t, 0.15, 1, d * 0.9);
+    gr.connect(gb).connect(gm).connect(ge).connect(this.sfxBus); gr.start(t, Math.random() * 3); am.start(t); gr.stop(t + d + 0.1); am.stop(t + d + 0.1);
+    const sub = ctx.createOscillator(); sub.frequency.setValueAtTime(40, t); sub.frequency.exponentialRampToValueAtTime(28, t + 0.8);
+    const sg = ctx.createGain(); this.#env(sg.gain, t, 0.05, 0.7 * k, 0.8); sub.connect(sg).connect(this.sfxBus); sub.start(t); sub.stop(t + 1);
   }
   /** a zombie clawing at a barricaded window (frac = how much is left; metal rings) */
   windowBash(distance = 0.3, frac = 1, metal = false) {
@@ -456,8 +513,13 @@ export class AudioDirector {
   /** silent takedown: a muffled crunch only you hear */
   takedown() {
     if (!this.ready) return; const t = this.ctx.currentTime;
-    this.#noiseHit(this.sfxBus, t, 0.12, 'lowpass', 700, 0.45);
-    this.#noiseHit(this.sfxBus, t + 0.05, 0.08, 'bandpass', 2400, 0.12);
+    this.#noiseHit(this.sfxBus, t, 0.18, 'bandpass', 1100, 0.14);               // v1.8: grab – cloth and a scuffle
+    this.#noiseHit(this.sfxBus, t + 0.16, 0.12, 'lowpass', 700, 0.45);           // the blow, muffled
+    this.#tick(1900, 0.01, 0.6, 0.19); this.#tick(1400, 0.014, 0.45, 0.205); this.#tick(2300, 0.008, 0.3, 0.215);   // neck snap
+    const ctx = this.ctx, o = ctx.createOscillator(); o.frequency.setValueAtTime(70, t + 0.55); o.frequency.exponentialRampToValueAtTime(34, t + 0.8);
+    const g = ctx.createGain(); this.#env(g.gain, t + 0.55, 0.01, 0.55, 0.3); o.connect(g).connect(this.sfxBus); o.start(t + 0.5); o.stop(t + 0.95);   // body slumps
+    this.#noiseHit(this.sfxBus, t + 0.56, 0.2, 'lowpass', 400, 0.3);
+    this.#noiseHit(this.sfxBus, t + 0.9, 0.35, 'bandpass', 1500, 0.05);          // your held breath, out
   }
   /** crouch / stand: cloth rustle */
   crouch(down = true) { if (!this.ready) return; this.#noiseHit(this.sfxBus, this.ctx.currentTime, down ? 0.22 : 0.16, 'bandpass', down ? 900 : 1300, 0.12); }
@@ -567,8 +629,13 @@ export class AudioDirector {
     const rtd = ctx.createGain(); rtd.gain.value = 0.5; const ramp = ctx.createGain(); ramp.gain.value = 0.5; rtrem.connect(rtd).connect(ramp.gain);
     rt.connect(rb).connect(ramp).connect(rg).connect(g);
     lp.connect(g);
-    for (const n of [fire, fire2, sub, ex, rt, rtrem]) n.start(t);
-    this.engine = { fire, fire2, sub, ex, rt, rtrem, lp, exb, rg, g };
+    // v1.8: gearbox whine (rises with road speed) and intake roar (opens up under throttle)
+    const wh = ctx.createOscillator(); wh.type = 'triangle'; wh.frequency.value = 180; const whg = ctx.createGain(); whg.gain.value = 0;
+    const whf = ctx.createBiquadFilter(); whf.type = 'bandpass'; whf.frequency.value = 900; whf.Q.value = 4; wh.connect(whf).connect(whg).connect(g);
+    const ir = this.#src(this.white, true), irb = ctx.createBiquadFilter(); irb.type = 'bandpass'; irb.frequency.value = 600; irb.Q.value = 1.1;
+    const irg = ctx.createGain(); irg.gain.value = 0; ir.connect(irb).connect(irg).connect(g);
+    for (const n of [fire, fire2, sub, ex, rt, rtrem, wh, ir]) n.start(t);
+    this.engine = { fire, fire2, sub, ex, rt, rtrem, lp, exb, rg, g, wh, whg, ir, irb, irg, lastThr: 0 };
   }
   engineUpdate(rpm, throttle) {
     const e = this.engine; if (!e) return;
@@ -581,6 +648,12 @@ export class AudioDirector {
     e.exb.frequency.setTargetAtTime(160 + rpm * 420, t, 0.1);
     e.rg.gain.setTargetAtTime(throttle * (0.04 + 0.1 * rpm), t, 0.06);
     e.g.gain.setTargetAtTime(0.09 + 0.07 * throttle + 0.05 * rpm, t, 0.09);
+    if (e.wh) {   // v1.8
+      e.wh.frequency.setTargetAtTime(140 + rpm * 1100, t, 0.12); e.whg.gain.setTargetAtTime(0.05 * rpm * (0.4 + 0.6 * throttle), t, 0.15);
+      e.irb.frequency.setTargetAtTime(420 + rpm * 1300, t, 0.1); e.irg.gain.setTargetAtTime(throttle * (0.05 + 0.12 * rpm), t, 0.06);
+      if (throttle > 0.8 && e.lastThr < 0.3 && rpm < 0.5) this.#noiseHit(this.sfxBus, t, 0.35, 'lowpass', 300, 0.25);   // stab of the pedal: a bark from the exhaust
+      e.lastThr = throttle;
+    }
   }
   engineStop() {
     const e = this.engine; if (!e) return; this.engine = null;
@@ -588,7 +661,7 @@ export class AudioDirector {
     e.g.gain.setTargetAtTime(0.0001, t, 0.18);
     if (e.sample) { e.sample.stop(t + 1); return; }
     e.fire.frequency.setTargetAtTime(12, t, 0.25); e.fire2.frequency.setTargetAtTime(11, t, 0.25);   // winds down
-    for (const o of [e.fire, e.fire2, e.sub, e.ex, e.rt, e.rtrem]) o.stop(t + 1.2);
+    for (const o of [e.fire, e.fire2, e.sub, e.ex, e.rt, e.rtrem, e.wh, e.ir].filter(Boolean)) o.stop(t + 1.2);
     this.setSkid(0);
   }
 
@@ -902,6 +975,53 @@ export class AudioDirector {
     if (!this.ready) return; const ctx = this.ctx, t = ctx.currentTime + delay;
     const o = ctx.createOscillator(); o.type = 'square'; o.frequency.value = freq;
     const g = ctx.createGain(); this.#env(g.gain, t, 0.001, peak * 0.3, dur); o.connect(g).connect(this.sfxBus); o.start(t); o.stop(t + dur + 0.05);
+  }
+
+  // ---- v1.8 countryside: open wind through grass and pines, crickets at night, owls, birds by day, a far coyote
+  #countryBed() {
+    const ctx = this.ctx, t = ctx.currentTime;
+    const wind = ctx.createGain(); wind.gain.value = 0; wind.connect(this.ambBus);
+    for (const [f, q, pan, rate] of [[260, 0.6, -0.7, 0.04], [620, 0.9, 0.7, 0.061], [1800, 2.2, 0, 0.09]]) {
+      const s = this.#src(this.brown, true), bp = ctx.createBiquadFilter(); bp.type = 'bandpass'; bp.frequency.value = f; bp.Q.value = q;
+      const lfo = ctx.createOscillator(); lfo.frequency.value = rate; const ld = ctx.createGain(); ld.gain.value = f * 0.5; lfo.connect(ld).connect(bp.frequency);
+      const g = ctx.createGain(); g.gain.value = 0.5; const gl = ctx.createOscillator(); gl.frequency.value = rate * 0.6; const gd = ctx.createGain(); gd.gain.value = 0.45; gl.connect(gd).connect(g.gain);
+      const p = ctx.createStereoPanner(); p.pan.value = pan;
+      s.connect(bp).connect(g).connect(p).connect(wind); s.start(t, Math.random() * 5); lfo.start(t); gl.start(t);
+    }
+    // crickets: a 4.6 kHz carrier chopped into chirps (fast AM inside a slow AM), two of them out of step
+    const crickets = ctx.createGain(); crickets.gain.value = 0; crickets.connect(this.ambBus);
+    for (const [f, chirp, pulse, pan] of [[4600, 2.2, 32, -0.5], [4380, 1.7, 28, 0.6]]) {
+      const o = ctx.createOscillator(); o.frequency.value = f;
+      const a = ctx.createGain(); a.gain.value = 0; const p1 = ctx.createOscillator(); p1.type = 'square'; p1.frequency.value = pulse; const p1g = ctx.createGain(); p1g.gain.value = 0.5; p1.connect(p1g).connect(a.gain);
+      const b = ctx.createGain(); b.gain.value = 0; const c1 = ctx.createOscillator(); c1.type = 'square'; c1.frequency.value = chirp; const c1g = ctx.createGain(); c1g.gain.value = 0.5; c1.connect(c1g).connect(b.gain);
+      const p = ctx.createStereoPanner(); p.pan.value = pan;
+      o.connect(a).connect(b).connect(p).connect(crickets); for (const n of [o, p1, c1]) n.start(t + Math.random());
+    }
+    this.countryBed = { wind, crickets, birds: 0 };
+  }
+  #owl() {   // hoo… hoo-hoo
+    const ctx = this.ctx, t0 = ctx.currentTime, pan = ctx.createStereoPanner(); pan.pan.value = rand(-0.9, 0.9); pan.connect(this.ambBus);
+    const w = ctx.createGain(); w.gain.value = 0.5; pan.connect(w).connect(this.reverb);
+    for (const [d, len] of [[0, 0.45], [0.7, 0.18], [0.95, 0.5]]) {
+      const t = t0 + d, o = ctx.createOscillator(); o.frequency.setValueAtTime(390, t); o.frequency.linearRampToValueAtTime(370, t + len);
+      const g = ctx.createGain(); this.#env(g.gain, t, 0.06, 0.05, len); o.connect(g).connect(pan); o.start(t); o.stop(t + len + 0.1);
+    }
+  }
+  #bird() {   // a short sparrow-ish trill
+    const ctx = this.ctx, t0 = ctx.currentTime, pan = ctx.createStereoPanner(); pan.pan.value = rand(-1, 1); pan.connect(this.ambBus);
+    const n = 3 + Math.floor(Math.random() * 5), f0 = rand(2800, 4200);
+    for (let i = 0; i < n; i++) {
+      const t = t0 + i * 0.075, o = ctx.createOscillator(); o.frequency.setValueAtTime(f0 * rand(0.9, 1.1), t); o.frequency.exponentialRampToValueAtTime(f0 * rand(1.2, 1.5), t + 0.05);
+      const g = ctx.createGain(); this.#env(g.gain, t, 0.005, 0.018, 0.05); o.connect(g).connect(pan); o.start(t); o.stop(t + 0.08);
+    }
+  }
+  #coyote() {   // a far, wavering yip-howl, mostly reverb
+    const ctx = this.ctx, t = ctx.currentTime, o = ctx.createOscillator(); o.type = 'triangle';
+    o.frequency.setValueAtTime(520, t); o.frequency.linearRampToValueAtTime(880, t + 0.6); o.frequency.linearRampToValueAtTime(760, t + 1.6); o.frequency.exponentialRampToValueAtTime(420, t + 2.4);
+    const vib = ctx.createOscillator(); vib.frequency.value = 6; const vd = ctx.createGain(); vd.gain.value = 18; vib.connect(vd).connect(o.frequency);
+    const g = ctx.createGain(); this.#env(g.gain, t, 0.3, 0.012, 2.2); const pan = ctx.createStereoPanner(); pan.pan.value = rand(-1, 1);
+    o.connect(g).connect(pan); pan.connect(this.reverb); const d = ctx.createGain(); d.gain.value = 0.3; pan.connect(d).connect(this.ambBus);
+    o.start(t); vib.start(t); o.stop(t + 2.6); vib.stop(t + 2.6);
   }
 
   #ambience() {

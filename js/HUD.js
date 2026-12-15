@@ -413,6 +413,19 @@ export class HUD {
           F.tower.built ? fbtn('guard', F.tower.guard ? 'Change guard' : 'Post a guard', F.tower.candidates > 0, F.tower.candidates ? '' : 'Nobody is resting at the safehouse') : fbtn('tower', `Build · ${F.tower.cost} mats`, F.atBase && mats >= F.tower.cost, away),
           'A survivor posted up top shoots anything coming at the house out to 32 m — sieges included')}`;
     })();
+    // v1.7: relocating home
+    const HB = m.home, homeHtml = !HB ? '' : `<h4>Home base · ${HB.name}</h4>${HB.options.map((o) => `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">${o.name}</div><div class="tr">${o.current ? 'Home' : `${o.materials} mats · ${o.survivors}+ survivors`}</div></div>
+      ${o.current ? '' : `<button class="p3-btn" data-home="${o.id}" ${o.ok ? '' : 'disabled'} title="${o.why ?? ''}">Move here</button>`}</div>
+      <div class="td">${o.desc}${!o.current && !o.ok ? ` · <span class="warn">${o.why}</span>` : ''}</div></div>`).join('')}
+      <div class="p3-note">The locker, sieges and respawns move with you. Stockpile and facility levels come along; fortifications stay on the safehouse.</div>`;
+    // v1.8: personal quests + morale
+    const Q = m.quest, questHtml = !Q ? '' : `<h4>Morale &amp; personal quests</h4>
+      <div class="p3-stock"><div>Morale<b class="${Q.morale <= 30 ? 'warn' : ''}">${Q.morale}</b></div><div>Influence<b>${Q.influence}</b></div><div>Quests done<b>${Q.done}</b></div></div>
+      ${Q.active ? `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">★ ${Q.active.giver}</div><div class="tr">${Q.active.title}${Q.active.kind === 'clear' ? ` · ${Q.active.have}/${Q.active.need}` : ''}</div></div>
+        <button class="p3-btn" data-quest="abandon" title="Morale drops">Give up</button></div><div class="td">“${Q.active.text}” · Reward: +${Q.active.reward.morale} Morale, +${Q.active.reward.influence} Influence, +${Q.active.reward.materials} Materials</div></div>`
+      : Q.givers.length ? `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">Talk to someone</div><div class="tr">One personal quest at a time</div></div><span class="p6-btns">${Q.givers.map((g) => `<button class="p3-btn" data-quest="talk:${g.i}">${g.name}</button>`).join('')}</span></div>
+        <div class="td">Survivors resting at base sometimes need something done. Helping them lifts everyone's morale — high morale helps people recover overnight.</div></div>`
+      : '<div class="p3-note">Nobody is resting at base right now. People may also radio in with requests.</div>'}`;
     const short = m.resources.food < m.forecast.food || m.resources.materials < m.forecast.materials;
     this.menuEl.innerHTML = `<div class="p3-panel">
       <h2>Community &amp; Base <small>Day ${m.day} · ${m.atBase ? 'at the safehouse' : 'away from the safehouse'}</small></h2>
@@ -424,6 +437,8 @@ export class HUD {
         <div class="p3-stock"><div>Food<b>${m.resources.food}</b></div><div>Meds<b>${m.resources.meds}</b></div><div>Materials<b>${m.resources.materials}</b></div><div>Crowbar<b>${Math.round(m.durability)}%</b></div></div>
         <h4>Facilities</h4>${facs}
         ${fortHtml}
+        ${questHtml}
+        ${homeHtml}
         ${m.crafts ? `<h4>Workshop · crafting</h4>${Object.entries(m.crafts).map(([id, c]) => { const ok = m.canCraft(id), cost = m.craftCost(id), have = m.inventory?.[id] ?? 0;
           return `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">${c.name}</div><div class="tr">Carrying ${have}</div></div>
           <button class="p3-btn" data-craft="${id}" ${ok.ok ? '' : 'disabled'} title="${ok.why ?? ''}">Craft · ${Object.entries(cost).map(([k, n]) => `${n} ${k === 'materials' ? 'mats' : k}`).join(' + ')}</button></div>
@@ -437,6 +452,8 @@ export class HUD {
     this.menuEl.querySelectorAll('[data-switch]').forEach((b) => b.addEventListener('click', () => h.onSwitch(+b.dataset.switch)));
     this.menuEl.querySelectorAll('[data-up]').forEach((b) => b.addEventListener('click', () => h.onUpgrade(b.dataset.up)));
     this.menuEl.querySelectorAll('[data-craft]').forEach((b) => b.addEventListener('click', () => h.onCraft?.(b.dataset.craft)));
+    this.menuEl.querySelectorAll('[data-quest]').forEach((b) => b.addEventListener('click', () => h.onQuest?.(b.dataset.quest)));   // v1.8
+    this.menuEl.querySelectorAll('[data-home]').forEach((b) => b.addEventListener('click', () => h.onHome?.(b.dataset.home)));   // v1.7
     this.menuEl.querySelectorAll('[data-fort]').forEach((b) => b.addEventListener('click', () => h.onFort?.(b.dataset.fort)));   // v1.6
     this.menuEl.querySelectorAll('[data-enlist]').forEach((b) => b.addEventListener('click', () => h.onEnlist?.(+b.dataset.enlist)));
     this.menuEl.querySelectorAll('[data-dismiss]').forEach((b) => b.addEventListener('click', () => h.onDismiss?.()));

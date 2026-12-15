@@ -89,6 +89,12 @@ export class RadioSystem extends EventTarget {
 
   // ------------------------------------------------------------------ starting calls
   async trigger(type = null) {
+    // v1.8: some calls are a community member radioing in with a personal request (QuestSystem)
+    if (type === 'quest' || (!type && this.questHook?.canOffer() && Math.random() < 0.35)) {
+      this.timer = CALL.min + Math.random() * (CALL.max - CALL.min);
+      if (this.questHook?.offerByRadio()) return 'quest';
+      if (type === 'quest') return null;
+    }
     if (this.ev) this.#end(true);
     type ??= this.count % 3 === 1 ? 'trader' : (Math.random() < 0.6 ? 'distress' : 'trader');
     this.count++;

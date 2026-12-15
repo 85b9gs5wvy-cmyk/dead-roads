@@ -49,6 +49,7 @@ export class Countryside {
     this.#lookout();
     this.#fields();
     this.#woods();
+    await this.#town();
     await this.#crates();
     return this;
   }
@@ -102,7 +103,7 @@ export class Countryside {
 
   // ------------------------------------------------------------------------ Route 9
   #highway() {
-    const H = CITY.HIGHWAY, Z0 = H.z0, Z1 = CITY.COUNTRY.z1 - 1;
+    const H = CITY.HIGHWAY, Z0 = H.z0, Z1 = H.z1 - 1;
     const roadMat = this.scene.getObjectByName('Road')?.material ?? new THREE.MeshStandardMaterial({ color: 0x3a3a3a, roughness: 0.9 });
     const gravel = new THREE.MeshStandardMaterial({ map: this.env?.tex?.dirt?.map ?? null, color: 0x9a9080, roughness: 1 });
     const paint = (c) => new THREE.MeshBasicMaterial({ color: c, fog: true, polygonOffset: true, polygonOffsetFactor: -2 });
@@ -141,7 +142,7 @@ export class Countryside {
       [new THREE.BoxGeometry(2.2, 0.14, 0.14).translate(0, 8.4, 0), C3(0x3e3226)],
       ...[-0.9, 0, 0.9].map((x) => [new THREE.CylinderGeometry(0.05, 0.05, 0.2, 5).translate(x, 8.6, 0), C3(0x6f8a7a)]),
     ]);
-    for (let z = CITY.HIGHWAY.z0 + 14; z < CITY.COUNTRY.z1 - 10; z += 38) {
+    for (let z = CITY.HIGHWAY.z0 + 14; z < CITY.HIGHWAY.z1 - 10; z += 38) {
       const [tx, tz] = this.#tangent(z), o = H.half + H.shoulder + 2.6, x = CITY.highwayX(z) + tz * o, zz = z - tx * o;
       const y = this.heightAt(x, zz), ry = Math.atan2(tx, tz) + Math.PI / 2;
       pts.push({ m: M(x, y, zz, ry), top: [x, y + 8.65, zz], ry }); this.#collider(x, y + 3, zz, 0.35, 6, 0.35);
@@ -313,6 +314,57 @@ export class Countryside {
     const log = new THREE.CylinderGeometry(0.28, 0.32, 1, 8);
     this.#cells(logs, log, new THREE.MeshStandardMaterial({ color: 0x4a3a2a, roughness: 0.95 }), 'FallenLog', { cast });
     this.treeCount = pines.length + leaves.length;
+  }
+
+  // ------------------------------------------------------------------------ Pine Creek
+  async #town() {
+    const P = CITY.PINE_CREEK, S = CITY.CREEK_ST, W = CITY.TOWN_WALK, H = CITY.HIGHWAY, y = this.townY ?? this.heightAt(0, 700);
+    const grp = new THREE.Group(); grp.name = 'PineCreek';
+    const roadMat = this.scene.getObjectByName('Road')?.material ?? new THREE.MeshStandardMaterial({ color: 0x3a3a3a, roughness: 0.9 });
+    const walk = new THREE.MeshStandardMaterial({ color: 0x9c968a, roughness: 0.95 });
+    const box = (mat, x0, x1, y0, y1, z0, z1) => { const m = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, y1 - y0, z1 - z0), mat); m.position.set((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2); m.receiveShadow = true; grp.add(m); return m; };
+    box(roadMat, S.x0, S.x1, y - 0.2, y + 0.03, S.z - S.half, S.z + S.half).name = 'CreekStreet';
+    for (const s of [-1, 1]) {   // sidewalks: along Route 9 (broken by Creek Street) and along Creek Street
+      const xa = s * H.half, xb = s * (H.half + W);
+      box(walk, Math.min(xa, xb), Math.max(xa, xb), y - 0.2, y + 0.15, P.z0, S.z - S.half - W);
+      box(walk, Math.min(xa, xb), Math.max(xa, xb), y - 0.2, y + 0.15, S.z + S.half + W, P.z1);
+      box(walk, S.x0, -H.half - W, y - 0.2, y + 0.15, S.z + s * S.half + (s < 0 ? -W : 0), S.z + s * S.half + (s < 0 ? 0 : W));
+      box(walk, H.half + W, S.x1, y - 0.2, y + 0.15, S.z + s * S.half + (s < 0 ? -W : 0), S.z + s * S.half + (s < 0 ? 0 : W));
+    }
+    const paint = new THREE.MeshBasicMaterial({ color: 0xd6a640, fog: true, polygonOffset: true, polygonOffsetFactor: -2 });
+    for (let x = S.x0 + 3; x < S.x1 - 3; x += 9) if (Math.abs(x) > H.half + 2) box(paint, x, x + 3, y + 0.03, y + 0.045, S.z - 0.07, S.z + 0.07);
+    const zebra = new THREE.MeshBasicMaterial({ color: 0xd8d4c8, fog: true, polygonOffset: true, polygonOffsetFactor: -2 });
+    for (const zc of [S.z - S.half - 1.6, S.z + S.half + 1.6]) for (let x = -H.half + 0.4; x < H.half - 0.4; x += 1.1) box(zebra, x, x + 0.55, y + 0.035, y + 0.05, zc - 1.2, zc + 1.2);
+    // vintage street lamps (instanced): along both sidewalks of Route 9 and Creek Street
+    const lamp = painted([
+      [new THREE.CylinderGeometry(0.07, 0.11, 4.2, 8).translate(0, 2.1, 0), C3(0x1f2a22)],
+      [new THREE.CylinderGeometry(0.18, 0.18, 0.3, 8).translate(0, 0.15, 0), C3(0x1f2a22)],
+      [new THREE.CylinderGeometry(0.28, 0.16, 0.5, 8).translate(0, 4.45, 0), C3(0xf1dfa8)],
+      [new THREE.ConeGeometry(0.34, 0.3, 8).translate(0, 4.85, 0), C3(0x1f2a22)],
+    ]);
+    const lamps = [];
+    for (let z = P.z0 + 6; z < P.z1; z += 16) if (Math.abs(z - S.z) > S.half + W + 1) for (const s of [-1, 1]) lamps.push([s * (H.half + W - 0.4), z]);
+    for (let x = S.x0 + 8; x < S.x1; x += 16) if (Math.abs(x) > H.half + W + 3) for (const s of [-1, 1]) lamps.push([x, S.z + s * (S.half + W - 0.4)]);
+    this.#cells(lamps.map(([x, z]) => ({ m: M(x, y + 0.15, z) })), lamp, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.4 }), 'TownLamp', { cast: this.shadows });
+    for (const [x, z] of lamps) this.#collider(x, y + 1.5, z, 0.3, 3, 0.3);
+    this.townLamps = lamps.map(([x, z]) => new THREE.Vector3(x, y + 4.5, z));
+    // welcome sign
+    const signM = new THREE.MeshStandardMaterial({ color: 0x2f5a3a, roughness: 0.7 });
+    const post = new THREE.MeshStandardMaterial({ color: 0x6b5238, roughness: 0.9 });
+    box(signM, 8.2, 8.4, this.heightAt(8.3, 656) + 1.2, this.heightAt(8.3, 656) + 2.6, 654.2, 657.8);
+    for (const dz of [-1.5, 1.5]) box(post, 8.25, 8.35, this.heightAt(8.3, 656), this.heightAt(8.3, 656) + 1.3, 656 + dz - 0.05, 656 + dz + 0.05);
+    this.#collider(8.3, this.heightAt(8.3, 656) + 1, 656, 0.3, 2.6, 3.8);
+    grp.traverse((o) => { if (o.isMesh) o.castShadow = false; });
+    this.scene.add(grp); this.groups.push({ obj: grp, x: 0, z: (P.z0 + P.z1) / 2, r: 80 });
+    // parked wrecks along the kerbs
+    const cars = [[-2.6, 676, 0.02], [2.6, 700, Math.PI + 0.03], [-30, S.z - 2.4, Math.PI / 2], [38, S.z + 2.4, -Math.PI / 2], [2.6, 752, Math.PI - 0.05], [-48, S.z - 2.4, Math.PI / 2 + 0.06]];
+    for (const [x, z, ry] of cars) {
+      try {
+        const c = await this.loader.load('./models/rusted_car.glb');
+        c.scene.position.set(x, y + 0.03, z); c.scene.rotation.y = ry; this.scene.add(c.scene); c.scene.updateMatrixWorld(true);
+        this.addCollider?.(c.scene); this.townCars = (this.townCars ?? 0) + 1;
+      } catch { /* no wreck model */ }
+    }
   }
 
   // ------------------------------------------------------------------------ loot crates

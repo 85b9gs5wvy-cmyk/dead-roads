@@ -1,5 +1,5 @@
 // VehicleSystem.js – drivable rusted pickup (pickup_truck.glb) – v1.5: + police cruisers (police_cruiser.glb, profile
-// 'cruiser': faster, 1-rucksack trunk, lightbar + siren on H / the mobile Siren button) and VehicleFleet, which looks
+// 'cruiser': faster, 2-rucksack trunk (v1.7; the pickup's bed holds 4), lightbar + siren on H / the mobile Siren button) and VehicleFleet, which looks
 // like the old single `vehicle` to the rest of the game (it forwards to whichever vehicle you are driving / last drove).
 //   E at a door: get in / out · WASD drive · Space brake · F headlights · C interior/hood camera
 //   Fuel drains while driving (auto top-up from Fuel resources when you get in below 50 %)
@@ -8,6 +8,7 @@
 //   Phase 7: condition can hit 0 % (wrecked – the engine won't start). Hold E at the front hood with a Vehicle Toolkit
 //   (crafted at the Workshop) to repair it to 100 %.
 import * as THREE from 'three';
+import { WORLD_BOUNDS } from './CityLayout.js';   // v1.9: the whole map – suburbs, Route 9 North, the farm, Pine Creek
 
 const CFG = {
   label: 'Truck', noun: 'bed', id: 'truck',
@@ -189,8 +190,32 @@ export class VehicleSystem extends EventTarget {
     return best;
   }
 
+  /** v1.8: standing behind the vehicle, within ~2.4 m of the tailgate / trunk lid */
+  nearTrunk(p) {
+    if (this.driving) return false;
+    const l = this.root.worldToLocal(_l.set(p.x, this.root.position.y + 0.8, p.z));
+    const back = this.cfg.rearX ?? (this.cfg.trunkX - 1.6);   // rear bumper ≈ 1.6 m behind where the trunk zone starts
+    return l.x < this.cfg.trunkX && l.x > back - 2.4 && Math.abs(l.z) < 1.6;
+  }
+  /** v1.8: stow / take a rucksack (one place for the ray path and the proximity path; PC E and the mobile USE button) */
+  #trunk(pressed) {
+    const n = this.trunk.length, r = this.game.rucksack, C = this.cfg, where = `${C.label} ${C.noun}`, cap = `${where} ${n}/${C.trunkSize}`;
+    const key = this.touch ? 'USE' : '<kbd>E</kbd>';
+    if (r && n < C.trunkSize) {
+      this.#say(`${key} — stow ${r.label} rucksack in the ${C.noun}`, cap);
+      if (pressed) { this.trunk.push(r); this.game.setRucksack(null); this.audio?.rucksack(false); this.hud.toast(`Stowed ${r.label} — ${where} ${n + 1}/${C.trunkSize}`); this.dispatchEvent(new CustomEvent('trunk')); }
+    } else if (!r && n > 0) {
+      const top = this.trunk[n - 1];
+      this.#say(`${key} — take ${top.label} rucksack ×${top.amount}`, cap);
+      if (pressed) { this.game.setRucksack(this.trunk.pop()); this.audio?.rucksack(true); this.hud.toast(`Took ${top.label} ×${top.amount} — ${where} ${n - 1}/${C.trunkSize}`); this.dispatchEvent(new CustomEvent('trunk')); }
+    } else this.#say(r ? `${where} is full (${n}/${C.trunkSize})` : `${where} — empty`, `Holds ${C.trunkSize} rucksack${C.trunkSize > 1 ? 's' : ''}`);
+  }
+
   /** v1.7: vehicle prompts use kind 'vehicle' so ScavengeSystem leaves them alone; each vehicle clears its own */
   #say(main, sub = '') { this._said = true; this.hud.prompt(main, sub, 'vehicle'); }
+
+  /** v1.8: one on-foot interaction tick (used by update(); public for tests / tools) */
+  interactOnFoot(pressed, held = false) { this.#interact(pressed, held); }
 
   #interact(pressed, held = false) {
     this._said = false;
@@ -206,6 +231,8 @@ export class VehicleSystem extends EventTarget {
     ray.set(_w, _v); ray.far = 3.2;
     const hit = ray.intersectObjects(this.meshes, false)[0];
     if (!hit) {
+      // v1.8: standing at the back of the truck / cruiser works without aiming at the tailgate (mobile especially)
+      if (this.nearTrunk(this.controller.position) && (!this.hud.promptKind || this.hud.promptKind === 'vehicle')) { this.#trunk(pressed); return; }
       // v1.7: no pinpoint aim needed – within 3.5 m of either door, E gets you in (the collider can keep you a step away)
       if (this.doorDistance(this.controller.position) > 3.5 || (this.hud.promptKind && this.hud.promptKind !== 'vehicle')) return;
       this.#say(`<kbd>E</kbd> — drive${this.cfg.siren ? ' the police cruiser' : ''}`, `${this.cfg.label} · fuel ${Math.round(this.fuel)}%`, 'interact');
@@ -235,18 +262,7 @@ export class VehicleSystem extends EventTarget {
       return;
     }
     this._repairT = 0;
-    if (local.x < this.cfg.trunkX) {
-      const n = this.trunk.length, r = this.game.rucksack, C = this.cfg, where = `${C.label} ${C.noun}`;
-      if (r && n < C.trunkSize) {
-        this.#say(`<kbd>E</kbd> — stow ${r.label} rucksack in the ${C.noun}`, `${where} ${n}/${C.trunkSize}`, kind);
-        if (pressed) { this.trunk.push(r); this.game.setRucksack(null); this.audio?.rucksack(false); this.dispatchEvent(new CustomEvent('trunk')); }
-      } else if (!r && n > 0) {
-        const top = this.trunk[n - 1];
-        this.#say(`<kbd>E</kbd> — take ${top.label} rucksack ×${top.amount}`, `${where} ${n}/${C.trunkSize}`, kind);
-        if (pressed) { this.game.setRucksack(this.trunk.pop()); this.audio?.rucksack(true); this.dispatchEvent(new CustomEvent('trunk')); }
-      } else this.#say(r ? `${where} is full` : `${where} — empty`, `${n}/${C.trunkSize} rucksack${C.trunkSize > 1 ? 's' : ''}`, null);
-      return;
-    }
+    if (local.x < this.cfg.trunkX) { this.#trunk(pressed); return; }
     const fuelTxt = `Fuel ${Math.round(this.fuel)}% · ${this.game.resources.fuel} can${this.game.resources.fuel === 1 ? '' : 's'} at hand`;
     this.#say(`<kbd>E</kbd> — drive${this.cfg.siren ? ' the police cruiser' : ''}`, fuelTxt + (this.fuel < 50 && this.game.resources.fuel > 0 ? ' · will top up' : ''), kind);
     if (pressed) this.enter();
@@ -286,6 +302,8 @@ export class VehicleSystem extends EventTarget {
     if (brake) v -= Math.sign(v) * Math.min(Math.abs(v), this.cfg.handbrake * dt);
     const resist = v * this.cfg.drag * dt + Math.sign(v) * (gas || rev ? 0.2 : this.cfg.roll) * dt;
     v = Math.abs(resist) > Math.abs(v) ? 0 : v - resist;
+    // v1.9: hills – climbing slows you, descending pulls you on; a parked / idling vehicle holds on its brake
+    if (Math.abs(v) > 0.5 || gas || rev) v -= 9.81 * Math.sin(this.pitch) * 0.42 * dt;
     this.speed = v;
     // v1.1: tire screech when braking hard (or slamming into reverse) at speed, plus hard cornering
     const hardBrake = (brake || (rev && v > 0.5)) ? Math.min(1, Math.max(0, Math.abs(v) - 4) / 10) : 0;
@@ -360,7 +378,9 @@ export class VehicleSystem extends EventTarget {
         this.speed *= -0.2;
       }
     }
-    const L = 300; this.pos.x = THREE.MathUtils.clamp(this.pos.x, -L, L); this.pos.z = THREE.MathUtils.clamp(this.pos.z, -L, L);   // v1.5: downtown reaches z 250
+    // v1.9: clamp to the real world bounds (was a ±300 m square from v1.5 – Route 9 North runs to z 780)
+    const W = WORLD_BOUNDS, m = 2.5;
+    this.pos.x = THREE.MathUtils.clamp(this.pos.x, W.x0 + m, W.x1 - m); this.pos.z = THREE.MathUtils.clamp(this.pos.z, W.z0 + m, W.z1 - m);
   }
 
   #hurt(n) {
@@ -407,11 +427,19 @@ export class VehicleSystem extends EventTarget {
     const f = this.forward, rx = -f.z, rz = f.x, hb = this.cfg.wheelbase / 2, ht = this.cfg.track / 2;
     const h = (a, b) => this.heightAt(this.pos.x + f.x * a + rx * b, this.pos.z + f.z * a + rz * b);
     const fl = h(hb, -ht), fr = h(hb, ht), rl = h(-hb, -ht), rr = h(-hb, ht);
-    const y = (fl + fr + rl + rr) / 4;
-    const k = 1 - Math.exp(-12 * dt);
-    this.pos.y += (y - this.pos.y) * k;
-    this.pitch += (Math.atan2((fl + fr) / 2 - (rl + rr) / 2, this.cfg.wheelbase) - this.pitch) * k;
-    this.roll += (Math.atan2((fl + rl) / 2 - (fr + rr) / 2, this.cfg.track) - this.roll) * k;
+    // v1.9: no bottoming out on crests and ditch edges – the belly (centre) and both bumpers keep their clearance
+    const mid = h(0, 0), nose = h(hb + 0.85, 0), tail = h(-hb - 0.85, 0), clr = this.cfg.clearance ?? 0.22;
+    const avg = (fl + fr + rl + rr) / 4;
+    const y = Math.max(avg, mid - clr, (nose + tail) / 2 - clr * 1.4);
+    const front = Math.max((fl + fr) / 2, nose - clr * 1.6), rear = Math.max((rl + rr) / 2, tail - clr * 1.6);
+    // faster settling at speed so the body tracks rolling hills instead of floating over them; never snaps on a curb
+    const k = 1 - Math.exp(-(12 + Math.min(10, Math.abs(this.speed) * 0.5)) * dt);
+    const dy = y - this.pos.y;
+    this.pos.y += THREE.MathUtils.clamp(dy * k, -6 * dt, 6 * dt) + (Math.abs(dy) > 1.2 ? dy * 0.5 : 0);   // big gaps (teleport / restore) close fast
+    const tp = THREE.MathUtils.clamp(Math.atan2(front - rear, this.cfg.wheelbase), -0.5, 0.5);
+    const tr = THREE.MathUtils.clamp(Math.atan2((fl + rl) / 2 - (fr + rr) / 2, this.cfg.track), -0.45, 0.45);
+    this.pitch += (tp - this.pitch) * k;
+    this.roll += (tr - this.roll) * k;
   }
 
   #sync() {

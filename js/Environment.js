@@ -20,7 +20,7 @@ const { fbm2D, smoothstep, rng } = PT;
 // Terrain height (shared by meshes, props and the player controller)
 // -------------------------------------------------------------------------------------
 const pads = []; // flattened building pads {x, z, r0, r1}
-export function addFlatPad(x, z, r0, r1) { pads.push({ x, z, r0, r1 }); }
+export function addFlatPad(x, z, r0, r1, y = 0) { pads.push({ x, z, r0, r1, y }); }   // v1.7: y = level to flatten to
 
 // v1.7 countryside: rolling hills north of downtown, the valley under the lookout, gentler fields, and Route 9 graded
 // into the slopes (a smoothed height profile along the centre line, blended out over ~14 m either side)
@@ -40,12 +40,16 @@ function roadProfile() {
   const z0 = CITY.HIGHWAY.z0 - 20, step = 2, n = Math.ceil((CITY.COUNTRY.z1 + 20 - z0) / step) + 1;
   let ys = new Float32Array(n);
   for (let i = 0; i < n; i++) { const z = z0 + i * step; ys[i] = countryRaw(CITY.highwayX(z), z) * (1 - CITY.cityMask(CITY.highwayX(z), z)); }
+  const it = Math.round((CITY.PINE_CREEK.z0 - 12 - z0) / step);                           // v1.7: Pine Creek is level
+  for (let i = it + 1; i < n; i++) ys[i] = ys[it];
   for (let pass = 0; pass < 3; pass++) {                                                   // ±16 m moving average, three times
     const out = new Float32Array(n);
     for (let i = 0; i < n; i++) { let s = 0, c = 0; for (let k = -8; k <= 8; k++) { const j = i + k; if (j >= 0 && j < n) { s += ys[j]; c++; } } out[i] = s / c; }
     ys = out;
   }
   for (let i = 0; i < n; i++) ys[i] *= smoothstep(CITY.HIGHWAY.z0, CITY.HIGHWAY.z0 + 24, z0 + i * step);   // level with Main Avenue
+  { const iz = Math.round((CITY.PINE_CREEK.z0 - 16 - z0) / step), F = ys[iz];               // v1.9: the road is already at town level where Pine Creek's
+    for (let i = iz; i < n; i++) ys[i] = F; }                                                //       levelling starts – no ramp into town
   const G = 0.075 * step;                                                                  // grade limit (~7.5 %), both ways
   for (let r = 0; r < 4; r++) {
     for (let i = 1; i < n; i++) ys[i] = Math.min(ys[i - 1] + G, Math.max(ys[i - 1] - G, ys[i]));
@@ -58,7 +62,22 @@ export function roadHeight(z) {
   return R.ys[i] * (1 - t) + R.ys[i + 1] * t;
 }
 
-export function terrainHeight(x, z) {
+/** v1.7: the level Pine Creek is built on */
+export function townY() { return roadHeight(CITY.PINE_CREEK.z0 + 40); }
+
+let _rawMill = false, _millY, _rawOak = false, _oakY;
+/** v2.0: the level Oakridge is built on (up in the ridges) */
+export function oakY() {
+  if (_oakY === undefined) { _rawOak = true; const P = CITY.OAKRIDGE; let a = 0, c = 0; for (let x = P.x0; x <= P.x1; x += 12) for (let z = P.z0; z <= P.z1; z += 12) { a += baseHeight(x, z); c++; } _oakY = Math.min(13.5, a / c); _rawOak = false; }   // cut into the ridge: low enough for an 8 % climb from Maple Heights
+  return _oakY;
+}
+/** v2.0: the level Millbrook is built on (the average of the land there) */
+export function millY() {
+  if (_millY === undefined) { _rawMill = true; const P = CITY.MILLBROOK; let a = 0, c = 0; for (let x = P.x0; x <= P.x1; x += 14) for (let z = P.z0; z <= P.z1; z += 13) { a += baseHeight(x, z); c++; } _millY = a / c; _rawMill = false; }
+  return _millY;
+}
+/** v2.0: terrain before the river and the county roads cut into it */
+function baseHeight(x, z) {
   const ax = Math.abs(x);
   let h = 0;
   h += (fbm2D(x * 0.011, z * 0.011, 4, 3) - 0.45) * 18 * smoothstep(40, 110, ax) * (1 - smoothstep(250, 300, z));  // hills beyond the city
@@ -71,14 +90,106 @@ export function terrainHeight(x, z) {
     const L = CITY.LOOKOUT, dl = Math.hypot(x - L.x, z - L.z);                       // the lookout pull-off sits level with the road
     if (dl < L.r + 8) { const k = 1 - smoothstep(L.r, L.r + 8, dl); h = h * (1 - k) + roadHeight(L.z) * k; }
   }
-  let flat = 1;
-  for (const p of pads) flat = Math.min(flat, smoothstep(p.r0, p.r1, Math.hypot(x - p.x, z - p.z)));
-  return h * flat;
+  if (CITY.inTown(x, z, 16)) {                                                       // v1.7 Pine Creek: level ground
+    const P = CITY.PINE_CREEK, d = Math.hypot(Math.max(P.x0 - x, 0, x - P.x1), Math.max(P.z0 - z, 0, z - P.z1));
+    const k = 1 - smoothstep(0, 16, d); h = h * (1 - k) + townY() * k;
+  }
+  if (!_rawMill && CITY.inMillbrook(x, z, 16)) {                                    // v2.0 Millbrook: level ground
+    const P = CITY.MILLBROOK, d = Math.hypot(Math.max(P.x0 - x, 0, x - P.x1), Math.max(P.z0 - z, 0, z - P.z1));
+    const k = 1 - smoothstep(0, 16, d); h = h * (1 - k) + millY() * k;
+  }
+  for (const Z of CITY.FLAT_ZONES) if (CITY.inZone(Z, x, z, 16)) {                 // v2.0 Stage D: industrial yard / commercial strip, level with the city
+    const d = Math.hypot(Math.max(Z.x0 - x, 0, x - Z.x1), Math.max(Z.z0 - z, 0, z - Z.z1)); h *= smoothstep(0, 16, d);
+  }
+  if (x < -200) h += 26 * smoothstep(-200, -330, x) * (0.55 + 0.45 * fbm2D(x * 0.012, z * 0.012, 3, 41)) * (1 - CITY.cityMask(x, z));   // v2.0: Oakridge pine ridges
+  if (!_rawOak && CITY.inOakridge(x, z, 16)) {                                       // v2.0 Oakridge: a level shelf in the ridges
+    const P = CITY.OAKRIDGE, d = Math.hypot(Math.max(P.x0 - x, 0, x - P.x1), Math.max(P.z0 - z, 0, z - P.z1));
+    const k = 1 - smoothstep(0, 16, d); h = h * (1 - k) + oakY() * k;
+  }
+  for (const p of pads) { const f = smoothstep(p.r0, p.r1, Math.hypot(x - p.x, z - p.z)); if (f < 1) h = p.y + (h - p.y) * f; }
+  return h;
+}
+
+// ---- v2.0 county roads: each road gets a smoothed, grade-limited height profile from the uncut terrain; the ground is
+// blended toward it within 18 m of the centre line. Bridge spans keep the river valley underneath (the deck is the profile).
+function roadProfile2(r) {
+  if (r.prof) return r.prof;
+  const S = r.samples, n = S.length; let ys = new Float32Array(n);
+  for (let i = 0; i < n; i++) ys[i] = baseHeight(S[i][0], S[i][1]);
+  for (let pass = 0; pass < 3; pass++) {
+    const out = new Float32Array(n);
+    for (let i = 0; i < n; i++) { let a = 0, c = 0; for (let k = -8; k <= 8; k++) { const j = i + k; if (j >= 0 && j < n) { a += ys[j]; c++; } } out[i] = a / c; }
+    ys = out;
+  }
+  // ends: a connector meeting another road takes that road's height there (no step at the junction); otherwise the ground's
+  const pin = [0, n - 1].map((e) => {
+    if (!r.loop) for (const o of CITY.ROADS) {
+      if (o === r || !(o.loop || CITY.ROADS.indexOf(o) < CITY.ROADS.indexOf(r))) continue;   // loops, or a road defined earlier
+      let bi = -1, bd = 6; o.samples.forEach((p, k) => { const d = Math.hypot(p[0] - S[e][0], p[1] - S[e][1]); if (d < bd) { bd = d; bi = k; } });
+      if (bi >= 0) return roadProfile2(o)[bi];
+    }
+    return baseHeight(S[e][0], S[e][1]);
+  });
+  ys[0] = pin[0]; ys[n - 1] = pin[1];
+  for (const b of r.bridges) {   // a level deck across the river, between the profile heights at its two ends
+    const i0 = Math.max(0, b.i - Math.ceil(b.span / 4) - 2), i1 = Math.min(n - 1, b.i + Math.ceil(b.span / 4) + 2), y = Math.max(ys[i0], ys[i1]);
+    for (let i = i0; i <= i1; i++) ys[i] = y;
+  }
+  // through a levelled town the road is exactly at town level (locked); the grade limiter works around those samples
+  const lock = new Uint8Array(n);
+  for (let i = 0; i < n; i++) { const k = levelK(S[i][0], S[i][1]); if (k >= 0.999) { ys[i] = townLevelAt(S[i][0], S[i][1]); lock[i] = 1; } else if (k > 0) ys[i] = ys[i] * (1 - k) + townLevelAt(S[i][0], S[i][1]) * k; }
+  lock[0] = lock[n - 1] = 1;
+  const G = 0.08 * 2;
+  for (let rep = 0; rep < 4; rep++) {   // grade limit, ends and town samples held
+    for (let i = 1; i < n; i++) if (!lock[i]) ys[i] = Math.min(ys[i - 1] + G, Math.max(ys[i - 1] - G, ys[i]));
+    for (let i = n - 2; i >= 0; i--) if (!lock[i]) ys[i] = Math.min(ys[i + 1] + G, Math.max(ys[i + 1] - G, ys[i]));
+  }
+  return (r.prof = ys);
+}
+/** profile height of the county road under a roadQuery() result */
+export function roadQueryHeight(q) { const P = roadProfile2(q.road), i = q.i; return P[i] + (P[Math.min(P.length - 1, i + 1)] - P[i]) * q.t; }
+export function countyRoadHeight(road, i) { return roadProfile2(road)[i]; }
+/** v2.0: 1 inside a levelled town (Pine Creek, Millbrook), fading to 0 over 16 m outside it */
+function levelK(x, z) {
+  const k = (P) => { const d = Math.hypot(Math.max(P.x0 - x, 0, x - P.x1), Math.max(P.z0 - z, 0, z - P.z1)); return 1 - smoothstep(0, 16, d); };
+  return Math.max(k(CITY.MILLBROOK), k(CITY.PINE_CREEK), k(CITY.OAKRIDGE), ...CITY.FLAT_ZONES.map(k));
+}
+function townLevelAt(x, z) { return CITY.inMillbrook(x, z, 16) ? millY() : CITY.inOakridge(x, z, 16) ? oakY() : CITY.FLAT_ZONES.some((Z) => CITY.inZone(Z, x, z, 16)) ? 0 : townY(); }
+function inSpan(q, pad = 0) { return q.road.bridges.some((b) => Math.abs(q.s - b.s) < b.span / 2 + pad); }
+function riverCut(x, z) {
+  const R = CITY.RIVER, d = Math.abs(x - CITY.riverX(z));
+  return d > R.half + 24 ? 0 : R.depth * (1 - smoothstep(R.half, R.half + 24, d));
+}
+/** v2.0: the river's water level at z (≈ 1.6 m above the bed) */
+export function riverWaterY(z) {
+  const R = CITY.RIVER, x = CITY.riverX(z), bed = baseHeight(x, z) - R.depth;
+  const bank = Math.min(...[-1, 1].map((s) => baseHeight(x + s * (R.half + 3), z) - riverCut(x + s * (R.half + 3), z)));
+  return Math.max(bed + 0.4, Math.min(bed + 1.6, bank - 0.5));   // never spills over the lower bank
+}
+
+export function terrainHeight(x, z) {
+  let h = baseHeight(x, z) - riverCut(x, z) * (1 - levelK(x, z));   // the river bank stops at a town's edge
+  const q = CITY.roadQuery(x, z);
+  if (q && q.d < 18 && !inSpan(q, -1)) {
+    const w = 1 - smoothstep(q.road.half + q.road.shoulder, 18, q.d);
+    if (w > 0) h = h * (1 - w) + roadQueryHeight(q) * w;
+  }
+  return h;
+}
+
+/** v2.0: true when (x, z) is at least m metres off every county road and out of the river */
+export function clearOfRoads(x, z, m = 8) {
+  const q = CITY.roadQuery(x, z); if (q && q.d < q.road.half + q.road.shoulder + m) return false;
+  if (Math.abs(x - CITY.riverX(z)) < CITY.RIVER.half + m * 0.6) return false;
+  return CITY.highwayDist(x, z) > CITY.HIGHWAY.half + m || z < CITY.HIGHWAY.z0 - 4;
 }
 
 // v1.1: streets / alleys sit 3 cm above the base ground, sidewalks are raised 15 cm (curbs)
 export const ROAD_HALF = CITY.AVENUE.x1;
 export function groundHeight(x, z) {
+  if (CITY.dockAt(x, z)) return millY() + 0.15;   // v2.0 Millbrook pier
+  const q = CITY.roadQuery(x, z);   // v2.0: bridge decks
+  if (q && q.d <= q.road.half + q.road.shoulder + 0.3 && inSpan(q)) return roadQueryHeight(q) + 0.03;
   return terrainHeight(x, z) + CITY.surfaceLift(x, z);
 }
 
@@ -544,9 +655,11 @@ export class Environment {
     for (let i = 0; i < 200; i++) {
       const side = r() < 0.5 ? -1 : 1, alongX = r() < 0.35;
       let x, z;
-      if (alongX) { x = (r() - 0.5) * 400; z = side < 0 ? D.z0 - 25 - r() * 120 : D.z1 + 25 + r() * 120; }
-      else { x = side * (D.x1 + 30 + r() ** 0.7 * 150); z = D.z0 - 60 + r() * (D.z1 - D.z0 + 120); }
-      if (CITY.cityMask(x, z, 40) > 0 || z > CITY.BOUNDS.z1) { i--; continue; }   // v1.4: never inside (or hugging) the playable city; v1.7: nor the countryside
+      // v2.0: the county is open land now – the far skyline stands beyond its edge, silhouettes in the fog
+      const Wb = CITY.WORLD_BOUNDS;
+      if (alongX) { x = (r() - 0.5) * 900; z = side < 0 ? Wb.z0 - 20 - r() * 120 : Wb.z1 + 20 + r() * 120; }
+      else { x = side * (Wb.x1 + 20 + r() ** 0.7 * 140); z = Wb.z0 - 60 + r() * (Wb.z1 - Wb.z0 + 120); }
+      if (CITY.inCountry(x, z, 12)) { i--; continue; }   // v1.4: never inside (or hugging) the playable city; v1.7: nor the countryside
       const w = 10 + r() * 22, d = 10 + r() * 22, h = 12 + r() ** 1.6 * 60;
       boxes.push([x, z, w, d, h]);
     }
@@ -647,6 +760,7 @@ export class Environment {
       tries++;
       const x = (r() < 0.5 ? -1 : 1) * (75 + r() ** 0.7 * 200), z = (r() - 0.5) * 560;   // v1.1: out past the city edge
       if (CITY.cityMask(x, z, 20) > 0) continue;                                            // v1.4: not in downtown
+      if (!clearOfRoads(x, z, 9)) continue;                                                 // v2.0: not on the county roads / in the river
       if (fbm2D(x * 0.018, z * 0.018, 3, 5) < 0.47) continue; // forest patches
       const sc = 0.8 + r() * 0.9;
       p.set(x, terrainHeight(x, z) - 0.3, z); q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), r() * 6.28); s.set(sc, sc * (0.85 + r() * 0.4), sc);

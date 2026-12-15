@@ -52,7 +52,8 @@ const PC = `
     <span>${k('Shift')}+${k('E')}</span><span>Fast search (may crash loudly)</span>
     <span>${k('E')}</span><span>Use: doors, locker, truck door / bed / hood, people, traders · repair / reinforce a safehouse window</span>
     <span>${k('Shift')}+${k('E')}</span><span>At the safehouse door: reinforce it</span>
-    <span>${k('Tab')}</span><span>Community & Base: switch survivors, followers, upgrades, crafting</span></div>
+    <span>${k('E')} at the back</span><span>Stow / take a rucksack: pickup bed 4, cruiser trunk 2</span>
+    <span>${k('Tab')}</span><span>Community & Base: survivors, followers, upgrades, crafting, fortifications, personal quests, home base</span></div>
   <h3>Driving</h3><div class="keys">
     <span>${k('W')} ${k('S')}</span><span>Gas · brake / reverse</span>
     <span>${k('A')} ${k('D')}</span><span>Steer</span>
@@ -71,47 +72,62 @@ const TOUCH = `
     <span>Crouch</span><span>Sneak: quiet steps, harder to spot</span>
     <span>Swap · Aim · Reload</span><span>Weapons (shown when you have a gun)</span>
     <span>Throw</span><span>Tap: throw · hold: switch Molotov / firecrackers</span>
-    <span>Use · Search · Fast</span><span>Appear when you look at something (Fix: reinforce the safehouse door)</span></div>
+    <span>Use · Search · Fast</span><span>Appear when you look at something (Fix: reinforce the safehouse door)</span>
+    <span>USE at the back</span><span>Stow / take a rucksack in a truck bed (4) or cruiser trunk (2)</span>
+    <span>ENTER</span><span>Yellow button near a vehicle door – get in</span></div>
 </div><div>
   <h3>Top bar</h3><div class="keys">
     <span>‖</span><span>Pause & settings</span>
     <span>MAP</span><span>Tactical map – tap to set a waypoint</span>
     <span>≡</span><span>Community & Base</span>
     <span>DEV</span><span>Dev / cheat menu (FPS counter)</span></div>
-  <h3>Driving</h3><div class="keys"><span>◀ ▶ · Gas · Brake</span><span>Steer, accelerate, brake / reverse</span><span>Lights · Exit</span><span>Headlights, get out</span></div>
+  <h3>Driving</h3><div class="keys"><span>◀ ▶ · Gas · Brake</span><span>Steer, accelerate, brake / reverse</span><span>Lights · EXIT</span><span>Headlights, get out</span></div>
 </div></div>`;
 
 const GUIDE = `
 <h3>The goal</h3>
-<p>Keep your community alive on Route 9 – and burn out the <b>three Plague Hearts</b> that keep the dead coming. Destroy all three to complete your legacy.</p>
+<p>Keep your community alive on Route 9 – and burn out the <b>six Plague Hearts</b> that keep the dead coming, from the city out to Pine Creek, Millbrook and Oakridge. Destroy all six to complete your legacy.</p>
 <h3>Noise is everything</h3>
 <p>Zombies hunt by sound and sight. Sprinting, gunfire, engines, fast searches and smashing things all make <b>noise</b> – watch the meter. Gunshots carry across the whole valley. At night they see your flashlight.</p>
 <div class="tip"><b>Slow vs. fast search.</b> Holding Use searches a crate quietly (4 s). Fast search takes 1.5 s but can <b>crash loudly</b> and drag every zombie nearby onto you – sometimes one is already behind you.</div>
 <h3>Rucksacks & the stockpile</h3>
-<p>Crates sometimes hold a heavy <b>rucksack</b> of one resource. It slows you down until you drop it in the <b>supply locker inside the safehouse</b> (or the truck bed). A follower can carry a second one. Only stored supplies count for the community.</p>
+<p>Crates sometimes hold a heavy <b>rucksack</b> of one resource. It slows you down until you drop it in the <b>supply locker at your home base</b> – or stow it in a vehicle (see <b>Vehicle trunk storage</b>). A follower can carry a second one. Only stored supplies count for the community.</p>
 <h3>Your community & permadeath</h3>
 <p>You play one survivor at a time; the others rest at the safehouse and stand guard. Every survivor has a trait. <b>Death is permanent</b> – if your survivor dies, you continue as someone else. Lose everyone and the save is gone. Radio distress calls let you recruit replacements.</p>
 <div class="tip red"><b>Trauma & fatigue</b> lower your maximum health and stamina. Switch survivors and let the hurt ones rest at base.</div>
 <h3>The base</h3>
 <p>Each dawn the community eats Food and facilities need Materials. Upgrade the Sleeping Area, Infirmary and Workshop, and craft Molotovs, Firecrackers and Vehicle Toolkits in the <b>Tab / ≡ menu</b>. Noise near home builds toward a <b>siege</b> – be ready to defend.</p>
-<h3>Stealth</h3>
-<p>Press <b>Crouch</b> (C) to sneak: you move at about half speed, your footsteps carry 60 % less far, sleepers only stir when you are right on top of them, and an unaware zombie has to be much closer to spot you. Creep up <b>behind</b> a zombie that hasn't noticed you – or any sleeper – with the <b>crowbar</b> out and the prompt reads <b>Silent Takedown</b>: one blow, no noise, nobody else wakes.</p>
+<h3>Stealth: crouching &amp; silent takedowns</h3>
+<p>Press <b>Crouch</b> (C; mobile: <b>Crouch</b> button) to sneak: you move at about half speed, your footsteps carry 60 % less far, sleepers only stir when you are right on top of them, and an unaware zombie has to be much closer to spot you. Creep up <b>behind</b> a zombie that hasn't noticed you – or any sleeper – with the <b>crowbar</b> out and the prompt reads <b>Silent Takedown</b>: one blow, no noise, nobody else wakes.</p>
+<div class="tip"><b>Takedown checklist:</b> crowbar in hand · crouched · behind the zombie (or it's asleep) · it hasn't spotted you. Sprinting, gunfire or a flashlight in its face ruins it. Juggernauts can't be taken down.</div>
 <h3>Fortifying the safehouse</h3>
 <p>In the Community &amp; Base menu, the <b>Fortifications</b> section spends Materials on a <b>reinforced front door</b> (3 tiers, also Shift+E at the door), <b>window barricades</b> (planks → sheet metal → steel shutters; E at a window to repair or upgrade one), up to <b>10 spike barricades</b> around the yard (wooden, then metal – they slow and bleed anything that wades through), and a <b>watchtower</b> behind the house. Post a resting survivor on the tower and they shoot whatever comes for the house from 32 m away.</p>
 <div class="tip red"><b>Sieges hit the windows too.</b> Part of every horde claws at the weakest windows and climbs in when they give. Keep them patched.</div>
-<h3>The Juggernaut</h3>
-<p>Two hulking, scrap-plated mutants roam the city: one patrols <b>downtown's avenues</b>, one guards the <b>far-south Plague Heart</b> (purple skull on the map). You'll hear the ground shake before you see one. 9 mm bounces off its plates – go for the <b>head</b>, use the <b>shotgun</b> or <b>Molotovs</b>. It charges gunfire and sirens, smashes doors and spike barricades, and shrugs off the truck. Bring one down and search its stash for Ammo, Meds and Materials.</p>
+<h3>Juggernauts</h3>
+<p>Hulking, scrap-plated mutants (purple skulls on the map): one patrols <b>downtown's avenues</b>, one guards the <b>far-south Plague Heart</b>, a third guards the <b>Pine Creek Plague Heart</b> at the end of Route 9, and a fourth walks the streets and log yard of <b>Oakridge</b>. You'll hear the ground shake before you see one. 9 mm bounces off its plates – go for the <b>head</b>, use the <b>shotgun</b> or <b>Molotovs</b>. It charges gunfire and sirens, smashes doors and spike barricades, and shrugs off the truck. Bring one down and search its stash for Ammo, Meds and Materials.</p>
+<h3>Moving your home base</h3>
+<p>Home doesn't have to be the safehouse. In the base menu's <b>Home base</b> section you can move the community to the <b>Police Precinct</b> (45 Materials, 3+ living survivors) the <b>Farmhouse Compound</b> at Ridge Farm (35 Materials, 4+ survivors), the <b>Waterfront Warehouse</b> in Millbrook or the <b>Ranger Station</b> in Oakridge (40 Materials, 4+ survivors each). Moving back to the safehouse is free. The supply locker, the base menu, sieges, respawns and the home marker all move with you; stockpile and facility levels come along.</p>
+<div class="tip red"><b>Fortifications stay behind.</b> Door armour, window barricades, spikes and the watchtower belong to the safehouse – a relocated home has only its own walls and doors.</div>
+<h3>Vehicle trunk storage</h3>
+<p>Carrying a rucksack? Walk to the <b>back</b> of a vehicle and press <b>E</b> (mobile: <b>USE</b>) to stow it: the <b>pickup truck's bed holds 4 rucksacks</b>, a <b>police cruiser's trunk holds 2</b>. With empty hands, the same button takes the top rucksack back out. Getting in while carrying one throws it in automatically if there's room. Trunk contents are saved, so a loaded truck parked at home is a fine buffer – but only rucksacks deposited in the <b>locker</b> count for the community.</p>
+<h3>Personal quests &amp; morale</h3>
+<p>Survivors resting at base sometimes need something done: clear a nest of walkers, recover a stash marked on the map, or bring Meds home. Talk to them in the base menu, or answer when one <b>radios in</b>. One quest at a time; finishing it raises <b>Morale</b> and earns Influence and Materials. High morale helps everyone at base recover overnight; low morale wears them down. Sieges survived lift it, sieges lost sink it.</p>
 <h3>Buildings & doors</h3>
 <p>The <b>safehouse</b>, the <b>Corner Market</b>, the <b>Clinic</b>, the <b>gas station</b> mart, the <b>Route 9 Garage</b>, a <b>two-storey house</b> and the <b>Miller Building</b> can be entered – press Use on a door to open or shut it. Upstairs rooms hold the best crates (and sleepers). The Miller Building's balcony looks straight down Main Avenue – a good perch to shoot from. It is dark indoors: bring the flashlight. Claim the garage and its lit back room becomes a shelter where you slowly heal.</p>
 <h3>Downtown &amp; the high-rises</h3>
 <p>North of the old district lies <b>downtown</b>: three avenues, Center, Union and Harbor Street, back alleys and streets full of wrecks – take the truck. Two towers stand on Main Avenue corners (tall-building icons on the map): <b>Meridian Medical Plaza</b> (Main &amp; Center) and <b>Riverside Tower</b> (Main &amp; Union). Their power is out: find the <b>breaker switch</b> on the lobby's back wall and press Use. Then press the <b>call button</b> beside the lift doors, step in and choose a floor on the panel inside. Followers who are with you ride along. The arrival <b>ding</b> is loud and wakes anything sleeping on that floor, so have a weapon ready. Rooftops are open air, a fine sniper perch, and hold the best crates in the city. The Plaza's <b>emergency stairwell</b> door runs between the lobby and the 6th floor.</p>
 <h3>Police precinct, cruisers &amp; riot zombies</h3>
-<p>Across Main Avenue from Riverside Tower stands the <b>Police Precinct</b> (badge icon on the map). Behind the booking counter, the locker room and the steel <b>armory</b> door hold 9mm rounds, shotgun shells, Molotovs and firecrackers, plus two premium crates. Three intact <b>police cruisers</b> are parked downtown (black-and-white car icons). They are faster than the pickup, but their trunk holds only one rucksack. Press <b>H</b> (mobile: <b>Siren</b>) to turn on the lightbar and siren. Every zombie for blocks comes running to the car, even after you get out, so you can lure a horde away from a Plague Heart, a siege or a supply run. Leave it wailing by mistake and you'll regret it. Armoured <b>riot zombies</b> guard the precinct, the barricades and the towers. Body shots glance off their armour in a spray of sparks. Aim for the head, hit them with full-strength crowbar swings, run them down, or burn the armour off with a Molotov.</p>
+<p>Across Main Avenue from Riverside Tower stands the <b>Police Precinct</b> (badge icon on the map). Behind the booking counter, the locker room and the steel <b>armory</b> door hold 9mm rounds, shotgun shells, Molotovs and firecrackers, plus two premium crates. Three intact <b>police cruisers</b> are parked downtown (black-and-white car icons). They are faster than the pickup, but their trunk holds only two rucksacks (the pickup's bed holds four). Press <b>H</b> (mobile: <b>Siren</b>) to turn on the lightbar and siren. Every zombie for blocks comes running to the car, even after you get out, so you can lure a horde away from a Plague Heart, a siege or a supply run. Leave it wailing by mistake and you'll regret it. Armoured <b>riot zombies</b> guard the precinct, the barricades and the towers. Body shots glance off their armour in a spray of sparks. Aim for the head, hit them with full-strength crowbar swings, run them down, or burn the armour off with a Molotov.</p>
 <div class="tip red"><b>Shut the door behind you.</b> Zombies that want in will pound on a closed door until it splinters and bursts open (then it is jammed for a while). During a siege they go for the safehouse door – peek through the gaps in the boarded windows and shoot them off it.</div>
+<h3>Route 9 North &amp; Pine Creek</h3>
+<p>Main Avenue's north end opens onto <b>Route 9</b>: rolling hills, farmland, the Valley Lookout, the Deep Woods and <b>Ridge Farm</b> (farmhouse and red barn). At the end of the road is the tiny town of <b>Pine Creek</b>: Rosie's Diner, Pine Creek Hardware and a general store. Out here loot leans to fuel and food. The farther buildings load as you approach.</p>
+<h3>The county: loop highway &amp; outer towns</h3>
+<p>A two-lane <b>Perimeter Loop</b> circles the whole county – drive it end to end with no dead ends. <b>County Road 1</b> leaves Main Avenue's south end for the south crossroads, <b>Yard Road</b> runs through the <b>Industrial &amp; Rail Yard</b> (warehouse, boxcars, container stacks – the best Materials in the city), and <b>Commerce Avenue</b> leaves downtown's Center Street for the <b>Commercial Strip</b> (County Pharmacy, Strip Mart, two apartment blocks) and on to Mill Valley Road.</p>
+<p><b>Millbrook</b> lies east over the Bramble River bridge: the brick Mill Warehouse, a river pier, the Dockside Diner, a grocer and a river house. <b>Oakridge</b> sits up the western pine ridges on Oakridge Hill Road: the Ranger Station with a climbable <b>fire tower</b> (the best perch in the county), cabins and a log yard. Far buildings load as you approach – headlights help on the dark ridge roads.</p>
 <h3>Plague Hearts</h3>
-<p>Three pulsing hearts sit behind the gas station, beside the Route 9 Garage and far down the road. Hurting one makes it <b>shriek</b> and send waves of the dead (Sprinters included). Bring the shotgun, Molotovs and firecrackers – and a plan to get out.</p>
+<p>Six pulsing hearts: behind the gas station, beside the Route 9 Garage, far down the south road, behind Creek Street in Pine Creek, at Millbrook's south-east corner and on the edge of Oakridge. Hurting one makes it <b>shriek</b> and send waves of the dead (Sprinters included). Bring the shotgun, Molotovs and firecrackers – and a plan to get out.</p>
 <h3>Tips</h3>
-<p>Use the map (waypoints glow through fog). Lure hordes with firecrackers, then Molotov them. Keep the truck repaired – a wrecked engine won't start. Headphones recommended.</p>`;
+<p>Use the map (waypoints glow through fog). Lure hordes with firecrackers, then Molotov them. Keep the truck repaired – a wrecked engine won't start. Headphones recommended: gun reports, Juggernaut footsteps and the countryside's wind, crickets and owls are all positional.</p>`;
 
 export function showGuide({ touch = false, tab = 'guide', onClose } = {}) {
   if (!document.getElementById('p8guide-css')) { const st = document.createElement('style'); st.id = 'p8guide-css'; st.textContent = CSS; document.head.appendChild(st); }

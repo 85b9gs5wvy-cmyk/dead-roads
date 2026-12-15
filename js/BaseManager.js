@@ -37,6 +37,15 @@ export const CRAFTS = {
   toolkit:     { name: 'Vehicle Toolkit', desc: 'Hold E at the truck\'s hood to repair it to 100%', cost: { materials: 5 } },
 };
 
+// v1.7: where home is. Moving costs Materials and needs enough living survivors to hold the bigger place.
+export const HOME_BASES = {
+  safehouse: { name: 'Safehouse', materials: 0, survivors: 0, desc: 'The original safehouse on 1st Street — fortifications and the watchtower live here' },
+  precinct: { name: 'Police Precinct', materials: 45, survivors: 3, desc: 'Downtown, brick walls and an armoury next door' },
+  waterfront: { name: 'Waterfront Warehouse', building: 'mill', materials: 40, survivors: 4, desc: 'The Millbrook mill on the Bramble River — big, solid, a long way from downtown' },   // v2.0
+  ranger: { name: 'Ranger Station', building: 'ranger', materials: 40, survivors: 4, desc: 'Oakridge, up in the pines — the fire tower sees everything coming' },   // v2.0
+  farmhouse: { name: 'Farmhouse Compound', materials: 35, survivors: 4, desc: 'Ridge Farm out on Route 9 — quiet, far from the hordes, close to fuel' },
+};
+
 export class BaseManager extends EventTarget {
   /**
    * @param {object} o
@@ -64,6 +73,33 @@ export class BaseManager extends EventTarget {
     // where survivors come out when you switch / respawn: v1.2 – inside the main room by the work lamp, facing the front door
     this.spawn = house ? house.localToWorld(new THREE.Vector3(0.8, 0.6, 1.8)) : new THREE.Vector3();
     this.spawnYaw = house ? house.rotation.y + Math.PI : 0;
+    this.homeId = 'safehouse';
+    this.sites = { safehouse: { center: this.center.clone(), spawn: this.spawn.clone(), spawnYaw: this.spawnYaw, locker: locker ? { pos: locker.position.clone(), yaw: locker.rotation.y } : null } };
+    this.onRelocate = null;   // (id) – main.js re-points the siege, map marker, locker colliders
+  }
+
+  get homeName() { return HOME_BASES[this.homeId]?.name ?? 'Safehouse'; }
+  /** v1.7: can the community move home to `id`? */
+  canRelocate(id) {
+    const B = HOME_BASES[id];
+    if (!B || !this.sites[id]) return { ok: false, why: 'Unknown base' };
+    if (id === this.homeId) return { ok: false, why: 'Already home' };
+    if (this.game.rucksack) return { ok: false, why: 'Deposit your rucksack first' };
+    const living = this.community.living.length;
+    if (living < B.survivors) return { ok: false, why: `Needs ${B.survivors} survivors (you have ${living})` };
+    if (this.game.resources.materials < B.materials) return { ok: false, why: `Needs ${B.materials} Materials` };
+    return { ok: true };
+  }
+  /** v1.7: move home. free = restoring a save */
+  relocate(id, { free = false } = {}) {
+    if (!free) { const c = this.canRelocate(id); if (!c.ok) return c; this.game.addResource('materials', -HOME_BASES[id].materials); }
+    const S = this.sites[id]; if (!S) return { ok: false, why: 'Unknown base' };
+    this.homeId = id;
+    this.center.copy(S.center); this.spawn.copy(S.spawn); this.spawnYaw = S.spawnYaw;
+    if (this.locker && S.locker) { this.locker.position.copy(S.locker.pos); this.locker.rotation.y = S.locker.yaw; this.locker.updateMatrixWorld(true); }
+    this.onRelocate?.(id);
+    this.dispatchEvent(new CustomEvent('relocated', { detail: id }));
+    return { ok: true };
   }
 
   get atBase() {

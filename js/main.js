@@ -10,7 +10,7 @@ import { ElevatorSystem } from './ElevatorSystem.js';
 
 import { ModelLoader } from './ModelLoader.js';
 import { FirstPersonController } from './FirstPersonController.js';
-import { Environment, terrainHeight, groundHeight, addFlatPad } from './Environment.js';
+import { Environment, terrainHeight, groundHeight, addFlatPad, townY, millY, oakY } from './Environment.js';
 import { GameState } from './GameState.js';
 import { HUD } from './HUD.js';
 import { Particles } from './Particles.js';
@@ -21,7 +21,7 @@ import { DayNightCycle, ReflectionProbe } from './Environment.js';
 import { AudioDirector } from './AudioDirector.js';
 import { FlashlightSystem } from './FlashlightSystem.js';
 import { CommunityManager, TRAITS } from './CommunityManager.js';
-import { BaseManager, FACILITIES, CRAFTS } from './BaseManager.js';
+import { BaseManager, FACILITIES, CRAFTS, HOME_BASES } from './BaseManager.js';
 import { VehicleSystem, VehicleFleet, CRUISER } from './VehicleSystem.js';
 import { OutpostSystem } from './OutpostSystem.js';
 import { SaveSystem, SaveManager } from './SaveSystem.js';
@@ -40,7 +40,10 @@ import { TEX_KEYS } from './ModelLoader.js';
 import { FortificationSystem } from './FortificationSystem.js';   // v1.6
 import { BossSystem } from './BossSystem.js';                     // v1.6
 import { Countryside } from './Countryside.js';                   // v1.7
-import { LandmarkLoader } from './LandmarkLoader.js';             // v1.7
+import { LandmarkLoader } from './LandmarkLoader.js';
+import { QuestSystem } from './QuestSystem.js';                   // v1.8
+import { Roads } from './Roads.js';                               // v2.0
+import { Towns } from './Towns.js';                               // v2.0             // v1.7
 
 // -------------------------------------------------------------------------------------
 // Quality presets & continuous Quality Slider builder (0 = Ultra Low / Potato .. 100 = High)
@@ -292,8 +295,11 @@ const HEARTS = [
   { id: 'gas', name: 'Gas Station', x: -33.9, z: -150, guards: 2 },
   { id: 'garage', name: 'Depot', x: 22, z: -64, guards: 2 },
   { id: 'south', name: 'Far South', x: 18, z: -189, guards: 3, sprinter: true },
+  { id: 'creek', name: 'Pine Creek', x: -30, z: 751, guards: 3, sprinter: true },   // v1.7: guarded by a Juggernaut
+  { id: 'millbrook', name: 'Millbrook', x: 322, z: -98, guards: 3, sprinter: true },   // v2.0
+  { id: 'oakridge', name: 'Oakridge', x: -300, z: 170, guards: 3, sprinter: true },     // v2.0: a Juggernaut walks past it
 ];
-for (const h of HEARTS) addFlatPad(h.x, h.z, 4, 8);
+for (const h of HEARTS) addFlatPad(h.x, h.z, 4, 8, h.z > 600 ? townY() : CITY.inMillbrook(h.x, h.z) ? millY() : CITY.inOakridge(h.x, h.z) ? oakY() : 0);
 addFlatPad(-49, 497, 24, 35);   // v1.7: Ridge Farm yard (farmhouse, barn, silo)
 
 const env = new Environment(scene, { quality: Q, anisotropy: Q.stripPBR ? 1 : renderer.capabilities.getMaxAnisotropy(), onStatus: (m) => setStatus(m), shadowSplit: SHADOW_SPLIT, shadowNear: SHADOW_NEAR });
@@ -337,6 +343,11 @@ ZOMBIE_SPAWNS.push(...[[0, 100], [-60, 120], [60, 180], [28, 150], [-28, 200], [
 ZOMBIE_SPAWNS.push(...[[-70, 6], [-89, -18], [70, -132], [89, -152], [-118, 8], [110, -134]].slice(0, Q.extraZombies ? 6 : 4));
 const SUBURB_IDS = CITY.HOUSES.map((h) => h.id);
 // v1.7 Route 9 North: along the highway, the fields and the woods
+ZOMBIE_SPAWNS.push(...[[0, -262], [-150, -296], [160, -302], [346, 120], [-352, 420], [200, -96], [-170, 40]].slice(0, Q.extraZombies ? 7 : 4));   // v2.0 county roads
+ZOMBIE_SPAWNS.push(...[[60, -232], [150, -262], [130, 30], [170, -45], [100, -246]].slice(0, Q.extraZombies ? 5 : 3));   // v2.0 industrial yard + strip
+ZOMBIE_SPAWNS.push(...[[-330, 100], [-376, 150], [-310, 140], [-348, 176]].slice(0, Q.extraZombies ? 4 : 3));   // v2.0 Oakridge
+ZOMBIE_SPAWNS.push(...[[268, -90], [300, -50], [262, -45], [330, -86]].slice(0, Q.extraZombies ? 4 : 3));   // v2.0 Millbrook
+ZOMBIE_SPAWNS.push(...[[-12, 700], [30, 726], [-44, 722], [8, 760]].slice(0, Q.extraZombies ? 4 : 3));   // v1.7 Pine Creek
 ZOMBIE_SPAWNS.push(...[[4, 290], [-60, 330], [86, 318], [30, 420], [-70, 420], [2, 560], [-40, 600], [60, 620]].slice(0, Q.extraZombies ? 8 : 5));
 const TOWER_IDS = ['officeTower', 'apartmentTower'];
 let vehicle = null, outpost = null, saves = null, mobile = null;
@@ -348,7 +359,7 @@ let cityProps = null;
 let elevators = null;
 let fort = null, bosses = null;   // v1.6
 let streamer = null;              // v1.7: landmark GPU streaming
-let country = null, outer = null; // v1.7: Route 9 North props, lazily streamed outer landmarks
+let country = null, outer = null, quests = null, roads = null, towns = null;   // v2.0: roads   // v1.8: quests // v1.7: Route 9 North props, lazily streamed outer landmarks
 
 function overlayOpen(st) { st.lock = controller.enabled; st.paused = !paused; paused = true; controller.releaseLock(); }
 function overlayClose(st) { if (st.paused) paused = false; st.paused = false; if (st.lock || TOUCH) controller.requestLock(); }
@@ -425,7 +436,7 @@ async function placeModels() {
   if (locker && house) {
     const p = house.scene.localToWorld(LOCKER_LOCAL.clone());
     locker.scene.position.copy(p); locker.scene.rotation.y = HOUSE.ry + Math.PI / 2;
-    scene.add(locker.scene); locker.scene.updateMatrixWorld(true); controller.addColliders(locker.scene);
+    scene.add(locker.scene); locker.scene.updateMatrixWorld(true); controller.addColliders(locker.scene, 'locker');   // v1.7: tagged – it moves with home
   }
   if (shed) {
     const s = shed.scene;
@@ -528,7 +539,10 @@ async function placeModels() {
   cityProps.setCullDistance(renderDist);
   for (const r of cityProps.footprints()) exclusions.push(r);
   setStatus('Planting the countryside…', 0.885);
-  country = await new Countryside({ scene, env, quality: Q, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m), loader: models, shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();
+  setStatus('Paving the county roads…', 0.88);
+  roads = new Roads({ scene, env, addCollider: (m) => controller.addColliders(m), shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();   // v2.0
+  towns = await new Towns({ scene, loader: models, quality: Q, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m), shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();
+  country = await new Countryside({ scene, env, quality: Q, heightAt: groundHeight, townY: townY(), addCollider: (m) => controller.addColliders(m), loader: models, shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();
   for (const c of [...suburbCrates.map((x) => ({ scene: x })), car, locker, ...crates.map((x) => ({ scene: x })), ...gasCrates.map((x) => ({ scene: x })), ...indoorCrates.map((x) => ({ scene: x.obj })), ...precinctCrates.map((x) => ({ scene: x }))]) addCullRoot(c?.scene);
   return { exclusions, crates, blockers: [car?.scene, ...cityProps.colliders].filter(Boolean), enterRoots: [house?.scene, store?.scene, clinic?.scene, shed?.scene, gas?.scene, house2?.scene, apart?.scene, ...towers, ...suburbs].filter(Boolean), suburbCrates, cruisers, precinctCrates, house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene, gas: gas?.scene, gasCrates, indoorCrates };
 }
@@ -580,6 +594,44 @@ async function boot() {
   community = new CommunityManager({ game, controller, weapon });
   base = new BaseManager({ game, community, controller, camera, hud, weapon, house, locker, audio });
   base.occluded = (eye, p) => !interior.lineClear(eye, p);
+  // ---- v1.7: other homes the community can move to -------------------------------------
+  {
+    const pb = interior.buildings.find((b) => b.id === 'precinct');
+    if (pb) {
+      const F = pb.floors?.[0] ?? 0.15, W = (x, y, z) => pb.root.localToWorld(new THREE.Vector3(x, y, z));
+      base.sites.precinct = { center: W(0, 0, -7), spawn: W(0, F + 0.05, -1.8), spawnYaw: pb.root.rotation.y + Math.PI, locker: { pos: W(-2.8, F, -0.8), yaw: pb.root.rotation.y + Math.PI } };
+    }
+    const ml = CITY.OUTER_LANDMARKS.find((l) => l.id === 'mill');   // v2.0: Waterfront Warehouse – spawn + locker outside the street door
+    if (ml) {
+      const c = Math.cos(ml.ry), sn = Math.sin(ml.ry), y0 = millY();
+      const W = (lx, ly, lz) => new THREE.Vector3(ml.x + lx * c + lz * sn, y0 + ly, ml.z - lx * sn + lz * c);
+      base.sites.waterfront = { center: W(0, 0, -8), spawn: W(-0.6, 0.06, 1.6), spawnYaw: ml.ry + Math.PI, locker: { pos: W(3.6, 0, 1.0), yaw: ml.ry + Math.PI } };
+    }
+    const rs = CITY.OUTER_LANDMARKS.find((l) => l.id === 'ranger');   // v2.0: Ranger Station – spawn + locker on the porch
+    if (rs) {
+      const c = Math.cos(rs.ry), sn = Math.sin(rs.ry), y0 = oakY();
+      const W = (lx, ly, lz) => new THREE.Vector3(rs.x + lx * c + lz * sn, y0 + ly, rs.z - lx * sn + lz * c);
+      base.sites.ranger = { center: W(0, 0, -5), spawn: W(-1.6, 0.46, 1.3), spawnYaw: rs.ry + Math.PI, locker: { pos: W(3.6, 0.4, 1.2), yaw: rs.ry + Math.PI } };
+    }
+    const fh = CITY.OUTER_LANDMARKS.find((l) => l.id === 'farmhouse');
+    if (fh) {
+      const c = Math.cos(fh.ry), sn = Math.sin(fh.ry), y0 = groundHeight(fh.x - sn * 4, fh.z - fh.ry * 0 - Math.cos(fh.ry) * 4);
+      const W = (lx, ly, lz) => new THREE.Vector3(fh.x + lx * c + lz * sn, y0 + ly, fh.z - lx * sn + lz * c);
+      base.sites.farmhouse = { center: W(0, 0, -4), spawn: W(-1.5, 0.56, 1.3), spawnYaw: fh.ry + Math.PI, locker: { pos: W(3.6, 0.5, 1.9), yaw: fh.ry + Math.PI } };
+    }
+  }
+  base.onRelocate = (id) => {
+    if (locker) {
+      controller.removeColliders('locker'); controller.addColliders(locker, 'locker');
+      const cr = cullRoots.find((r) => r.obj === locker); if (cr) new THREE.Box3().setFromObject(locker).getCenter(cr.center);
+    }
+    if (siege) {
+      siege.fort = id === 'safehouse' ? fort : null;   // the window raids only make sense at the fortified safehouse
+      siege.isInside = (p) => interior.isInside(HOME_BASES[id]?.building ?? id, p);   // v2.0: the base id may differ from its building's
+    }
+    const hp = homePoi(); if (hp) { hp.x = base.center.x; hp.z = base.center.z; hp.name = base.homeName; }
+    map?.invalidate?.();
+  };
   for (const [k, n] of [['food', 4], ['meds', 1], ['materials', 4]]) game.addResource(k, n);
   hud.setSurvivor(community.active);
   community.addEventListener('switched', (e) => hud.setSurvivor(e.detail));
@@ -606,12 +658,13 @@ async function boot() {
   };
   scavenge.onLoot = (kind) => { if (kind === 'rucksack') audio.rucksack(true); };
   weapon.onSwing = () => audio.swing();
-  weapon.onHitZombie = (z, head) => audio.hitFlesh(head);
+  weapon.onHitZombie = (z, head, kind) => { if (kind === 'melee') audio.meleeImpact(); audio.hitFlesh(head); };
   weapon.onHitWorld = () => audio.clang();
   base.onOpenMenu = () => openMenu();
   dayNight.addEventListener('newDay', (e) => {
     game.day = e.detail;
     const lines = base.onNewDay(e.detail);
+    { const ql = quests?.onNewDay(); if (ql) lines.push(ql); }   // v1.8 morale
     hud.banner(`Day ${e.detail}`, lines);
   });
   dayNight.addEventListener('phase', (e) => {
@@ -690,20 +743,21 @@ async function boot() {
   weather.setRoofs(interior.roofs());
   { const wpost = dayNight.post; dayNight.post = () => { wpost?.(); interior.applyLighting(dayNight, weather); applyViewFog(); }; }
   siege = new SiegeManager({ game, zombies, base, community, dayNight, hud, audio, quality: Q });
-  siege.isInside = (p) => interior.isInside('safehouse', p);
+  siege.isInside = (p) => interior.isInside(base.homeId ?? 'safehouse', p);
   // ---- v1.6: base fortifications -------------------------------------------------------
   if (house) {
     fort = new FortificationSystem({ scene, house, controller, camera, game, hud, audio, interior, zombies, base, community, particles, touch: TOUCH });
     zombies.hazard = (z, dt) => fort.hazard(z, dt);
     interior.reinforceInfo = () => fort.reinforceInfo();
     interior.onReinforce = () => fort.reinforceDoor();
-    siege.fort = fort;
+    siege.fort = base.homeId === 'safehouse' ? fort : null;
     fort.addEventListener('changed', () => saves?.saveNow('fort'));
   }
   hud.weapon = weapon; hud.siege = siege;
   weather.addEventListener('change', (e) => { if (e.detail === 'storm') hud.toast('A storm is rolling in…'); });
   base.addEventListener('upgraded', () => siege.addNoise(18, 'construction'));
   siege.addEventListener('ended', () => saves.saveNow('siege'));
+  vehicle?.addEventListener?.('trunk', () => saves?.saveNow('trunk'));   // v1.8: trunk contents are saved the moment they change
   for (const c of gasCrates) scavenge.add(c, { premium: true });
   if (gas) {
     await zombies.addSleepers([
@@ -725,8 +779,20 @@ async function boot() {
   for (const c of suburbCrates) scavenge.add(c, { premium: true });
   // v1.7 countryside crates + the streamed outer landmarks (all saved by key, so the index list above never shifts)
   for (const c of country?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);
+  for (const c of towns?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);   // v2.0: industrial yard + strip crates (saved by key)
   outer = new LandmarkLoader({ scene, loader: models, interior, controller, scavenge, zombies, heightAt: groundHeight, world: weapon.world, extraZombies: Q.extraZombies,
     labels: { food: 'the pantry', meds: 'the medicine cabinet', materials: 'the tools', mixed: 'the drawers', fuel: 'the fuel cans' } });
+  INTERIOR_SPECS.store2 ??= { ...INTERIOR_SPECS.store, name: 'Pine Creek General' };   // v1.7: the same corner_store.glb
+  INTERIOR_SPECS.mb_diner ??= { ...INTERIOR_SPECS.diner, name: 'Dockside Diner' };          // v2.0 Millbrook reuses models
+  INTERIOR_SPECS.mb_store ??= { ...INTERIOR_SPECS.store, name: 'Millbrook Grocer' };
+  INTERIOR_SPECS.mb_house ??= { ...INTERIOR_SPECS.house2, name: 'River House' };
+  INTERIOR_SPECS.freight ??= { ...INTERIOR_SPECS.mill, name: 'Freight Warehouse' };             // v2.0 Stage D
+  INTERIOR_SPECS.pharmacy ??= { ...INTERIOR_SPECS.clinic, name: 'County Pharmacy' };
+  INTERIOR_SPECS.stripmart ??= { ...INTERIOR_SPECS.store, name: 'Strip Mart' };
+  INTERIOR_SPECS.aptA ??= { ...INTERIOR_SPECS.apartment, name: 'Commerce Apartments A' };
+  INTERIOR_SPECS.aptB ??= { ...INTERIOR_SPECS.apartment, name: 'Commerce Apartments B' };
+  INTERIOR_SPECS.oak_cabin1 ??= { ...INTERIOR_SPECS.suburban, suburb: false, name: 'Hillside Cabin' };   // v2.0 Oakridge
+  INTERIOR_SPECS.oak_cabin2 ??= { ...INTERIOR_SPECS.suburban, suburb: false, name: 'Ridge Cabin' };
   for (const L of CITY.OUTER_LANDMARKS) outer.add(L);
   for (const id of ['store', 'clinic', 'gas', 'house2', 'apartment', ...TOWER_IDS, 'precinct', ...SUBURB_IDS]) {
     const sp = interior.spawns(id);
@@ -787,6 +853,18 @@ async function boot() {
       if (roof) elevators?.ensurePower(id);
       p = t.pos; yaw = t.yaw; name = t.name;
     }
+    else if (name === 'industrial') {   // v2.0: Yard Road by the freight warehouse
+      p = new THREE.Vector3(96, 0, -252); p.y = groundHeight(p.x, p.z); yaw = Math.PI / 2; name = 'Industrial Yard';
+    }
+    else if (name === 'oakridge') {   // v2.0: in front of the ranger station
+      p = new THREE.Vector3(-322, 0, 108.6); p.y = groundHeight(p.x, p.z); yaw = Math.PI; name = 'Oakridge';
+    }
+    else if (name === 'millbrook') {   // v2.0: Mill Valley Road in front of the mill
+      p = new THREE.Vector3(272, 0, -74); p.y = groundHeight(p.x, p.z); yaw = 0; name = 'Millbrook';
+    }
+    else if (name === 'town') {   // v1.7: Creek Street, Pine Creek
+      p = new THREE.Vector3(-10, 0, CITY.CREEK_ST.z + 5.4); p.y = groundHeight(p.x, p.z); yaw = 0; name = 'Pine Creek';
+    }
     else if (name === 'farmhouse') {   // v1.7: on the drive in front of the Ridge Farmhouse porch
       p = new THREE.Vector3(-37.5, 0, 487.5); p.y = groundHeight(p.x, p.z); yaw = Math.PI / 2; name = 'Ridge Farmhouse';
     }
@@ -827,6 +905,7 @@ async function boot() {
       refuel: () => { if (vehicle) { for (const v of vehicle.list ?? [vehicle]) v.fuel = 100; hud.toast('Every vehicle refuelled'); } },
       killNearby: () => hud.toast(`Killed ${zombies.killNearby(controller.position, 40)} zombies`),
       siege: () => { if (!siege.warn('noise')) hud.toast('A siege is already under way'); },
+      quest: () => { const r = quests?.offerByRadio(); hud.toast(r ? 'Radio: a survivor needs a favour' : quests?.active ? 'A personal quest is already active' : 'Nobody is resting at base to ask'); },
       radio: async () => { const kind = await radio.trigger(); hud.toast(kind === 'trader' ? 'Radio: a trader is on the air' : 'Radio: distress call'); },
       teleport: teleportTo,
       giveGear: () => {
@@ -859,6 +938,10 @@ async function boot() {
   }
   // v1.7 countryside: the farm (streamed – markers stay), the lookout, the fields, the woods
   for (const L of CITY.OUTER_LANDMARKS) pois.push({ name: L.name, kind: 'enter', x: L.x + Math.sin(L.ry) * 4, z: L.z + Math.cos(L.ry) * 4 });
+  pois.push({ name: CITY.INDUSTRIAL.name, kind: 'area', x: 60, z: -280 }, { name: CITY.COMMERCIAL.name, kind: 'area', x: 186, z: 36 });   // v2.0 Stage D
+  pois.push({ name: CITY.OAKRIDGE.name, kind: 'area', x: -330, z: 90 }, { name: 'Log Yard', kind: 'area', x: -376, z: 84 }, { name: 'Oakridge Plague Heart', kind: 'area', x: -300, z: 182 });   // v2.0
+  pois.push({ name: CITY.MILLBROOK.name, kind: 'area', x: 300, z: -100 }, { name: 'Millbrook Pier', kind: 'area', x: 232, z: -78 }, { name: 'Millbrook Plague Heart', kind: 'area', x: 322, z: -106 });   // v2.0
+  pois.push({ name: CITY.PINE_CREEK.name, kind: 'area', x: -46, z: 700 }, { name: 'Pine Creek Plague Heart', kind: 'area', x: -30, z: 760 });
   pois.push({ name: CITY.LOOKOUT.name, kind: 'area', x: CITY.LOOKOUT.x + 6, z: CITY.LOOKOUT.z }, { name: 'The Deep Woods', kind: 'area', x: -100, z: 580 }, { name: 'Route 9 North', kind: 'area', x: -24, z: 268 });
   for (const f of CITY.FIELDS) pois.push({ name: f.name, kind: 'area', x: (f.x0 + f.x1) / 2, z: (f.z0 + f.z1) / 2 });
   // v1.7 neighbourhood labels
@@ -878,6 +961,14 @@ async function boot() {
     onOpen: () => { overlayOpen(tradeSt); hud.prompt(null); }, onClose: () => overlayClose(tradeSt),
   });
   map.radio = radio;
+  // ---- v1.8: survivor personal quests + morale --------------------------------------------
+  quests = new QuestSystem({ scene, loader: models, zombies, scavenge, community, game, base, hud, audio, map, controller, heightAt: groundHeight,
+    addColliders: (o, tag) => controller.addColliders(o, tag), removeColliders: (tag) => controller.removeColliders(tag) });
+  radio.questHook = quests;
+  { const k0 = zombies.onKill; zombies.onKill = (z) => { k0?.(z); quests.onKill(z); }; }
+  scavenge.onSearched = (c) => quests.onSearched(c);
+  quests.addEventListener('changed', () => saves?.saveNow('quest'));
+  siege.addEventListener('ended', (e) => quests.siegeResult(!!e.detail?.won));
   radio.addEventListener('changed', () => saves.saveNow('radio'));
   community.addEventListener('recruited', () => saves.saveNow('recruit'));
   try { const w = await models.load('./models/survivor.glb'); models.dispose(w); } catch { /* actors report a missing model themselves */ }
@@ -938,6 +1029,7 @@ async function boot() {
   saves.interior = interior;
   saves.elevators = elevators;
   saves.fort = fort; saves.bosses = bosses;   // v1.6
+  saves.quests = quests;                      // v1.8
   saves.isValidPos = (x, z, y = 0) => CITY.isValidStandPoint(x, z) && interior.standOk(x, z, y);
   saves.relocate = (what) => {
     if (what === 'vehicle') vehicle?.placeAt(TRUCK.x, TRUCK.z, TRUCK.yaw);
@@ -1002,11 +1094,13 @@ function toggleLight() {
 
 let kiaOpen = false;
 
+function homePoi() { return map?.pois?.find((p) => p.kind === 'home') ?? null; }
+
 function placeAtBase() {
   elevators?.release();
   const p = base.spawn;
   controller.position.set(p.x, p.y, p.z);
-  controller.position.y = Math.max(groundHeight(p.x, p.z), 0.56);
+  controller.position.y = Math.max(groundHeight(p.x, p.z), p.y - 0.04);   // v1.7: the farmhouse porch / precinct floor
   controller.velocity.set(0, 0, 0);
   controller.yaw = base.spawnYaw; controller.pitch = 0;
   controller._eyeY = controller.position.y + controller.eyeHeight;
@@ -1022,7 +1116,9 @@ function menuModel() {
     siegeNoise: siege?.noise,
     canEnlist: followers ? (s) => followers.canEnlist(s) : null,
     crafts: CRAFTS, canCraft: (id) => base.canCraft(id), craftCost: (id) => base.craftCost(id), inventory: game.inventory,
-    fort: fort?.menuModel() ?? null,   // v1.6
+    fort: base.homeId === 'safehouse' ? fort?.menuModel() ?? null : null,   // v1.6 (v1.7: only while the safehouse is home)
+    quest: quests?.menuModel() ?? null,   // v1.8
+    home: { name: base.homeName, options: Object.entries(HOME_BASES).filter(([id]) => base.sites[id]).map(([id, B]) => ({ id, ...B, current: id === base.homeId, ...base.canRelocate(id) })) },
   };
 }
 
@@ -1039,6 +1135,16 @@ function openMenu() {
     onEnlist: (i) => { followers?.enlist(community.survivors[i]); hud.showBaseMenu(menuModel(), handlers); },
     onDismiss: () => { followers?.dismiss(); hud.showBaseMenu(menuModel(), handlers); },
     onCraft: (id) => { const r = base.craft(id); hud.toast(r.ok ? `Crafted: ${CRAFTS[id].name}` : r.why); hud.showBaseMenu(menuModel(), handlers); },
+    onQuest: (a) => {   // v1.8: 'talk:<i>' or 'abandon'
+      if (a === 'abandon') quests?.abandon();
+      else { const r = quests?.offer(+a.split(':')[1]); if (r && !r.ok) hud.toast(r.why); }
+      hud.showBaseMenu(menuModel(), handlers);
+    },
+    onHome: (id) => {   // v1.7
+      const r = base.relocate(id);
+      if (r.ok) { hud.toast(`Home is now the ${HOME_BASES[id].name}`); saves?.saveNow('relocate'); closeMenu(); placeAtBase(); return; }
+      hud.toast(r.why); hud.showBaseMenu(menuModel(), handlers);
+    },
     onFort: (a) => { const r = fort?.act(a) ?? { ok: false, why: '' }; if (!r.ok && r.why) hud.toast(r.why); hud.showBaseMenu(menuModel(), handlers); },   // v1.6
     onClose: () => closeMenu(),
   };
@@ -1185,6 +1291,8 @@ function updateCulling(dt, force = false) {
   const props = cityProps.cull(_cam.x, _cam.z, view);
   const envDrawn = env.cullView(_cam.x, _cam.z, { view, indoor });
   country?.cull(_cam.x, _cam.z, view);   // v1.7
+  roads?.cull(_cam.x, _cam.z, view);     // v2.0
+  towns?.cull(_cam.x, _cam.z, view);
   if (zombies) zombies.viewDist = indoor ? INDOOR_VIEW : Infinity;
   let roots = 0;
   for (const c of cullRoots) {
@@ -1253,6 +1361,7 @@ function loop() {
     outpost?.update(dt, t, !driving);
     followers?.update(dt, { paused, driving });
     radio?.update(dt, { paused, driving });
+    if (!paused) quests?.update(dt);   // v1.8
     hearts?.update(dt, { paused });
     fort?.update(dt, { paused, driving, view: renderDist, focus: _cam });   // v1.6
     bosses?.update(dt, { paused, driving });
@@ -1263,6 +1372,7 @@ function loop() {
     flashlight.update(dt, THREE.MathUtils.clamp(1 - (nearest - 1.5) / 6, 0, 1), dayNight.night, Math.max(dayNight.night, interior.indoor));
     hud.info.flashlight = flashlight.on; hud.info.clock = dayNight.clock; hud.info.day = dayNight.day; hud.info.phase = dayNight.phase;
     audio.night = dayNight.night;
+    { const cz = camera.position.z; audio.country = THREE.MathUtils.clamp((cz - 236) / 50, 0, 1) * (CITY.inTown(camera.position.x, cz, 10) ? 0.55 : 1); }   // v1.8 countryside bed
     audio.update(dt, camera, { zombies: zombies.zombies, healthFrac: game.health / 100, dead: game.dead });
   }
   if (game) {
@@ -1284,7 +1394,7 @@ function loop() {
   cityProps?.update(dt, t);
   updateCulling(dt);
   streamer?.update(_cam.x, _cam.z, renderDist + 50);   // v1.7
-  if (!paused) outer?.update(_cam.x, _cam.z, renderDist + 50);
+  if (!paused) outer?.update(_cam.x, _cam.z, renderDist + 60);   // v2.0: streaming radius render distance + 60 m
   updateSun(controller.position);
   reflections?.update(dt, { sky, dayNight, weather, lamps: env.lightLevel !== undefined ? 1 - Math.min(1, env.lightLevel * 2) : 1 });
   sky.position.copy(camera.position);

@@ -133,6 +133,7 @@ export class ScavengeSystem {
 
   #complete(c, mode) {
     c.searched = true;
+    this.onSearched?.(c);   // v1.8: QuestSystem watches for its marked crate
     this.#cancel();
     if (c.bias === 'armory') return this.#armory(c, mode);   // v1.5: precinct armory / evidence lockers
     // loot: 1-3 rolls; fast search grabs a bit less

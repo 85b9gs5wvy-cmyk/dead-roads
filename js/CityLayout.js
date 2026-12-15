@@ -27,15 +27,17 @@ export const BOUNDS = { x0: -130, x1: 130, z0: -206, z1: 250 };           // bou
 // (Pine Creek sits at the far end). The countryside is NOT a city zone: the terrain stays hilly (cityMask = 0), but it
 // is playable – walkable, valid for saves, walled at its edges.
 export const COUNTRY = { name: 'Route 9 North', x0: -170, x1: 170, z0: 250, z1: 780 };
-export const WORLD_BOUNDS = { x0: -170, x1: 170, z0: -206, z1: 780 };     // everything you can reach (map, player clamp)
-export const HIGHWAY = { name: 'Route 9', half: 4.2, shoulder: 1.8, z0: 246, z1: 780 };
+export const WORLD_BOUNDS = { x0: -400, x1: 400, z0: -360, z1: 790 };     // v2.0: the whole county – loop highway, Millbrook, Oakridge
+export const HIGHWAY = { name: 'Route 9', half: 4.2, shoulder: 1.8, z0: 246, z1: 772 };
 const sstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 /** centre line of the country highway: straight out of downtown, two long S-bends, straight again into Pine Creek */
 export function highwayX(z) {
   if (z <= 268) return 0;
   return 34 * Math.sin((z - 268) / 70) * sstep(268, 330, z) * (1 - sstep(600, 655, z));
 }
-export function inCountry(x, z, pad = 0) { return x > COUNTRY.x0 - pad && x < COUNTRY.x1 + pad && z > COUNTRY.z0 - pad && z < COUNTRY.z1 + pad; }
+/** v2.0: open land = anywhere inside the county bounds (Route 9 North, the loop, the east / west valleys) */
+export function inCountry(x, z, pad = 0) { const W = WORLD_BOUNDS; return x > W.x0 - pad && x < W.x1 + pad && z > W.z0 - pad && z < W.z1 + pad; }
+export function inNorthCountry(x, z, pad = 0) { return x > COUNTRY.x0 - pad && x < COUNTRY.x1 + pad && z > COUNTRY.z0 - pad && z < COUNTRY.z1 + pad; }
 export function highwayDist(x, z) { return Math.abs(x - highwayX(z)); }
 /** v1.7 farmland & farm (world rects / spots, shared by Environment, the countryside props, the map and loot) */
 export const FIELDS = [
@@ -48,6 +50,84 @@ export const WOODS = { x0: -168, x1: 168, z0: 522, z1: 650 };
 export const CLEARINGS = [[-52, 497, 30], [70, 575, 16], [-95, 600, 14], [120, 540, 12]];   // [x, z, r] – the farm, and three in the woods
 export const LOOKOUT = { x: 46, z: 380, r: 9, name: 'Valley Lookout' };
 export const VALLEY = { x: 112, z: 392, r: 40, depth: 17 };
+
+// ------------------------------------------------------------------------------------------------- v2.0 county roads
+// A two-lane perimeter loop around the county, the south crossroads below Main Avenue, the east valley road (over the river
+// into Millbrook) and the west hill road (up into Oakridge). Polylines are resampled every 2 m; Environment grades the
+// terrain to a smoothed profile along them, Roads.js lays the asphalt. Pine Creek's Creek Street is part of the loop.
+export const RIVER = { name: 'Bramble River', x: 236, amp: 16, period: 95, half: 8, depth: 6.5 };
+export function riverX(z) { return RIVER.x + RIVER.amp * Math.sin(z / RIVER.period); }
+const LOOP_X = 340, LOOP_S = -300, LOOP_N = 716;
+const eastX = (z) => LOOP_X + 18 * Math.sin((z + 120) / 110);
+const westX = (z) => -LOOP_X - 22 * Math.sin((z - 40) / 80) * (0.6 + 0.4 * Math.cos(z / 230));
+const wig = (a, b, n, f) => Array.from({ length: n + 1 }, (_, i) => { const t = i / n; return f(a + (b - a) * t, t); });
+export const ROADS = [
+  { id: 'south', name: 'County Road 1', half: 3.8, shoulder: 1.6, pts: [[0, -204], [0, -240], [2, -270], [0, LOOP_S]] },
+  { id: 'loopS', name: 'Perimeter Loop (south)', half: 3.8, shoulder: 1.6, loop: true,
+    pts: [[westX(LOOP_S + 40), LOOP_S + 40], [-LOOP_X + 14, LOOP_S + 8], [-LOOP_X + 50, LOOP_S], ...wig(-LOOP_X + 90, LOOP_X - 90, 12, (x) => [x, LOOP_S + 6 * Math.sin(x / 70)]), [LOOP_X - 50, LOOP_S], [LOOP_X - 14, LOOP_S + 8], [eastX(LOOP_S + 40), LOOP_S + 40]] },
+  { id: 'loopE', name: 'Perimeter Loop (east)', half: 3.8, shoulder: 1.6, loop: true,
+    pts: [...wig(LOOP_S + 40, LOOP_N - 40, 26, (z) => [eastX(z), z]), [LOOP_X - 14, LOOP_N - 8], [LOOP_X - 50, LOOP_N]] },
+  { id: 'loopNE', name: 'Perimeter Loop (north-east)', half: 3.8, shoulder: 1.6, loop: true,
+    pts: [[LOOP_X - 50, LOOP_N], ...wig(LOOP_X - 90, 62, 7, (x) => [x, LOOP_N + 5 * Math.sin(x / 60) * Math.min(1, (x - 62) / 40)])] },
+  { id: 'loopNW', name: 'Perimeter Loop (north-west)', half: 3.8, shoulder: 1.6, loop: true,
+    pts: [...wig(-62, -LOOP_X + 90, 7, (x) => [x, LOOP_N + 5 * Math.sin(x / 60) * Math.min(1, (-62 - x) / 40)]), [-LOOP_X + 50, LOOP_N], [-LOOP_X + 14, LOOP_N - 8]] },
+  { id: 'loopW', name: 'Perimeter Loop (west)', half: 3.8, shoulder: 1.6, loop: true,
+    pts: [[-LOOP_X + 14, LOOP_N - 8], ...wig(LOOP_N - 40, LOOP_S + 40, 30, (z) => [westX(z), z])] },
+  { id: 'east', name: 'Mill Valley Road', half: 3.8, shoulder: 1.6,
+    pts: [[129, -132], [160, -132], [190, -126], ...wig(205, 300, 8, (x) => [x, -124 + (x - 205) * 0.62 + 6 * Math.sin((x - 205) / 30)]), [eastX(-62), -62]] },
+  // v2.0 Stage D: Commerce Avenue (downtown's Center Street → the Commercial Strip → Mill Valley Road) and Yard Road
+  // (County Road 1 → the Industrial & Rail Yard → the south loop)
+  { id: 'commerce', name: 'Commerce Avenue', half: 4.2, shoulder: 1.4,
+    pts: [[83, 70], [100, 70], [125, 62], [146, 40], [152, 0], [154, -40], [156, -80], [158, -110], [160, -131]] },
+  { id: 'yard', name: 'Yard Road', half: 4.0, shoulder: 1.4,
+    pts: [[0, -252], [40, -252], [120, -250], [175, -254], [200, -275], [206, -297]] },
+  { id: 'west', name: 'Oakridge Hill Road', half: 3.6, shoulder: 1.4,
+    pts: [[-129, 6], [-160, 6], [-185, 14], ...wig(-200, -300, 10, (x) => [x, 20 + (-200 - x) * 0.9 + 18 * Math.sin((-200 - x) / 22)]), [westX(120), 120]] },
+];
+// every road resampled every 2 m: [x, z, cumulative length]
+for (const r of ROADS) {
+  const out = []; let L = 0;
+  for (let i = 0; i < r.pts.length - 1; i++) {
+    const [ax, az] = r.pts[i], [bx, bz] = r.pts[i + 1], d = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.round(d / 2));
+    for (let k = 0; k < n; k++) { const t = k / n; out.push([ax + (bx - ax) * t, az + (bz - az) * t, L + d * t]); }
+    L += d;
+  }
+  const e = r.pts[r.pts.length - 1]; out.push([e[0], e[1], L]); r.samples = out; r.length = L;
+  // Chaikin-smoothed corners: two passes on the sample chain (ends pinned)
+  for (let pass = 0; pass < 3; pass++) for (let i = 1; i < out.length - 1; i++) { out[i][0] = (out[i - 1][0] + 2 * out[i][0] + out[i + 1][0]) / 4; out[i][1] = (out[i - 1][1] + 2 * out[i][1] + out[i + 1][1]) / 4; }
+  // bridges: where the road crosses the river
+  r.bridges = [];
+  for (let i = 1; i < out.length; i++) {
+    const a = out[i - 1][0] - riverX(out[i - 1][1]), b = out[i][0] - riverX(out[i][1]);
+    if (Math.sign(a) !== Math.sign(b)) r.bridges.push({ i, s: out[i][2], span: 34, x: out[i][0], z: out[i][1] });
+  }
+}
+export const BRIDGES = ROADS.flatMap((r) => r.bridges.map((b) => ({ ...b, road: r.id, half: r.half + r.shoulder })));
+// spatial hash of road segments (24 m cells) for fast distance queries
+const RCELL = 24, _rh = new Map();
+for (const [ri, r] of ROADS.entries()) for (let i = 0; i < r.samples.length - 1; i++) {
+  const [x, z] = r.samples[i], k = `${Math.floor(x / RCELL)},${Math.floor(z / RCELL)}`;
+  (_rh.get(k) ?? _rh.set(k, []).get(k)).push(ri * 100000 + i);
+}
+/** nearest county road to (x, z): { d, road, i, t, s (metres along), x, z } or null beyond ~24 m */
+export function roadQuery(x, z) {
+  const cx = Math.floor(x / RCELL), cz = Math.floor(z / RCELL); let best = null;
+  for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
+    for (const code of _rh.get(`${cx + a},${cz + b}`) ?? []) {
+      const r = ROADS[Math.floor(code / 100000)], i = code % 100000, p = r.samples[i], q = r.samples[i + 1];
+      const dx = q[0] - p[0], dz = q[1] - p[1], L2 = dx * dx + dz * dz || 1;
+      const t = Math.max(0, Math.min(1, ((x - p[0]) * dx + (z - p[1]) * dz) / L2));
+      const px = p[0] + dx * t, pz = p[1] + dz * t, d = Math.hypot(x - px, z - pz);
+      if (!best || d < best.d) best = { d, road: r, i, t, s: p[2] + (q[2] - p[2]) * t, x: px, z: pz };
+    }
+  }
+  return best;
+}
+/** on a bridge deck? returns the bridge or null */
+export function bridgeAt(x, z) {
+  const q = roadQuery(x, z); if (!q || q.d > q.road.half + q.road.shoulder + 0.4) return null;
+  return q.road.bridges.find((b) => Math.abs(q.s - b.s) < b.span / 2) ?? null;
+}
 
 export const AVENUE = { name: 'Main Avenue', x0: -7.2, x1: 7.2, z0: -206, z1: 250 };
 export const AVENUES = [
@@ -152,8 +232,59 @@ export const HOUSES = [
 for (const h of HOUSES) ENTERABLE[h.id] = { model: 'suburban_house', name: `${h.street} house`, x: h.x, z: h.z, ry: h.ry, suburb: true };
 
 /** v1.7 outer landmarks: loaded only when you come near (LandmarkLoader), saved by id. Front = local +Z. body = local proxy box(es). */
+// v1.7 Pine Creek: a one-street town where Route 9 (straight here, x = 0) meets Creek Street
+export const PINE_CREEK = { name: 'Pine Creek', x0: -66, x1: 66, z0: 664, z1: 772 };
+export const CREEK_ST = { name: 'Creek Street', z: 716, half: 4, x0: -62, x1: 62 };
+export const TOWN_WALK = 2.6;   // sidewalk width
+export function inTown(x, z, m = 0) { return x >= PINE_CREEK.x0 - m && x <= PINE_CREEK.x1 + m && z >= PINE_CREEK.z0 - m && z <= PINE_CREEK.z1 + m; }
+export function townSurface(x, z) {
+  if (!inTown(x, z)) return null;
+  const ax = Math.abs(x - highwayX(z)), dz = Math.abs(z - CREEK_ST.z), onSt = x >= CREEK_ST.x0 && x <= CREEK_ST.x1;
+  if (ax <= HIGHWAY.half || (onSt && dz <= CREEK_ST.half)) return 'street';
+  if (ax <= HIGHWAY.half + TOWN_WALK || (onSt && dz <= CREEK_ST.half + TOWN_WALK)) return 'sidewalk';
+  return null;
+}
+
+// v2.0 Millbrook: a riverside mill town on Mill Valley Road, east of the Bramble River
+export const MILLBROOK = { name: 'Millbrook', x0: 252, x1: 358, z0: -108, z1: -30 };   // x1 takes in the loop where Mill Valley Road meets it
+export const DOCKS = [{ x0: 228, x1: 256, z0: -64, z1: -60 }, { x0: 224, x1: 232, z0: -74, z1: -50 }];   // the pier and its T-head
+export function inMillbrook(x, z, m = 0) { const M = MILLBROOK; return x >= M.x0 - m && x <= M.x1 + m && z >= M.z0 - m && z <= M.z1 + m; }
+export function dockAt(x, z) { return DOCKS.some((d) => x >= d.x0 && x <= d.x1 && z >= d.z0 && z <= d.z1); }
+
+// v2.0 Oakridge: a logging & lookout town up in the western pine ridges, where Oakridge Hill Road meets the west loop
+export const OAKRIDGE = { name: 'Oakridge', x0: -388, x1: -292, z0: 78, z1: 178 };
+export function inOakridge(x, z, m = 0) { const O = OAKRIDGE; return x >= O.x0 - m && x <= O.x1 + m && z >= O.z0 - m && z <= O.z1 + m; }
+export const LOG_YARD = { x0: -384, x1: -368, z0: 88, z1: 172 };
+
+// v2.0 Stage D: the central city grows south (Industrial & Rail Yard) and east (Commercial Strip & Pharmacy). Both are
+// level with the city (y 0) and reached by their own roads.
+export const INDUSTRIAL = { name: 'Industrial & Rail Yard', x0: 22, x1: 196, z0: -288, z1: -214 };
+export const COMMERCIAL = { name: 'Commercial Strip', x0: 120, x1: 200, z0: -62, z1: 42 };
+export const FLAT_ZONES = [INDUSTRIAL, COMMERCIAL];
+export const RAIL = { z: -226, x0: 24, x1: 194 };
+export function inZone(Z, x, z, m = 0) { return x >= Z.x0 - m && x <= Z.x1 + m && z >= Z.z0 - m && z <= Z.z1 + m; }
+
 export const OUTER_LANDMARKS = [
   { id: 'farmhouse', model: 'farmhouse_base', name: 'Ridge Farmhouse', x: -44, z: 486, ry: Math.PI / 2, body: [{ x0: -6, x1: 6, z0: -9, z1: 0, h: 9 }] },
+  // v1.7 Pine Creek – streamed the same way (store2 shares corner_store.glb with downtown, so it is never released)
+  { id: 'diner', model: 'diner_cafe', name: "Rosie's Diner", town: true, x: -22, z: 690, ry: Math.PI / 2, body: [{ x0: -7, x1: 7, z0: -11, z1: 0, h: 5.5 }] },
+  { id: 'hardware', model: 'hardware_store', name: 'Pine Creek Hardware', town: true, x: 22, z: 690, ry: -Math.PI / 2, body: [{ x0: -8, x1: 8, z0: -14, z1: 0, h: 6 }] },
+  { id: 'store2', model: 'corner_store', name: 'Pine Creek General', town: true, keep: true, x: 22, z: 742, ry: -Math.PI / 2, body: [{ x0: -5.5, x1: 5.5, z0: -10, z1: 0, h: 3.6 }] },
+  // v2.0 Millbrook (mb_diner / mb_store / mb_house reuse existing models; LandmarkLoader only frees a model nobody else holds)
+  { id: 'mill', model: 'mill_warehouse', name: 'Mill Warehouse', mill: true, x: 272, z: -65.5, ry: Math.PI, body: [{ x0: -10, x1: 10, z0: -16, z1: 0, h: 10 }, { x0: -12.4, x1: -10.4, z0: -15, z1: -13, h: 18 }] },
+  { id: 'mb_diner', model: 'diner_cafe', name: 'Dockside Diner', mill: true, x: 306, z: -72, ry: 0, body: [{ x0: -7, x1: 7, z0: -11, z1: 0, h: 5.5 }] },
+  { id: 'mb_store', model: 'corner_store', name: 'Millbrook Grocer', mill: true, keep: true, x: 278, z: -87, ry: 0, body: [{ x0: -5.5, x1: 5.5, z0: -10, z1: 0, h: 3.6 }] },
+  { id: 'mb_house', model: 'house_2story', name: 'River House', mill: true, keep: true, x: 310, z: -58, ry: Math.PI, body: [{ x0: -7, x1: 7, z0: -12, z1: 0, h: 7 }] },
+  // v2.0 Oakridge (the cabins reuse suburban_house.glb, which the suburbs hold – never freed)
+  { id: 'ranger', model: 'ranger_station', name: 'Ranger Station & Fire Tower', oak: true, x: -322, z: 114, ry: Math.PI, body: [{ x0: -6, x1: 6, z0: -10, z1: 0, h: 6 }, { x0: -14.6, x1: -9.4, z0: -9.6, z1: -2.4, h: 12 }] },
+  { id: 'oak_cabin1', model: 'suburban_house', name: 'Hillside Cabin', oak: true, keep: true, x: -312, z: 160, ry: Math.PI, body: [{ x0: -6, x1: 6, z0: -10, z1: 0, h: 6 }] },
+  { id: 'oak_cabin2', model: 'suburban_house', name: 'Ridge Cabin', oak: true, keep: true, x: -335, z: 160, ry: Math.PI, body: [{ x0: -6, x1: 6, z0: -10, z1: 0, h: 6 }] },
+  // v2.0 Stage D (shared models stay resident; the freight warehouse is a second mill_warehouse.glb)
+  { id: 'freight', model: 'mill_warehouse', name: 'Freight Warehouse', ind: true, x: 110, z: -259, ry: 0, body: [{ x0: -10, x1: 10, z0: -16, z1: 0, h: 10 }, { x0: -12.4, x1: -10.4, z0: -15, z1: -13, h: 18 }] },
+  { id: 'pharmacy', model: 'clinic_interior', name: 'County Pharmacy', com: true, keep: true, x: 138, z: 10, ry: Math.PI / 2, body: [{ x0: -6, x1: 6, z0: -11, z1: 0, h: 4 }] },
+  { id: 'stripmart', model: 'corner_store', name: 'Strip Mart', com: true, keep: true, x: 142, z: -30, ry: Math.PI / 2, body: [{ x0: -5.5, x1: 5.5, z0: -10, z1: 0, h: 3.6 }] },
+  { id: 'aptA', model: 'apartment_2story', name: 'Commerce Apartments A', com: true, keep: true, x: 162, z: 20, ry: -Math.PI / 2, body: [{ x0: -6, x1: 6, z0: -10, z1: 0, h: 7.5 }] },
+  { id: 'aptB', model: 'apartment_2story', name: 'Commerce Apartments B', com: true, keep: true, x: 164, z: -20, ry: -Math.PI / 2, body: [{ x0: -6, x1: 6, z0: -10, z1: 0, h: 7.5 }] },
   { id: 'barn', model: 'red_barn', name: 'Red Barn', x: -48, z: 510, ry: Math.PI / 2, body: [{ x0: -7, x1: 7, z0: -16, z1: 0, h: 8.6 }, { x0: 7.5, x1: 12.3, z0: -8.4, z1: -3.6, h: 13 }] },
 ];
 
@@ -223,6 +354,8 @@ export function sidewalkRects() {
 export function surfaceAt(x, z) {
   if (!inCity(x, z, 0.5)) {
     if (!inCountry(x, z, 0.5)) return 'outside';
+    const ts = townSurface(x, z); if (ts) return ts;                                // v1.7 Pine Creek
+    const rq = roadQuery(x, z); if (rq && rq.d <= rq.road.half) return 'street';     // v2.0 county roads
     if (z >= HIGHWAY.z0 && highwayDist(x, z) <= HIGHWAY.half) return 'street';   // v1.7 Route 9
     return 'country';
   }
@@ -328,7 +461,8 @@ export function walkablePoints() {
       if ((s === 'street' || s === 'alley' || s === 'sidewalk') && !insideBuilding(x, z, 0.6)) _walk.push([x, z]);
     }
   }
-  for (let z = 252; z < COUNTRY.z1 - 2; z += 2.5) for (const o of [-2.5, 0, 2.5]) _walk.push([highwayX(z) + o, z]);   // v1.7 Route 9
+  for (let z = 252; z < HIGHWAY.z1 - 2; z += 2.5) for (const o of [-2.5, 0, 2.5]) _walk.push([highwayX(z) + o, z]);   // v1.7 Route 9
+  for (const r of ROADS) for (let i = 0; i < r.samples.length; i += 2) _walk.push([r.samples[i][0], r.samples[i][1]]);   // v2.0 county roads
   return _walk;
 }
 
@@ -453,13 +587,13 @@ export function barricadeSpots() {
   const lineX = (x0, x1, z, jitter = 0.15) => { for (let x = x0 + 1.5; x <= x1 - 1.4; x += 3.05) out.push({ x, z: z + (rnd() - 0.5) * jitter, ry: (rnd() - 0.5) * 0.08 }); };
   const lineZ = (z0, z1, x, jitter = 0.15) => { for (let z = z0 + 1.5; z <= z1 - 1.4; z += 3.05) out.push({ x: x + (rnd() - 0.5) * jitter, z, ry: Math.PI / 2 + (rnd() - 0.5) * 0.08 }); };
   // v1.7: Main Avenue's north end is open – it becomes Route 9 into the countryside
-  lineX(AVENUE.x0 - SIDEWALK, AVENUE.x1 + SIDEWALK, AVENUE.z0 + 1.2);          // south end
+  // v2.0: Main Avenue's south end is open too – County Road 1 to the south crossroads
   for (const s of STREETS.slice(0, 2)) for (const xs of [-1, 1]) {   // street ends (v1.7: 1st Street west / Mill Street east now open onto the suburbs)
     if ((s.name === '1st Street' && xs < 0) || (s.name === 'Mill Street' && xs > 0)) continue;
     lineZ(s.z - s.half - SIDEWALK, s.z + s.half + SIDEWALK, xs * (DISTRICT.x1 - 1.2));
   }
   // v1.7: the suburbs' own dead ends
-  for (const s of STREETS.filter((q) => q.suburb)) lineZ(s.z - s.half - SIDEWALK, s.z + s.half + SIDEWALK, s.x0 < 0 ? s.x0 + 1.2 : s.x1 - 1.2);
+  // v2.0: Maple Street runs on west (Oakridge Hill Road) and Elm Street east (Mill Valley Road) – no dead ends any more
   for (const A of AVENUES.filter((q) => q.suburb)) { lineX(A.x0 - SIDEWALK, A.x1 + SIDEWALK, A.z1 - 1.2); lineX(A.x0 - SIDEWALK, A.x1 + SIDEWALK, A.z0 + 1.2); }
   for (const a of ALLEYS.filter((q) => q.name === 'West Alley' || q.name === 'East Alley')) { lineX(a.x0, a.x1, a.z1 - 1.2); lineX(a.x0, a.x1, a.z0 + 1.2); }
   lineZ(-74, -70, DISTRICT.x1 - 1.2);                                             // depot lane
@@ -471,23 +605,22 @@ export function barricadeSpots() {
   lineZ(LOTS.depot.z0, -76, LOTS.depot.x0 + 0.5, 0.05); lineZ(-66, LOTS.depot.z1, LOTS.depot.x0 + 0.5, 0.05);
   // v1.4 downtown: side avenues' north ends, the Harbor Lane dead ends
   for (const A of DT_AVENUES.slice(1)) lineX(A.x0 - SIDEWALK, A.x1 + SIDEWALK, A.z1 - 1.2);
-  for (const s of DT_STREETS) for (const xs of [-1, 1]) lineZ(s.z - s.half - SIDEWALK, s.z + s.half + SIDEWALK, xs < 0 ? s.x0 + 1.2 : s.x1 - 1.2);
+  for (const s of DT_STREETS) for (const xs of [-1, 1]) if (!(s.name === 'Center Street' && xs > 0)) lineZ(s.z - s.half - SIDEWALK, s.z + s.half + SIDEWALK, xs < 0 ? s.x0 + 1.2 : s.x1 - 1.2);
   return out;
 }
 
 /** cone + sawhorse dressing near the barricades and the depot gate */
 export function coneSpots() {
-  return [[-9.6, 245.6], [9.4, 244.8], [-4.5, -201.5],   // v1.7: Main Avenue's north end is open (Route 9)
-    [0.5, -202.2], [5.2, -201.8],
-    [41.5, 3], [41.2, 9.5], [-41.6, -129], [-127.4, 2.4], [127.2, -128.6],   // v1.7: the old 1st St west / Mill St east ends are open [11.6, -77.5], [11.4, -64.6], [12.6, -78.4],
+  return [[-9.6, 245.6], [9.4, 244.8], [-10.4, -201.5], [10.2, -201.8],   // v1.7 / v2.0: both ends of Main Avenue are open – cones pushed to the kerbs
+    [41.5, 3], [41.2, 9.5], [-41.6, -129], [-127.4, 11.8], [127.2, -138.2],   // v1.7: the old 1st St west / Mill St east ends are open [11.6, -77.5], [11.4, -64.6], [12.6, -78.4],
     [-11.5, -2.8], [-11.8, -22.6], [2.2, -128], [-3.2, -136.4],
     // v1.4 downtown
     [-62, 244], [-58.5, 243.2], [58, 244.4], [61.8, 243.6], [78.4, 137], [78, 143.5], [-78.2, 207], [-78.6, 213.2],
     [-2.6, 136.8], [1.8, 143.4], [11.2, 79.2], [11.6, 98.6], [-11.4, 149.4], [-11.2, 168.4]];
 }
 export function sawhorseSpots() {
-  return [{ x: -9.2, z: 242, ry: Math.PI / 2 }, { x: -1, z: -200, ry: 0.1 }, { x: 40, z: 6, ry: Math.PI / 2 }, { x: -40, z: -132, ry: Math.PI / 2 }, { x: 12, z: -71, ry: Math.PI / 2 },
-    { x: 60, z: 242.5, ry: 0.15 }, { x: 77, z: 70, ry: Math.PI / 2 }, { x: -77, z: 140, ry: Math.PI / 2 }];
+  return [{ x: -9.2, z: 242, ry: Math.PI / 2 }, { x: -11.2, z: -200, ry: Math.PI / 2 }, { x: 40, z: 6, ry: Math.PI / 2 }, { x: -40, z: -132, ry: Math.PI / 2 }, { x: 12, z: -71, ry: Math.PI / 2 },
+    { x: 60, z: 242.5, ry: 0.15 }, { x: 77, z: 78.2, ry: 0.1 }, { x: -77, z: 140, ry: Math.PI / 2 }];
 }
 
 /** dumpsters in the alleys: [{ x, z, ry }] */
@@ -561,15 +694,16 @@ export function boundaryWalls() {
     { x0: D.x0 - t, x1: D.x0, z0: D.z0 - t, z1: 6 - gap }, { x0: D.x0 - t, x1: D.x0, z0: 6 + gap, z1: D.z1 },   // district west side (1st St gap)
     { x0: D.x1, x1: D.x1 + t, z0: D.z0 - t, z1: -132 - gap }, { x0: D.x1, x1: D.x1 + t, z0: -132 + gap, z1: D.z1 },   // east side (Mill St gap)
     // Maple Heights (west) and Elm Park (east) outer walls
-    { x0: W.x0 - t, x1: W.x0, z0: W.z0 - t, z1: W.z1 + t }, { x0: W.x0, x1: W.x1, z0: W.z1, z1: W.z1 + t }, { x0: W.x0, x1: W.x1, z0: W.z0 - t, z1: W.z0 },
-    { x0: E.x1, x1: E.x1 + t, z0: E.z0 - t, z1: E.z1 + t }, { x0: E.x0, x1: E.x1, z0: E.z1, z1: E.z1 + t }, { x0: E.x0, x1: E.x1, z0: E.z0 - t, z1: E.z0 },
-    { x0: D.x0, x1: D.x1, z0: D.z0 - t, z1: D.z0 },                                                         // south edge
-    { x0: T.x0 - t, x1: T.x0 - t + t, z0: T.z0 - t, z1: T.z1 + t }, { x0: T.x1, x1: T.x1 + t, z0: T.z0 - t, z1: T.z1 + t },   // downtown sides
+    { x0: W.x0 - t, x1: W.x0, z0: W.z0 - t, z1: 6 - gap }, { x0: W.x0 - t, x1: W.x0, z0: 6 + gap, z1: W.z1 + t },   // v2.0: Oakridge Hill Road gap
+    { x0: W.x0, x1: W.x1, z0: W.z1, z1: W.z1 + t }, { x0: W.x0, x1: W.x1, z0: W.z0 - t, z1: W.z0 },
+    { x0: E.x1, x1: E.x1 + t, z0: E.z0 - t, z1: -132 - gap }, { x0: E.x1, x1: E.x1 + t, z0: -132 + gap, z1: E.z1 + t },   // v2.0: Mill Valley Road gap
+    { x0: E.x0, x1: E.x1, z0: E.z1, z1: E.z1 + t }, { x0: E.x0, x1: E.x1, z0: E.z0 - t, z1: E.z0 },
+    { x0: D.x0, x1: -9.6, z0: D.z0 - t, z1: D.z0 }, { x0: 9.6, x1: D.x1, z0: D.z0 - t, z1: D.z0 },        // south edge (v2.0: County Road 1 gap)
+    { x0: T.x0 - t, x1: T.x0 - t + t, z0: T.z0 - t, z1: T.z1 + t }, { x0: T.x1, x1: T.x1 + t, z0: T.z0 - t, z1: 70 - gap }, { x0: T.x1, x1: T.x1 + t, z0: 70 + gap, z1: T.z1 + t },   // downtown sides (v2.0: Commerce Avenue gap)
     { x0: T.x0, x1: -10.2, z0: T.z1, z1: T.z1 + t }, { x0: 10.2, x1: T.x1, z0: T.z1, z1: T.z1 + t },       // north edge (v1.7: Route 9 gap)
-    // v1.7 countryside: west / east / north walls and the shoulders either side of downtown
-    { x0: COUNTRY.x0 - t, x1: COUNTRY.x0, z0: COUNTRY.z0 - t, z1: COUNTRY.z1 + t }, { x0: COUNTRY.x1, x1: COUNTRY.x1 + t, z0: COUNTRY.z0 - t, z1: COUNTRY.z1 + t },
-    { x0: COUNTRY.x0, x1: COUNTRY.x1, z0: COUNTRY.z1, z1: COUNTRY.z1 + t },
-    { x0: COUNTRY.x0, x1: T.x0 - t, z0: COUNTRY.z0 - t, z1: COUNTRY.z0 }, { x0: T.x1 + t, x1: COUNTRY.x1, z0: COUNTRY.z0 - t, z1: COUNTRY.z0 },
+    // v2.0: the county's outer edge (the old countryside side walls and downtown shoulders are gone – it's all open land)
+    { x0: WORLD_BOUNDS.x0 - t, x1: WORLD_BOUNDS.x0, z0: WORLD_BOUNDS.z0 - t, z1: WORLD_BOUNDS.z1 + t }, { x0: WORLD_BOUNDS.x1, x1: WORLD_BOUNDS.x1 + t, z0: WORLD_BOUNDS.z0 - t, z1: WORLD_BOUNDS.z1 + t },
+    { x0: WORLD_BOUNDS.x0, x1: WORLD_BOUNDS.x1, z0: WORLD_BOUNDS.z1, z1: WORLD_BOUNDS.z1 + t }, { x0: WORLD_BOUNDS.x0, x1: WORLD_BOUNDS.x1, z0: WORLD_BOUNDS.z0 - t, z1: WORLD_BOUNDS.z0 },
     { x0: T.x0 - t, x1: D.x0, z0: T.z0 - t, z1: T.z0 }, { x0: D.x1, x1: T.x1 + t, z0: T.z0 - t, z1: T.z0 },   // downtown's southern shoulders
   ];
 }

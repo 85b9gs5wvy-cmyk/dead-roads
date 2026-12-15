@@ -53,7 +53,7 @@ export class SiegeManager extends EventTarget {
     if (this.state !== 'idle') return false;
     this.state = 'warning'; this.countdown = 60; this.noise = 0; this.nightsSince = 0;
     this.audio?.siegeDrums(6);
-    this.hud.banner('Base siege', [reason === 'night' ? 'Something is moving in the dark — a horde is coming' : 'All that noise drew a horde to the safehouse', 'Shut the front door — they will try to smash it in · 60 seconds']);
+    this.hud.banner('Base siege', [reason === 'night' ? 'Something is moving in the dark — a horde is coming' : `All that noise drew a horde to the ${(this.base.homeName ?? 'safehouse').toLowerCase()}`, 'Shut the front door — they will try to smash it in · 60 seconds']);
     this.#ensurePool();
     this.dispatchEvent(new CustomEvent('warning'));
     return true;

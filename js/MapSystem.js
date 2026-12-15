@@ -101,7 +101,7 @@ export class MapSystem {
   open() {
     if (this.isOpen) return;
     const B = this.city?.BOUNDS, p = this.controller?.position;
-    if (B && p && this.city.WORLD_BOUNDS && p.z > B.z1 - 4) this.setRegion('world');
+    if (B && p && this.city.WORLD_BOUNDS && !this.city.inCity(p.x, p.z, 4)) this.setRegion('world');   // v2.0: anywhere out of town
     this.el.classList.add('show'); this.#layout(); this.#draw(); this.onOpen?.(); }
   close() { if (!this.isOpen) return; this.el.classList.remove('show'); this.onClose?.(); }
   toggle() { if (this.isOpen) this.close(); else this.open(); }
@@ -206,11 +206,32 @@ export class MapSystem {
   #countryLayer(g, R, poly) {
     const C = this.city, K = C.COUNTRY, s = this.dpr;
     // hill shading, coarse (every 6 m)
-    for (let z = K.z0; z < K.z1; z += 6) for (let x = K.x0; x < K.x1; x += 6) {
-      const h = this.heightAt(x + 3, z + 3), sx = this.heightAt(x + 6, z + 3) - this.heightAt(x, z + 3);
-      const l = THREE.MathUtils.clamp(36 + h * 1.1 - sx * 4, 18, 70);
-      R({ x0: x, x1: x + 6.4, z0: z, z1: z + 6.4 }, `rgb(${l * 0.82 | 0},${l * 0.9 | 0},${l * 0.6 | 0})`);
+    const WB = C.WORLD_BOUNDS, st = 8;   // v2.0: the whole county, hill-shaded
+    for (let z = WB.z0; z < WB.z1; z += st) for (let x = WB.x0; x < WB.x1; x += st) {
+      if (C.inCity(x + 4, z + 4)) continue;
+      const h = this.heightAt(x + 4, z + 4), sx = this.heightAt(x + 8, z + 4) - this.heightAt(x, z + 4);
+      const l = THREE.MathUtils.clamp(36 + h * 0.9 - sx * 3, 16, 72);
+      R({ x0: x, x1: x + st + 0.4, z0: z, z1: z + st + 0.4 }, `rgb(${l * 0.82 | 0},${l * 0.9 | 0},${l * 0.6 | 0})`);
     }
+    // v2.0: the Bramble River and the county roads (bridges drawn pale over the water)
+    if (C.RIVER) {
+      g.strokeStyle = '#3d6a70'; g.lineWidth = (C.RIVER.half * 2) * this.scale; g.lineCap = 'round'; g.beginPath();
+      for (let z = WB.z0; z <= WB.z1; z += 8) { const [px, py] = this.toMap(C.riverX(z), z); if (z === WB.z0) g.moveTo(px, py); else g.lineTo(px, py); }
+      g.stroke();
+    }
+    for (const r of C.ROADS ?? []) {
+      for (const [col, w] of [['#2a2925', (r.half + r.shoulder) * 2], ['#56534d', r.half * 2]]) {
+        g.strokeStyle = col; g.lineWidth = w * this.scale; g.lineCap = 'round'; g.lineJoin = 'round'; g.beginPath();
+        r.samples.forEach(([x, z], i) => { const [px, py] = this.toMap(x, z); if (i) g.lineTo(px, py); else g.moveTo(px, py); });
+        g.stroke();
+      }
+      for (const b of r.bridges) { const [px, py] = this.toMap(b.x, b.z); g.fillStyle = '#9a958a'; g.beginPath(); g.arc(px, py, Math.max(3, (r.half + 2) * this.scale), 0, 6.283); g.fill(); }
+    }
+    g.save(); g.fillStyle = 'rgba(233,225,210,.5)'; g.font = `600 ${Math.round(9 * s)}px "Segoe UI", sans-serif`;
+    for (const [t, x, z] of [['PERIMETER LOOP', 300, -292], ['CR 1', 6, -250], ['MILL VALLEY RD', 175, -140], ['OAKRIDGE HILL RD', -235, 30], ['BRAMBLE RIVER', 250, 300], ['COMMERCE AVE', 160, -100], ['YARD RD', 150, -246]]) {
+      const [px, py] = this.toMap(x, z); g.save(); g.translate(px, py); g.rotate(this.turn); g.fillText(t, 0, 0); g.restore();
+    }
+    g.restore();
     R(C.WOODS, 'rgba(20,44,22,.75)');
     for (const [x, z, r] of C.CLEARINGS) poly(Array.from({ length: 16 }, (_, i) => [x + Math.cos(i / 16 * 6.283) * r, z + Math.sin(i / 16 * 6.283) * r]), 'rgba(70,78,46,.9)');
     const fc = { corn: 'rgba(150,140,60,.75)', wheat: 'rgba(196,164,88,.75)', pasture: 'rgba(96,120,60,.7)' };
@@ -224,6 +245,39 @@ export class MapSystem {
       g.stroke();
     }
     g.strokeStyle = 'rgba(214,170,70,.7)'; g.lineWidth = Math.max(1, this.scale * 0.3); g.setLineDash([this.scale * 3, this.scale * 6]); g.stroke(); g.setLineDash([]);
+    // v1.7 Pine Creek: lots, sidewalks, Creek Street (Route 9 is drawn above)
+    if (C.PINE_CREEK) {
+      const P = C.PINE_CREEK, S = C.CREEK_ST, Wk = C.TOWN_WALK;
+      R(P, 'rgba(58,56,50,.9)');
+      R({ x0: -H.half - Wk, x1: H.half + Wk, z0: P.z0, z1: P.z1 }, '#7d786d');
+      R({ x0: S.x0, x1: S.x1, z0: S.z - S.half - Wk, z1: S.z + S.half + Wk }, '#7d786d');
+      R({ x0: -H.half, x1: H.half, z0: P.z0, z1: P.z1 }, '#56534d');
+      R({ x0: S.x0, x1: S.x1, z0: S.z - S.half, z1: S.z + S.half }, '#56534d');
+      g.save(); g.fillStyle = 'rgba(233,225,210,.55)'; g.font = `600 ${Math.round(8 * s)}px "Segoe UI", sans-serif`;
+      const [sx, sy] = this.toMap(S.x1 - 30, S.z + 1.4); g.translate(sx, sy); g.rotate(this.turn); g.fillText('CREEK ST', 0, 0); g.restore();
+    }
+    for (const Zn of C.FLAT_ZONES ?? []) R(Zn, 'rgba(60,58,54,.92)');   // v2.0 Stage D: yard + strip lots, the rail spur
+    if (C.RAIL) { R({ x0: C.RAIL.x0, x1: C.RAIL.x1, z0: C.RAIL.z - 1.4, z1: C.RAIL.z + 1.4 }, '#6e5a4a'); }
+    for (const r of (C.ROADS ?? []).filter((q) => q.id === 'commerce' || q.id === 'yard')) {
+      g.strokeStyle = '#56534d'; g.lineWidth = r.half * 2 * this.scale; g.beginPath();
+      r.samples.forEach(([x, z], i) => { const [px, py] = this.toMap(x, z); if (i) g.lineTo(px, py); else g.moveTo(px, py); }); g.stroke();
+    }
+    if (C.OAKRIDGE) {   // v2.0 Oakridge + its log yard, then its streets back on top
+      R(C.OAKRIDGE, 'rgba(56,58,46,.9)'); R(C.LOG_YARD, '#6a5236');
+      for (const r of (C.ROADS ?? []).filter((q) => q.id === 'west' || q.id === 'loopW')) {
+        g.strokeStyle = '#56534d'; g.lineWidth = r.half * 2 * this.scale; g.beginPath(); let on = false;
+        r.samples.forEach(([x, z]) => { if (!C.inOakridge(x, z, 4)) { on = false; return; } const [px, py] = this.toMap(x, z); if (on) g.lineTo(px, py); else g.moveTo(px, py); on = true; }); g.stroke();
+      }
+    }
+    // v2.0 Millbrook: level town ground and the pier
+    if (C.MILLBROOK) {
+      R(C.MILLBROOK, 'rgba(58,56,50,.9)');
+      for (const d of C.DOCKS ?? []) R(d, '#8a7454');
+      for (const r of (C.ROADS ?? []).filter((q) => q.id === 'east')) {
+        g.strokeStyle = '#56534d'; g.lineWidth = r.half * 2 * this.scale; g.beginPath();
+        r.samples.forEach(([x, z], i) => { if (!C.inMillbrook(x, z, 4)) return; const [px, py] = this.toMap(x, z); g.lineTo(px, py); }); g.stroke();
+      }
+    }
     // lookout pad
     const L = C.LOOKOUT; poly(Array.from({ length: 12 }, (_, i) => [L.x + Math.cos(i / 12 * 6.283) * L.r, L.z + Math.sin(i / 12 * 6.283) * L.r]), '#77705f');
     // the farm buildings (also when they are not streamed in)

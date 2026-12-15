@@ -480,7 +480,7 @@ export class WeaponSystem {
     const zh = zHits[0], wh = wHits[0];
     const xh = this.#extraHit(Math.min(zh?.distance ?? Infinity, wh?.distance ?? Infinity) + 0.05);   // Phase 7: plague hearts
     if (xh && this.extraTargets.hitObject(xh.object, this.damage * 1.5 * dmgMul, xh.point, new THREE.Vector3(this._dir.x, 0, this._dir.z).normalize(), 'melee')) {
-      this.particles.bloodBurst(xh.point, this._dir, 30); this.hitStop = 0.08; this.addShake(0.6); this.onHitZombie?.(null, false); return;
+      this.particles.bloodBurst(xh.point, this._dir, 30); this.hitStop = 0.08; this.addShake(0.6); this.onHitZombie?.(null, false, 'melee'); return;
     }
     if (zh && (!wh || zh.distance <= wh.distance + 0.05)) {
       const z = this.zombies.zombieFromObject(zh.object);
@@ -509,6 +509,6 @@ export class WeaponSystem {
     this.addShake(head ? 0.75 : 0.55);
     this.game.emitNoise(point, 7, { loudness: 0.25, source: 'melee' });
     if (this.game.weaponDurability !== undefined) this.game.weaponDurability = Math.max(0, this.game.weaponDurability - this.wearPerHit);
-    this.onHitZombie?.(z, head);
+    this.onHitZombie?.(z, head, 'melee');   // v1.8: the crowbar rings
   }
 }
