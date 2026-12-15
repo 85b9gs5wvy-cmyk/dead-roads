@@ -22,12 +22,55 @@ const { fbm2D, smoothstep, rng } = PT;
 const pads = []; // flattened building pads {x, z, r0, r1}
 export function addFlatPad(x, z, r0, r1) { pads.push({ x, z, r0, r1 }); }
 
+// v1.7 countryside: rolling hills north of downtown, the valley under the lookout, gentler fields, and Route 9 graded
+// into the slopes (a smoothed height profile along the centre line, blended out over ~14 m either side)
+function countryRaw(x, z) {
+  let h = (fbm2D(x * 0.0085, z * 0.0085, 4, 11) - 0.45) * 24 * smoothstep(252, 320, z);
+  const V = CITY.VALLEY, dv = Math.hypot(x - V.x, z - V.z);
+  h -= V.depth * Math.exp(-(dv * dv) / (2 * V.r * V.r));                                  // the valley east of the lookout
+  for (const f of CITY.FIELDS) {                                                           // fields: hills flattened to a third
+    const dx = Math.max(f.x0 - x, 0, x - f.x1), dz = Math.max(f.z0 - z, 0, z - f.z1);
+    h *= 0.35 + 0.65 * smoothstep(0, 18, Math.hypot(dx, dz));
+  }
+  return h;
+}
+let _roadY = null;   // [z0, step, heights] – built once
+function roadProfile() {
+  if (_roadY) return _roadY;
+  const z0 = CITY.HIGHWAY.z0 - 20, step = 2, n = Math.ceil((CITY.COUNTRY.z1 + 20 - z0) / step) + 1;
+  let ys = new Float32Array(n);
+  for (let i = 0; i < n; i++) { const z = z0 + i * step; ys[i] = countryRaw(CITY.highwayX(z), z) * (1 - CITY.cityMask(CITY.highwayX(z), z)); }
+  for (let pass = 0; pass < 3; pass++) {                                                   // ±16 m moving average, three times
+    const out = new Float32Array(n);
+    for (let i = 0; i < n; i++) { let s = 0, c = 0; for (let k = -8; k <= 8; k++) { const j = i + k; if (j >= 0 && j < n) { s += ys[j]; c++; } } out[i] = s / c; }
+    ys = out;
+  }
+  for (let i = 0; i < n; i++) ys[i] *= smoothstep(CITY.HIGHWAY.z0, CITY.HIGHWAY.z0 + 24, z0 + i * step);   // level with Main Avenue
+  const G = 0.075 * step;                                                                  // grade limit (~7.5 %), both ways
+  for (let r = 0; r < 4; r++) {
+    for (let i = 1; i < n; i++) ys[i] = Math.min(ys[i - 1] + G, Math.max(ys[i - 1] - G, ys[i]));
+    for (let i = n - 2; i >= 0; i--) ys[i] = Math.min(ys[i + 1] + G, Math.max(ys[i + 1] - G, ys[i]));
+  }
+  return (_roadY = { z0, step, ys });
+}
+export function roadHeight(z) {
+  const R = roadProfile(), f = (z - R.z0) / R.step, i = Math.max(0, Math.min(R.ys.length - 2, Math.floor(f))), t = Math.min(1, Math.max(0, f - i));
+  return R.ys[i] * (1 - t) + R.ys[i + 1] * t;
+}
+
 export function terrainHeight(x, z) {
   const ax = Math.abs(x);
   let h = 0;
-  h += (fbm2D(x * 0.011, z * 0.011, 4, 3) - 0.45) * 18 * smoothstep(40, 110, ax);  // hills beyond the city
+  h += (fbm2D(x * 0.011, z * 0.011, 4, 3) - 0.45) * 18 * smoothstep(40, 110, ax) * (1 - smoothstep(250, 300, z));  // hills beyond the city
   h += (fbm2D(x * 0.17, z * 0.17, 3, 9) - 0.5) * 0.28;                              // lumpy ground
+  if (z > 246) h += countryRaw(x, z);                                                // v1.7 countryside
   h *= 1 - CITY.cityMask(x, z);                                                      // v1.1: the district is flat
+  if (z > CITY.HIGHWAY.z0 - 10) {                                                    // v1.7: Route 9 cut into the hills
+    const d = CITY.highwayDist(x, z), w = 1 - smoothstep(CITY.HIGHWAY.half + CITY.HIGHWAY.shoulder, 18, d);
+    if (w > 0) h = h * (1 - w) + roadHeight(z) * w;
+    const L = CITY.LOOKOUT, dl = Math.hypot(x - L.x, z - L.z);                       // the lookout pull-off sits level with the road
+    if (dl < L.r + 8) { const k = 1 - smoothstep(L.r, L.r + 8, dl); h = h * (1 - k) + roadHeight(L.z) * k; }
+  }
   let flat = 1;
   for (const p of pads) flat = Math.min(flat, smoothstep(p.r0, p.r1, Math.hypot(x - p.x, z - p.z)));
   return h * flat;
@@ -45,7 +88,7 @@ export class Environment {
     this.scene = scene;
     this.shadowSplit = shadowSplit; this.shadowNear = shadowNear;
     // v1.5.7: what cullView() works on
-    this._cull = { skyline: null, pines: null, trees: [], poles: [], fence: null, smoke: null, grass: [] };
+    this._cull = { skyline: null, pines: null, trees: [], poles: [], fence: null, smoke: null, grass: [], terrain: [] };
     this.quality = quality;
     this.aniso = anisotropy;
     this.onStatus = onStatus;
@@ -107,7 +150,7 @@ export class Environment {
       return v;
     };
     const xs = axis(420, 92, 1.25, 5);   // v1.4: fine grid over the district and downtown
-    const zs = []; for (let z = -420; z < -225; z += 5) zs.push(z); for (let z = -225; z < 268; z += 1.5) zs.push(z); for (let z = 268; z <= 420; z += 5) zs.push(z);
+    const zs = []; for (let z = -420; z < -225; z += 5) zs.push(z); for (let z = -225; z < 268; z += 1.5) zs.push(z); for (let z = 268; z <= 860; z += 4) zs.push(z);   // v1.7: out past Pine Creek
     const nx = xs.length, nz = zs.length;
     const pos = new Float32Array(nx * nz * 3), uv = new Float32Array(nx * nz * 2), col = new Float32Array(nx * nz * 3);
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
@@ -147,9 +190,31 @@ export class Environment {
           diffuseColor *= mix(tA, tB, 0.35 + 0.3 * m);
         #endif`);
     };
-    const mesh = new THREE.Mesh(geo, mat);
-    mesh.receiveShadow = true; mesh.name = 'Terrain';
-    this.scene.add(mesh);
+    // v1.7: the ground is cut into ~70 × 70-vertex tiles (normals computed on the whole grid first, so no seams).
+    // The renderer frustum-culls each tile and cullView() hides tiles past the view distance – with the countryside the
+    // single mesh would have been ~280k triangles drawn every frame.
+    const N = geo.attributes.normal.array, group = new THREE.Group(); group.name = 'TerrainTiles';
+    const CH = 70;
+    for (let j0 = 0; j0 < nz - 1; j0 += CH) for (let i0 = 0; i0 < nx - 1; i0 += CH) {
+      const j1 = Math.min(nz - 1, j0 + CH), i1 = Math.min(nx - 1, i0 + CH), w = i1 - i0 + 1, hgt = j1 - j0 + 1;
+      const P = new Float32Array(w * hgt * 3), U = new Float32Array(w * hgt * 2), C = new Float32Array(w * hgt * 3), NN = new Float32Array(w * hgt * 3);
+      for (let j = 0; j < hgt; j++) for (let i = 0; i < w; i++) {
+        const src = (j0 + j) * nx + (i0 + i), dst = j * w + i;
+        for (let k = 0; k < 3; k++) { P[dst * 3 + k] = pos[src * 3 + k]; C[dst * 3 + k] = col[src * 3 + k]; NN[dst * 3 + k] = N[src * 3 + k]; }
+        U[dst * 2] = uv[src * 2]; U[dst * 2 + 1] = uv[src * 2 + 1];
+      }
+      const ix = [];
+      for (let j = 0; j < hgt - 1; j++) for (let i = 0; i < w - 1; i++) { const a = j * w + i, b = a + 1, c = a + w, d = c + 1; ix.push(a, c, b, b, c, d); }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(P, 3)); g.setAttribute('uv', new THREE.BufferAttribute(U, 2));
+      g.setAttribute('color', new THREE.BufferAttribute(C, 3)); g.setAttribute('normal', new THREE.BufferAttribute(NN, 3));
+      g.setIndex(ix); g.computeBoundingSphere();
+      const mesh = new THREE.Mesh(g, mat); mesh.receiveShadow = true; mesh.name = 'Terrain';   // WeatherSystem finds the shared material by name
+      group.add(mesh);
+      this._cull.terrain.push({ mesh, x: g.boundingSphere.center.x, z: g.boundingSphere.center.z, r: g.boundingSphere.radius });
+    }
+    geo.dispose();
+    this.scene.add(group);
   }
 
   // ---- v1.1 Urban district: streets, sidewalks, markings ----------------------------------
@@ -481,7 +546,7 @@ export class Environment {
       let x, z;
       if (alongX) { x = (r() - 0.5) * 400; z = side < 0 ? D.z0 - 25 - r() * 120 : D.z1 + 25 + r() * 120; }
       else { x = side * (D.x1 + 30 + r() ** 0.7 * 150); z = D.z0 - 60 + r() * (D.z1 - D.z0 + 120); }
-      if (CITY.cityMask(x, z, 40) > 0) { i--; continue; }   // v1.4: never inside (or hugging) the playable city
+      if (CITY.cityMask(x, z, 40) > 0 || z > CITY.BOUNDS.z1) { i--; continue; }   // v1.4: never inside (or hugging) the playable city; v1.7: nor the countryside
       const w = 10 + r() * 22, d = 10 + r() * 22, h = 12 + r() ** 1.6 * 60;
       boxes.push([x, z, w, d, h]);
     }
@@ -705,6 +770,10 @@ export class Environment {
       f.group.visible = d <= view;
       const sh = !this.shadowSplit || d <= near;
       if (sh !== f.shadow) { f.shadow = sh; for (const m of f.parts) m.castShadow = sh; }
+    }
+    for (const t of C.terrain) {   // v1.7 ground tiles (never hidden indoors: it's what you see out of the windows)
+      const v = Math.hypot(px - t.x, pz - t.z) - t.r <= Math.max(view, 40) + 40;
+      if (t.mesh.visible !== v) t.mesh.visible = v;
     }
     for (const g of C.grass) {
       const v = !indoor && Math.hypot(px - g.x, pz - g.z) - g.r <= view;

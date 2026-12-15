@@ -39,6 +39,8 @@ import { collectMeshes, LandmarkStreamer } from './Culling.js';
 import { TEX_KEYS } from './ModelLoader.js';
 import { FortificationSystem } from './FortificationSystem.js';   // v1.6
 import { BossSystem } from './BossSystem.js';                     // v1.6
+import { Countryside } from './Countryside.js';                   // v1.7
+import { LandmarkLoader } from './LandmarkLoader.js';             // v1.7
 
 // -------------------------------------------------------------------------------------
 // Quality presets & continuous Quality Slider builder (0 = Ultra Low / Potato .. 100 = High)
@@ -292,6 +294,7 @@ const HEARTS = [
   { id: 'south', name: 'Far South', x: 18, z: -189, guards: 3, sprinter: true },
 ];
 for (const h of HEARTS) addFlatPad(h.x, h.z, 4, 8);
+addFlatPad(-49, 497, 24, 35);   // v1.7: Ridge Farm yard (farmhouse, barn, silo)
 
 const env = new Environment(scene, { quality: Q, anisotropy: Q.stripPBR ? 1 : renderer.capabilities.getMaxAnisotropy(), onStatus: (m) => setStatus(m), shadowSplit: SHADOW_SPLIT, shadowNear: SHADOW_NEAR });
 
@@ -333,6 +336,8 @@ ZOMBIE_SPAWNS.push(...[[0, 100], [-60, 120], [60, 180], [28, 150], [-28, 200], [
 // v1.7 street hordes in Maple Heights / Elm Park
 ZOMBIE_SPAWNS.push(...[[-70, 6], [-89, -18], [70, -132], [89, -152], [-118, 8], [110, -134]].slice(0, Q.extraZombies ? 6 : 4));
 const SUBURB_IDS = CITY.HOUSES.map((h) => h.id);
+// v1.7 Route 9 North: along the highway, the fields and the woods
+ZOMBIE_SPAWNS.push(...[[4, 290], [-60, 330], [86, 318], [30, 420], [-70, 420], [2, 560], [-40, 600], [60, 620]].slice(0, Q.extraZombies ? 8 : 5));
 const TOWER_IDS = ['officeTower', 'apartmentTower'];
 let vehicle = null, outpost = null, saves = null, mobile = null;
 let weather = null, siege = null, cheats = null;
@@ -343,6 +348,7 @@ let cityProps = null;
 let elevators = null;
 let fort = null, bosses = null;   // v1.6
 let streamer = null;              // v1.7: landmark GPU streaming
+let country = null, outer = null; // v1.7: Route 9 North props, lazily streamed outer landmarks
 
 function overlayOpen(st) { st.lock = controller.enabled; st.paused = !paused; paused = true; controller.releaseLock(); }
 function overlayClose(st) { if (st.paused) paused = false; st.paused = false; if (st.lock || TOUCH) controller.requestLock(); }
@@ -521,6 +527,8 @@ async function placeModels() {
   cityProps = await new CityProps({ scene, loader: models, quality: Q, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m), shadowSplit: SHADOW_SPLIT, shadowNear: SHADOW_NEAR }).build();
   cityProps.setCullDistance(renderDist);
   for (const r of cityProps.footprints()) exclusions.push(r);
+  setStatus('Planting the countryside…', 0.885);
+  country = await new Countryside({ scene, env, quality: Q, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m), loader: models, shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();
   for (const c of [...suburbCrates.map((x) => ({ scene: x })), car, locker, ...crates.map((x) => ({ scene: x })), ...gasCrates.map((x) => ({ scene: x })), ...indoorCrates.map((x) => ({ scene: x.obj })), ...precinctCrates.map((x) => ({ scene: x }))]) addCullRoot(c?.scene);
   return { exclusions, crates, blockers: [car?.scene, ...cityProps.colliders].filter(Boolean), enterRoots: [house?.scene, store?.scene, clinic?.scene, shed?.scene, gas?.scene, house2?.scene, apart?.scene, ...towers, ...suburbs].filter(Boolean), suburbCrates, cruisers, precinctCrates, house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene, gas: gas?.scene, gasCrates, indoorCrates };
 }
@@ -715,6 +723,11 @@ async function boot() {
   for (const b of interior.buildings) if (b.spec.suburb) for (const l of b.loot) scavenge.add(l.node, { bias: l.bias, label: l.bias === 'food' ? 'the kitchen' : l.bias === 'meds' ? 'the nightstand' : l.bias === 'materials' ? 'the closet' : 'the drawers' });
   LABEL.food = 'the shelves';
   for (const c of suburbCrates) scavenge.add(c, { premium: true });
+  // v1.7 countryside crates + the streamed outer landmarks (all saved by key, so the index list above never shifts)
+  for (const c of country?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);
+  outer = new LandmarkLoader({ scene, loader: models, interior, controller, scavenge, zombies, heightAt: groundHeight, world: weapon.world, extraZombies: Q.extraZombies,
+    labels: { food: 'the pantry', meds: 'the medicine cabinet', materials: 'the tools', mixed: 'the drawers', fuel: 'the fuel cans' } });
+  for (const L of CITY.OUTER_LANDMARKS) outer.add(L);
   for (const id of ['store', 'clinic', 'gas', 'house2', 'apartment', ...TOWER_IDS, 'precinct', ...SUBURB_IDS]) {
     const sp = interior.spawns(id);
     if (sp.sleepers.length) await zombies.addSleepers(sp.sleepers);
@@ -773,6 +786,9 @@ async function boot() {
       const t = interior.teleportSpot(id, roof); if (!t) return;
       if (roof) elevators?.ensurePower(id);
       p = t.pos; yaw = t.yaw; name = t.name;
+    }
+    else if (name === 'farmhouse') {   // v1.7: on the drive in front of the Ridge Farmhouse porch
+      p = new THREE.Vector3(-37.5, 0, 487.5); p.y = groundHeight(p.x, p.z); yaw = Math.PI / 2; name = 'Ridge Farmhouse';
     }
     else if (name === 'suburbs') {   // v1.7: alternates Maple Heights / Elm Park
       suburbCycle = (suburbCycle + 1) % 2;
@@ -841,6 +857,10 @@ async function boot() {
     const cx = sh.inner.reduce((a, q) => a + q[0], 0) / 4, cz = sh.inner.reduce((a, q) => a + q[1], 0) / 4;
     pois.push({ name: sh.name, kind: TOWER_IDS.includes(sh.id) ? 'tower' : sh.id === 'precinct' ? 'precinct' : SUBURB_IDS.includes(sh.id) ? 'house' : 'enter', x: cx, z: cz });
   }
+  // v1.7 countryside: the farm (streamed – markers stay), the lookout, the fields, the woods
+  for (const L of CITY.OUTER_LANDMARKS) pois.push({ name: L.name, kind: 'enter', x: L.x + Math.sin(L.ry) * 4, z: L.z + Math.cos(L.ry) * 4 });
+  pois.push({ name: CITY.LOOKOUT.name, kind: 'area', x: CITY.LOOKOUT.x + 6, z: CITY.LOOKOUT.z }, { name: 'The Deep Woods', kind: 'area', x: -100, z: 580 }, { name: 'Route 9 North', kind: 'area', x: -24, z: 268 });
+  for (const f of CITY.FIELDS) pois.push({ name: f.name, kind: 'area', x: (f.x0 + f.x1) / 2, z: (f.z0 + f.z1) / 2 });
   // v1.7 neighbourhood labels
   pois.push({ name: CITY.WEST_SUBURB.name, kind: 'area', x: -88, z: 30 }, { name: CITY.EAST_SUBURB.name, kind: 'area', x: 88, z: -100 });
   map = new MapSystem({
@@ -1164,6 +1184,7 @@ function updateCulling(dt, force = false) {
   const view = indoor ? Math.min(INDOOR_VIEW, renderDist) : renderDist;
   const props = cityProps.cull(_cam.x, _cam.z, view);
   const envDrawn = env.cullView(_cam.x, _cam.z, { view, indoor });
+  country?.cull(_cam.x, _cam.z, view);   // v1.7
   if (zombies) zombies.viewDist = indoor ? INDOOR_VIEW : Infinity;
   let roots = 0;
   for (const c of cullRoots) {
@@ -1178,7 +1199,7 @@ function updateCulling(dt, force = false) {
     const cast = !SHADOW_SPLIT || d <= SHADOW_NEAR;
     if (cast !== c.cast) { c.cast = cast; for (const m of c.casters) m.castShadow = cast; }
   }
-  window.__CULL = { indoor, view, props, env: envDrawn, roots, of: cullRoots.length, stream: streamer?.summary ?? '' };   // console / perf debugging
+  window.__CULL = { indoor, view, props, env: envDrawn, roots, of: cullRoots.length, stream: `${streamer?.summary ?? ''} ${outer?.summary ?? ''}`.trim() };   // console / perf debugging
 }
 
 const clock = new THREE.Clock();
@@ -1263,6 +1284,7 @@ function loop() {
   cityProps?.update(dt, t);
   updateCulling(dt);
   streamer?.update(_cam.x, _cam.z, renderDist + 50);   // v1.7
+  if (!paused) outer?.update(_cam.x, _cam.z, renderDist + 50);
   updateSun(controller.position);
   reflections?.update(dt, { sky, dayNight, weather, lamps: env.lightLevel !== undefined ? 1 - Math.min(1, env.lightLevel * 2) : 1 });
   sky.position.copy(camera.position);

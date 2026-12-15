@@ -21,6 +21,34 @@ export const WEST_SUBURB = { name: 'Maple Heights', x0: -130, x1: -45, z0: -42, 
 export const EAST_SUBURB = { name: 'Elm Park', x0: 45, x1: 130, z0: -172, z1: -92 };
 export const ZONES = [DISTRICT, DOWNTOWN, WEST_SUBURB, EAST_SUBURB];       // the playable city = union of these
 export const BOUNDS = { x0: -130, x1: 130, z0: -206, z1: 250 };           // bounding box of the union (v1.7: suburbs)
+
+// ------------------------------------------------------------------------------------------------- v1.7 countryside
+// Route 9 leaves downtown through Main Avenue's north end and winds north through rolling hills, farmland and woods
+// (Pine Creek sits at the far end). The countryside is NOT a city zone: the terrain stays hilly (cityMask = 0), but it
+// is playable – walkable, valid for saves, walled at its edges.
+export const COUNTRY = { name: 'Route 9 North', x0: -170, x1: 170, z0: 250, z1: 780 };
+export const WORLD_BOUNDS = { x0: -170, x1: 170, z0: -206, z1: 780 };     // everything you can reach (map, player clamp)
+export const HIGHWAY = { name: 'Route 9', half: 4.2, shoulder: 1.8, z0: 246, z1: 780 };
+const sstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+/** centre line of the country highway: straight out of downtown, two long S-bends, straight again into Pine Creek */
+export function highwayX(z) {
+  if (z <= 268) return 0;
+  return 34 * Math.sin((z - 268) / 70) * sstep(268, 330, z) * (1 - sstep(600, 655, z));
+}
+export function inCountry(x, z, pad = 0) { return x > COUNTRY.x0 - pad && x < COUNTRY.x1 + pad && z > COUNTRY.z0 - pad && z < COUNTRY.z1 + pad; }
+export function highwayDist(x, z) { return Math.abs(x - highwayX(z)); }
+/** v1.7 farmland & farm (world rects / spots, shared by Environment, the countryside props, the map and loot) */
+export const FIELDS = [
+  { kind: 'corn', name: 'Corn field', x0: -112, x1: -40, z0: 290, z1: 352 },
+  { kind: 'wheat', name: 'Wheat field', x0: 52, x1: 124, z0: 288, z1: 350 },
+  { kind: 'pasture', name: 'Pasture', x0: -122, x1: -52, z0: 382, z1: 452 },
+  { kind: 'wheat', name: 'Wheat field', x0: 72, x1: 142, z0: 404, z1: 462 },
+];
+export const WOODS = { x0: -168, x1: 168, z0: 522, z1: 650 };
+export const CLEARINGS = [[-52, 497, 30], [70, 575, 16], [-95, 600, 14], [120, 540, 12]];   // [x, z, r] – the farm, and three in the woods
+export const LOOKOUT = { x: 46, z: 380, r: 9, name: 'Valley Lookout' };
+export const VALLEY = { x: 112, z: 392, r: 40, depth: 17 };
+
 export const AVENUE = { name: 'Main Avenue', x0: -7.2, x1: 7.2, z0: -206, z1: 250 };
 export const AVENUES = [
   AVENUE,
@@ -123,6 +151,12 @@ export const HOUSES = [
 ];
 for (const h of HOUSES) ENTERABLE[h.id] = { model: 'suburban_house', name: `${h.street} house`, x: h.x, z: h.z, ry: h.ry, suburb: true };
 
+/** v1.7 outer landmarks: loaded only when you come near (LandmarkLoader), saved by id. Front = local +Z. body = local proxy box(es). */
+export const OUTER_LANDMARKS = [
+  { id: 'farmhouse', model: 'farmhouse_base', name: 'Ridge Farmhouse', x: -44, z: 486, ry: Math.PI / 2, body: [{ x0: -6, x1: 6, z0: -9, z1: 0, h: 9 }] },
+  { id: 'barn', model: 'red_barn', name: 'Red Barn', x: -48, z: 510, ry: Math.PI / 2, body: [{ x0: -7, x1: 7, z0: -16, z1: 0, h: 8.6 }, { x0: 7.5, x1: 12.3, z0: -8.4, z1: -3.6, h: 13 }] },
+];
+
 /** v1.5: the three drivable police cruisers (VehicleSystem yaw: nose = (cos yaw, −sin yaw)) */
 export const CRUISERS = [
   { name: 'Precinct cruiser', x: 5.0, z: 156.5, yaw: Math.PI / 2 },          // at the curb outside the precinct, nose south
@@ -140,6 +174,8 @@ const overlapZ = (a0, a1, b0, b1) => a0 < b1 && b0 < a1;
 
 /** v1.4: inside the playable city (union of zones); pad > 0 grows, pad < 0 shrinks */
 export function inCity(x, z, pad = 0) { return ZONES.some((r) => inR(r, x, z, pad)); }
+/** v1.7: anywhere the player may stand (city zones or the countryside) */
+export function inWorld(x, z, pad = 0) { return inCity(x, z, pad) || inCountry(x, z, pad); }
 
 const streetRect = (s) => ({ x0: s.x0, x1: s.x1, z0: s.z - s.half, z1: s.z + s.half });
 const avenueBands = (a) => [{ x0: a.x0 - SIDEWALK, x1: a.x0, z0: a.z0, z1: a.z1 }, { x0: a.x1, x1: a.x1 + SIDEWALK, z0: a.z0, z1: a.z1 }];
@@ -185,7 +221,11 @@ export function sidewalkRects() {
 
 /** 'street' | 'alley' | 'sidewalk' | 'lot' | 'outside' */
 export function surfaceAt(x, z) {
-  if (!inCity(x, z, 0.5)) return 'outside';
+  if (!inCity(x, z, 0.5)) {
+    if (!inCountry(x, z, 0.5)) return 'outside';
+    if (z >= HIGHWAY.z0 && highwayDist(x, z) <= HIGHWAY.half) return 'street';   // v1.7 Route 9
+    return 'country';
+  }
   for (const a of AVENUES) if (inRi(a, x, z)) return 'street';
   for (const s of STREETS) if (Math.abs(z - s.z) <= s.half && x >= s.x0 && x <= s.x1) return 'street';
   for (const a of ALLEYS) if (inR(a, x, z)) return 'alley';
@@ -288,11 +328,13 @@ export function walkablePoints() {
       if ((s === 'street' || s === 'alley' || s === 'sidewalk') && !insideBuilding(x, z, 0.6)) _walk.push([x, z]);
     }
   }
+  for (let z = 252; z < COUNTRY.z1 - 2; z += 2.5) for (const o of [-2.5, 0, 2.5]) _walk.push([highwayX(z) + o, z]);   // v1.7 Route 9
   return _walk;
 }
 
 /** nearest walkable point to (x, z) – keeps deployed zombies out of buildings and inside the district */
 export function snapWalkable(x, z) {
+  if (!inCity(x, z, 0.5) && inCountry(x, z, -1)) return [x, z];   // v1.7: open country – anywhere is fine
   const s = surfaceAt(x, z);
   if (s !== 'outside' && !insideBuilding(x, z, 0.4) && inCity(x, z, -1)) return [x, z];
   let best = null, bd = Infinity;
@@ -302,6 +344,7 @@ export function snapWalkable(x, z) {
 
 /** is a saved position still somewhere you can stand in the city? */
 export function isValidStandPoint(x, z) {
+  if (Number.isFinite(x) && Number.isFinite(z) && !inCity(x, z, 0.5) && inCountry(x, z, -1)) return true;   // v1.7
   return Number.isFinite(x) && Number.isFinite(z) && surfaceAt(x, z) !== 'outside' && !insideBuilding(x, z, 0.3)
     && inCity(x, z, -1);
 }
@@ -409,7 +452,7 @@ export function barricadeSpots() {
   const out = _barr = [];
   const lineX = (x0, x1, z, jitter = 0.15) => { for (let x = x0 + 1.5; x <= x1 - 1.4; x += 3.05) out.push({ x, z: z + (rnd() - 0.5) * jitter, ry: (rnd() - 0.5) * 0.08 }); };
   const lineZ = (z0, z1, x, jitter = 0.15) => { for (let z = z0 + 1.5; z <= z1 - 1.4; z += 3.05) out.push({ x: x + (rnd() - 0.5) * jitter, z, ry: Math.PI / 2 + (rnd() - 0.5) * 0.08 }); };
-  lineX(AVENUE.x0 - SIDEWALK, AVENUE.x1 + SIDEWALK, AVENUE.z1 - 1.2);          // north end of Main Avenue (v1.4: downtown edge)
+  // v1.7: Main Avenue's north end is open – it becomes Route 9 into the countryside
   lineX(AVENUE.x0 - SIDEWALK, AVENUE.x1 + SIDEWALK, AVENUE.z0 + 1.2);          // south end
   for (const s of STREETS.slice(0, 2)) for (const xs of [-1, 1]) {   // street ends (v1.7: 1st Street west / Mill Street east now open onto the suburbs)
     if ((s.name === '1st Street' && xs < 0) || (s.name === 'Mill Street' && xs > 0)) continue;
@@ -434,7 +477,8 @@ export function barricadeSpots() {
 
 /** cone + sawhorse dressing near the barricades and the depot gate */
 export function coneSpots() {
-  return [[-5.5, 243.5], [-2, 244.2], [3.5, 243.8], [6.2, 243], [-4.5, -201.5], [0.5, -202.2], [5.2, -201.8],
+  return [[-9.6, 245.6], [9.4, 244.8], [-4.5, -201.5],   // v1.7: Main Avenue's north end is open (Route 9)
+    [0.5, -202.2], [5.2, -201.8],
     [41.5, 3], [41.2, 9.5], [-41.6, -129], [-127.4, 2.4], [127.2, -128.6],   // v1.7: the old 1st St west / Mill St east ends are open [11.6, -77.5], [11.4, -64.6], [12.6, -78.4],
     [-11.5, -2.8], [-11.8, -22.6], [2.2, -128], [-3.2, -136.4],
     // v1.4 downtown
@@ -442,7 +486,7 @@ export function coneSpots() {
     [-2.6, 136.8], [1.8, 143.4], [11.2, 79.2], [11.6, 98.6], [-11.4, 149.4], [-11.2, 168.4]];
 }
 export function sawhorseSpots() {
-  return [{ x: 0, z: 242, ry: 0 }, { x: -1, z: -200, ry: 0.1 }, { x: 40, z: 6, ry: Math.PI / 2 }, { x: -40, z: -132, ry: Math.PI / 2 }, { x: 12, z: -71, ry: Math.PI / 2 },
+  return [{ x: -9.2, z: 242, ry: Math.PI / 2 }, { x: -1, z: -200, ry: 0.1 }, { x: 40, z: 6, ry: Math.PI / 2 }, { x: -40, z: -132, ry: Math.PI / 2 }, { x: 12, z: -71, ry: Math.PI / 2 },
     { x: 60, z: 242.5, ry: 0.15 }, { x: 77, z: 70, ry: Math.PI / 2 }, { x: -77, z: 140, ry: Math.PI / 2 }];
 }
 
@@ -521,7 +565,11 @@ export function boundaryWalls() {
     { x0: E.x1, x1: E.x1 + t, z0: E.z0 - t, z1: E.z1 + t }, { x0: E.x0, x1: E.x1, z0: E.z1, z1: E.z1 + t }, { x0: E.x0, x1: E.x1, z0: E.z0 - t, z1: E.z0 },
     { x0: D.x0, x1: D.x1, z0: D.z0 - t, z1: D.z0 },                                                         // south edge
     { x0: T.x0 - t, x1: T.x0 - t + t, z0: T.z0 - t, z1: T.z1 + t }, { x0: T.x1, x1: T.x1 + t, z0: T.z0 - t, z1: T.z1 + t },   // downtown sides
-    { x0: T.x0, x1: T.x1, z0: T.z1, z1: T.z1 + t },                                                         // north edge
+    { x0: T.x0, x1: -10.2, z0: T.z1, z1: T.z1 + t }, { x0: 10.2, x1: T.x1, z0: T.z1, z1: T.z1 + t },       // north edge (v1.7: Route 9 gap)
+    // v1.7 countryside: west / east / north walls and the shoulders either side of downtown
+    { x0: COUNTRY.x0 - t, x1: COUNTRY.x0, z0: COUNTRY.z0 - t, z1: COUNTRY.z1 + t }, { x0: COUNTRY.x1, x1: COUNTRY.x1 + t, z0: COUNTRY.z0 - t, z1: COUNTRY.z1 + t },
+    { x0: COUNTRY.x0, x1: COUNTRY.x1, z0: COUNTRY.z1, z1: COUNTRY.z1 + t },
+    { x0: COUNTRY.x0, x1: T.x0 - t, z0: COUNTRY.z0 - t, z1: COUNTRY.z0 }, { x0: T.x1 + t, x1: COUNTRY.x1, z0: COUNTRY.z0 - t, z1: COUNTRY.z0 },
     { x0: T.x0 - t, x1: D.x0, z0: T.z0 - t, z1: T.z0 }, { x0: D.x1, x1: T.x1 + t, z0: T.z0 - t, z1: T.z0 },   // downtown's southern shoulders
   ];
 }

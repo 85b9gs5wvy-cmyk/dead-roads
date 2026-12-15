@@ -75,6 +75,7 @@ export class SaveManager {
       interiors: this.interior?.serialize() ?? null,
       elevators: this.elevators?.serialize() ?? null,   // v1.4: { id: { f: stop, p: power } }
       fort: this.fort?.serialize() ?? null,             // v1.6
+      cratesKeyed: this.scavenge?.serializeKeyed?.() ?? {},   // v1.7: countryside / streamed-landmark loot by key
       bosses: this.bosses?.serialize() ?? null,         // v1.6
     };
   }
@@ -122,6 +123,7 @@ export class SaveManager {
     Object.assign(base.levels, d.base ?? {});
     dayNight.day = d.day ?? 1; dayNight.hour = d.hour ?? 16.5; game.day = dayNight.day; dayNight.apply();
     scavenge.restore(d.crates ?? []);
+    scavenge.restoreKeyed?.(d.cratesKeyed);   // v1.7
     if (vehicle && d.vehicle) vehicle.restore(d.vehicle);
     (d.outposts ?? []).forEach((o, i) => outposts[i]?.restore(o));
     if (d.inventory && game.setInventory) game.setInventory(d.inventory);   // Phase 7 – before the weapon, so a saved shotgun can be in hand

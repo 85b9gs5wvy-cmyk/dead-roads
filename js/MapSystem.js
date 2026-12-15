@@ -40,7 +40,8 @@ export class MapSystem {
    */
   constructor(o) {
     Object.assign(this, o);
-    if (o.city) { const D = o.city.BOUNDS ?? o.city.DISTRICT; BOUNDS = { x0: D.x0 - 14, x1: D.x1 + 14, z0: D.z0 - 8, z1: D.z1 + 8 }; }
+    this.region = 'city';   // v1.7: 'city' (downtown + suburbs) or 'world' (+ Route 9 North and beyond)
+    this.#setBounds();
     this.radio = null;          // set later (RadioSystem) – adds event icons
     this.hearts = null;         // Phase 7: PlagueHeartSystem – pulsing crimson icons
     this.bosses = null;         // v1.6: BossSystem – skull icons for living Juggernauts, a crate for an untouched stash
@@ -57,10 +58,12 @@ export class MapSystem {
         <span><i style="background:${COL.crate}"></i>Supplies</span><span><i style="background:${COL.looted}"></i>Looted</span>
         <span><i style="background:${COL.horde}"></i>Horde</span><span><i style="background:${COL.screamer}"></i>Screamer</span>
         <span><i style="background:${COL.heart}"></i>Plague Heart</span><span><i style="background:${COL.follower}"></i>Follower</span><span><i style="background:${COL.way}"></i>Waypoint</span></div>
-        <div style="display:flex;gap:6px"><button data-clear>Clear waypoint</button><button data-close>Close</button></div></div></div>`;
+        <div style="display:flex;gap:6px">${o.city?.WORLD_BOUNDS ? '<button data-region>Show countryside</button>' : ''}<button data-clear>Clear waypoint</button><button data-close>Close</button></div></div></div>`;
     document.body.appendChild(el);
     this.canvas = el.querySelector('canvas'); this.ctx = this.canvas.getContext('2d');
     el.querySelector('[data-close]').addEventListener('click', (e) => { e.stopPropagation(); this.close(); });
+    this.regionBtn = el.querySelector('[data-region]');
+    this.regionBtn?.addEventListener('click', (e) => { e.stopPropagation(); this.setRegion(this.region === 'world' ? 'city' : 'world'); });
     el.querySelector('[data-clear]').addEventListener('click', (e) => { e.stopPropagation(); this.setWaypoint(null); this.#draw(); });
     this.canvas.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); this.#click(e); });
     this.canvas.addEventListener('contextmenu', (e) => { e.preventDefault(); this.setWaypoint(null); this.#draw(); });
@@ -82,8 +85,24 @@ export class MapSystem {
     this.base = null;   // pre-rendered terrain layer (built on first open)
   }
 
+  /** v1.7: the map shows either the city or the whole world (the countryside is ~1 km long) */
+  #setBounds() {
+    const C = this.city; if (!C) return;
+    const D = this.region === 'world' && C.WORLD_BOUNDS ? C.WORLD_BOUNDS : (C.BOUNDS ?? C.DISTRICT);
+    BOUNDS = { x0: D.x0 - 14, x1: D.x1 + 14, z0: D.z0 - 8, z1: D.z1 + 8 };
+  }
+  setRegion(r) {
+    if (r === this.region || !this.city?.WORLD_BOUNDS) return;
+    this.region = r; this.#setBounds(); this.base = null;
+    if (this.regionBtn) this.regionBtn.textContent = r === 'world' ? 'Show city' : 'Show countryside';
+    if (this.isOpen) { this.#layout(); this.#draw(); }
+  }
   get isOpen() { return this.el.classList.contains('show'); }
-  open() { if (this.isOpen) return; this.el.classList.add('show'); this.#layout(); this.#draw(); this.onOpen?.(); }
+  open() {
+    if (this.isOpen) return;
+    const B = this.city?.BOUNDS, p = this.controller?.position;
+    if (B && p && this.city.WORLD_BOUNDS && p.z > B.z1 - 4) this.setRegion('world');
+    this.el.classList.add('show'); this.#layout(); this.#draw(); this.onOpen?.(); }
   close() { if (!this.isOpen) return; this.el.classList.remove('show'); this.onClose?.(); }
   toggle() { if (this.isOpen) this.close(); else this.open(); }
 
@@ -127,8 +146,10 @@ export class MapSystem {
       if (stroke) { g.strokeStyle = stroke; g.lineWidth = 1 * s; g.strokeRect(x0 + 0.5, y0 + 0.5, w - 1, hh - 1); }
     };
     const line = (xa, za, xb, zb) => { const [a, b] = this.toMap(xa, za), [c, d] = this.toMap(xb, zb); g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); };
+    const poly0 = (pts, fill) => { g.beginPath(); pts.forEach(([x, z], i) => { const [px, py] = this.toMap(x, z); if (i) g.lineTo(px, py); else g.moveTo(px, py); }); g.closePath(); g.fillStyle = fill; g.fill(); };
     const text = (t, x, z, along) => { const [px, py] = this.toMap(x, z); g.save(); g.translate(px, py); g.rotate((along === 'z' ? Math.PI / 2 : 0) + this.turn); g.fillText(t, 0, 0); g.restore(); };
     g.fillStyle = '#2b2d22'; g.fillRect(0, 0, w, h);                                   // fields / hills outside
+    if (C.COUNTRY && this.region === 'world') this.#countryLayer(g, R, poly0);
     for (const z of C.ZONES ?? [C.DISTRICT]) R(z, '#3a3832');                          // lots & yards (v1.4: district + downtown)
     for (const k of Object.values(C.LOTS)) R(k, '#433f35');
     const A = C.AVENUE, AV = C.AVENUES ?? [A];
@@ -167,17 +188,51 @@ export class MapSystem {
     // street names
     g.font = `600 ${Math.round(8.5 * s)}px "Segoe UI", sans-serif`; g.fillStyle = 'rgba(233,225,210,.55)';
     text('MAIN AVENUE', A.x1 - 1.2, -60, 'z');
-    for (const a of AV) if (a !== A) text(a.name.toUpperCase(), a.x1 - 1.6, 160, 'z');
+    for (const a of AV) if (a !== A) text(a.name.toUpperCase(), a.x1 - 1.6, a.suburb ? (a.z0 + a.z1) / 2 - 16 : 160, 'z');   // v1.7: suburb lanes labelled mid-way
     text('MAIN AVENUE', A.x1 - 1.2, 182, 'z');
-    for (const st of C.STREETS) text(st.name.toUpperCase(), st.x1 > 50 ? 33 : st.x1 - 26, st.z + 1.4, 'x');
+    for (const st of C.STREETS) text(st.name.toUpperCase(), st.x0 >= 40 || st.x1 <= -40 ? (st.x0 + st.x1) / 2 - 14 : st.x1 > 50 ? 33 : st.x1 - 26, st.z + 1.4, 'x');
     g.font = `600 ${Math.round(7 * s)}px "Segoe UI", sans-serif`; g.fillStyle = 'rgba(233,225,210,.35)';
     text('WEST ALLEY', -28.9, -100, 'z'); text('EAST ALLEY', 27.1, -100, 'z');
     if (C.DOWNTOWN) { g.fillStyle = 'rgba(233,225,210,.3)'; g.font = `700 ${Math.round(11 * s)}px "Segoe UI", sans-serif`; text('DOWNTOWN', -46, 96, 'x'); }
     // north arrow + scale
     g.fillStyle = 'rgba(233,225,210,.6)'; g.font = `600 ${Math.round(10 * s)}px "Segoe UI", sans-serif`;
     g.fillText(this.rot ? '◀ N' : 'N ▲', 8 * s, 16 * s);
-    const L = 25 * this.scale; g.fillRect(8 * s, h - 12 * s, L, 2 * s); g.fillText('25 m', 12 * s + L, h - 8 * s);
+    const sc = this.region === 'world' ? 100 : 25;
+    const L = sc * this.scale; g.fillRect(8 * s, h - 12 * s, L, 2 * s); g.fillText(`${sc} m`, 12 * s + L, h - 8 * s);
     return cv;
+  }
+
+  /** v1.7 Route 9 North: hills (shaded), fields, woods, the winding highway, the farm and the lookout */
+  #countryLayer(g, R, poly) {
+    const C = this.city, K = C.COUNTRY, s = this.dpr;
+    // hill shading, coarse (every 6 m)
+    for (let z = K.z0; z < K.z1; z += 6) for (let x = K.x0; x < K.x1; x += 6) {
+      const h = this.heightAt(x + 3, z + 3), sx = this.heightAt(x + 6, z + 3) - this.heightAt(x, z + 3);
+      const l = THREE.MathUtils.clamp(36 + h * 1.1 - sx * 4, 18, 70);
+      R({ x0: x, x1: x + 6.4, z0: z, z1: z + 6.4 }, `rgb(${l * 0.82 | 0},${l * 0.9 | 0},${l * 0.6 | 0})`);
+    }
+    R(C.WOODS, 'rgba(20,44,22,.75)');
+    for (const [x, z, r] of C.CLEARINGS) poly(Array.from({ length: 16 }, (_, i) => [x + Math.cos(i / 16 * 6.283) * r, z + Math.sin(i / 16 * 6.283) * r]), 'rgba(70,78,46,.9)');
+    const fc = { corn: 'rgba(150,140,60,.75)', wheat: 'rgba(196,164,88,.75)', pasture: 'rgba(96,120,60,.7)' };
+    for (const f of C.FIELDS) R(f, fc[f.kind]);
+    // the highway
+    const H = C.HIGHWAY;
+    g.lineCap = 'round';
+    for (const [col, wdt] of [['#2a2925', (H.half + H.shoulder) * 2], ['#56534d', H.half * 2]]) {
+      g.strokeStyle = col; g.lineWidth = wdt * this.scale; g.beginPath();
+      for (let z = H.z0 - 4; z <= K.z1; z += 4) { const [px, py] = this.toMap(C.highwayX(z), z); if (z === H.z0 - 4) g.moveTo(px, py); else g.lineTo(px, py); }
+      g.stroke();
+    }
+    g.strokeStyle = 'rgba(214,170,70,.7)'; g.lineWidth = Math.max(1, this.scale * 0.3); g.setLineDash([this.scale * 3, this.scale * 6]); g.stroke(); g.setLineDash([]);
+    // lookout pad
+    const L = C.LOOKOUT; poly(Array.from({ length: 12 }, (_, i) => [L.x + Math.cos(i / 12 * 6.283) * L.r, L.z + Math.sin(i / 12 * 6.283) * L.r]), '#77705f');
+    // the farm buildings (also when they are not streamed in)
+    for (const o of C.OUTER_LANDMARKS) for (const b of o.body ?? []) {
+      const c = Math.cos(o.ry), sn = Math.sin(o.ry), w = (lx, lz) => [o.x + lx * c + lz * sn, o.z - lx * sn + lz * c];
+      poly([w(b.x0, b.z0), w(b.x1, b.z0), w(b.x1, b.z1), w(b.x0, b.z1)], o.id === 'barn' ? '#6a2a22' : '#4d4234');
+    }
+    g.save(); g.fillStyle = 'rgba(233,225,210,.5)'; g.font = `600 ${Math.round(9 * s)}px "Segoe UI", sans-serif`;
+    const [tx, ty] = this.toMap(C.highwayX(300) + 7, 300); g.translate(tx, ty); g.rotate(Math.PI / 2 + this.turn); g.fillText('ROUTE 9', 0, 0); g.restore();
   }
 
   /** hill-shaded terrain, contour lines, the road – drawn once */

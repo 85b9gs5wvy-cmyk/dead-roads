@@ -71,7 +71,7 @@ export class FirstPersonController {
     this._crouchK = 0;             // 0 standing … 1 fully down (smoothed)
     this.keys = new Set();
     this.colliders = [];
-    this.bounds = 300;   // v1.4: downtown reaches z = 250
+    this.bounds = 800;   // v1.4: downtown reaches z = 250; v1.7: the countryside runs to z = 780
 
     // head-bob
     this._bobPhase = 0; this._bobWeight = 0; this._eyeY = this.position.y + this.eyeHeight;
@@ -83,7 +83,8 @@ export class FirstPersonController {
 
   // ---------------------------------------------------------------------------------
   // Collision: every non-"NoCol" mesh of a model becomes an oriented box.
-  addColliders(root) {
+  /** v1.7: `tag` lets a streamed landmark take its colliders away again (removeColliders) */
+  addColliders(root, tag = null) {
     root.updateMatrixWorld(true);
     root.traverse((o) => {
       if (!o.isMesh) return;
@@ -101,9 +102,17 @@ export class FirstPersonController {
         top: world.max.y, bottom: world.min.y,
         cx: (world.min.x + world.max.x) / 2, cz: (world.min.z + world.max.z) / 2,
         reach: Math.hypot(world.max.x - world.min.x, world.max.z - world.min.z) / 2 + 1,
-        ramp,
+        ramp, tag,
       });
     });
+  }
+
+  /** v1.7: drop every collider added with `tag` (door colliders carry their building's id as tag too) */
+  removeColliders(tag) {
+    if (tag == null) return 0;
+    const before = this.colliders.length;
+    this.colliders = this.colliders.filter((c) => c.tag !== tag);
+    return before - this.colliders.length;
   }
 
   get staminaFraction() { return this.stamina / this.maxStamina; }

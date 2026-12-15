@@ -143,6 +143,33 @@ export const INTERIOR_SPECS = {
     roofSpot: { x: 0.0, z: -8.6, f: 2 },
   },
   // ---- v1.5: the downtown Police Precinct (tools/build_models_v15.py) – front door + the armory's steel door
+  // v1.7 Ridge Farm (farmhouse_base.glb / red_barn.glb – streamed in by LandmarkLoader)
+  farmhouse: {
+    name: 'Ridge Farmhouse',
+    inner: { x0: -5.84, x1: 5.84, z0: -8.84, z1: -0.16 },
+    roof: { x0: -6.45, x1: 6.45, z0: -9.45, z1: 0.45, y: 9.1 },
+    floors: [0.5, 3.5],
+    door: { hp: 60, c: [-1.5, 0], n: [0, 1], w: 1.0 },
+    portals: [{ c: [-1.5, 0], n: [0, 1] }, { c: [-2.9, -4.5], n: [0, 1] }, { c: [1.7, -4.5], n: [0, 1] }],
+    portalsUp: { 1: [{ c: [0, -6.5], n: [1, 0] }, { c: [0, -2.1], n: [1, 0] }, { c: [2.1, -5.0], n: [0, 1] }] },
+    stairs: { rect: { x0: 4.6, x1: 5.84, z0: -7.0, z1: -2.2 }, bottom: [5.22, -1.5], top: [5.22, -7.7] },
+    light: null,
+    sleepers: [{ x: -3.2, z: -2.6, yaw: Math.PI / 2, f: 0 }, { x: -2.0, z: -7.8, yaw: 0, f: 1 }],
+    walker: { x: 2.4, z: -6.6, f: 0 },
+    crates: [{ x: 2.0, z: -6.2, ry: 0.2, f: 0 }, { x: -1.0, z: -8.2, ry: 0, f: 1 }],
+    teleport: { x: -1.5, z: 4.2 },
+  },
+  barn: {
+    name: 'Red Barn',
+    inner: { x0: -6.82, x1: 6.82, z0: -15.82, z1: -0.18 },
+    roof: { x0: -7.3, x1: 7.3, z0: -16.4, z1: 0.4, y: 8.6 },
+    doors: [],
+    portals: [{ c: [0, 0], n: [0, 1] }, { c: [0, -16], n: [0, -1] }],
+    light: null,
+    sleepers: [{ x: -5.4, z: -1.4, yaw: Math.PI / 2 }, { x: -5.4, z: -8.2, yaw: Math.PI / 2 }],
+    crates: [{ x: 3.0, z: -5.0, ry: 0.3 }],
+    teleport: { x: 0, z: 3.5 },
+  },
   // v1.7: suburban_house.glb (one shared spec – main.js registers a copy per house id with its street name)
   suburban: {
     name: 'Suburban House', suburb: true,
@@ -174,7 +201,7 @@ export const INTERIOR_SPECS = {
 const M = 0.4;            // nav clearance around obstacles (agent radius 0.36 + a hair)
 const EPS = 1e-3;
 const CULL = 18;          // m – interior props / lights only near the building
-const LOOT_BIAS = { food: 'food', meds: 'meds', mat: 'materials', mixed: 'mixed', armory: 'armory' };   // v1.5: armory = 9mm, shells, throwables
+const LOOT_BIAS = { food: 'food', meds: 'meds', mat: 'materials', mixed: 'mixed', armory: 'armory', fuel: 'fuel' };   // v1.7: fuel   // v1.5: armory = 9mm, shells, throwables
 
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _m = new THREE.Matrix4();
 
@@ -327,6 +354,11 @@ export class InteriorSystem extends EventTarget {
     b.doors = [];
     dspecs.forEach((ds, i) => { const hinge = root.getObjectByName(i ? `Door_Hinge_${i + 1}` : 'Door_Hinge'); if (hinge) b.doors.push(this.#makeDoor(b, hinge, ds, i)); });
     b.door = b.doors[0] ?? null;
+    for (const d of b.doors) {   // v1.7: a streamed building coming back keeps its door open / damaged / jammed
+      const st = this._doorCache?.[d.id]; if (!st) continue;
+      d.hp = Math.max(1, Math.min(d.maxHp, Number(st.hp) || d.maxHp)); d.jamT = Math.max(0, Number(st.j) || 0);
+      d.target = d.angle = st.o ? 1.5 : 0; this.#syncCollider(d);
+    }
     // world-space helpers
     b.center = root.localToWorld(new THREE.Vector3((spec.inner.x0 + spec.inner.x1) / 2, 0, (spec.inner.z0 + spec.inner.z1) / 2));
     this.buildings.push(b);
@@ -341,6 +373,8 @@ export class InteriorSystem extends EventTarget {
     const i = this.buildings.findIndex((b) => b.id === id);
     if (i < 0) return null;
     const b = this.buildings[i];
+    this._doorCache ??= {};
+    for (const d of this.doors) if (d.b === b) this._doorCache[d.id] = { o: d.target > 0 ? 1 : 0, hp: Math.round(d.hp), j: d.jamT > 0 ? Math.ceil(d.jamT) : 0 };
     this.buildings.splice(i, 1);
     this.doors = this.doors.filter((d) => d.b !== b);
     this.controller.removeColliders?.(id);
@@ -897,12 +931,13 @@ export class InteriorSystem extends EventTarget {
 
   // ======================================================================== save / load (plain JSON)
   serialize() {
-    const doors = {};
+    const doors = { ...(this._doorCache ?? {}) };   // v1.7: doors of streamed-out buildings keep their last state
     for (const d of this.doors) doors[d.id] = { o: d.target > 0 ? 1 : 0, hp: Math.round(d.hp), j: d.jamT > 0 ? Math.ceil(d.jamT) : 0 };
     return { doors };
   }
   restore(data) {
     const doors = data?.doors; if (!doors) return;
+    this._doorCache = { ...doors };                  // v1.7: buildings that load later pick their doors up from here
     for (const d of this.doors) {
       const s = doors[d.id]; if (!s) continue;
       d.hp = Math.max(1, Math.min(d.maxHp, Number(s.hp) || d.maxHp));

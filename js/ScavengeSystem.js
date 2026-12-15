@@ -19,6 +19,7 @@ const BIAS = {
   materials: { food: 18, materials: 66, meds: 4, fuel: 4, ammo: 8 },
   meds: { food: 6, materials: 8, meds: 78, fuel: 0, ammo: 4 },
   mixed: { food: 42, materials: 40, meds: 8, fuel: 2, ammo: 8 },
+  fuel: { food: 10, materials: 22, meds: 2, fuel: 60, ammo: 6 },   // v1.7: farm fuel cans, barn drums, tractors
 };
 
 export class ScavengeSystem {
@@ -221,10 +222,47 @@ export class ScavengeSystem {
     if (fast && Math.random() < this.crashChance) this.game.emitNoise(c.center, this.crashRadius, { loudness: 1, source: 'crash' });
   }
 
-  serialize() { return this.containers.map((c) => ({ s: c.searched ? 1 : 0, r: c.rucksack })); }
+  // ---- v1.7 keyed containers: streamed landmarks / the countryside come and go, so they are saved by name, not index
+  /** register (or re-attach after a reload) a container under a stable key; returns the container */
+  addKeyed(key, object, opts = {}) {
+    this.keyed ??= new Map();
+    let c = this.keyed.get(key);
+    if (!c) {
+      c = this.add(object, opts); c.key = key; this.keyed.set(key, c);
+      const p = this._pendingKeyed?.[key];
+      if (p) { c.searched = !!p.s; c.rucksack = p.r ?? null; delete this._pendingKeyed[key]; }
+    } else {
+      this.#unbind(c);
+      c.object = object; c.detached = false; c.lid = object.getObjectByName('Lid');
+      c.center = new THREE.Box3().setFromObject(object).getCenter(new THREE.Vector3());
+      object.traverse((o) => { if (o.isMesh) { o.userData.containerId = c.id; this.meshes.push(o); } });
+    }
+    if (c.searched && c.lid) { c.lid.rotation.x = -0.55; c.lid.position.set(0, 0.12, -0.02); }
+    return c;
+  }
+  /** a streamed landmark left: forget its meshes (the searched state stays) */
+  detachKeyed(prefix) { for (const [k, c] of this.keyed ?? []) if (k.startsWith(prefix) && !c.detached) { this.#unbind(c); c.detached = true; } }
+  #unbind(c) { const mine = new Set(); c.object?.traverse((o) => { if (o.isMesh) mine.add(o); }); this.meshes = this.meshes.filter((m) => !mine.has(m)); }
+  serializeKeyed() {
+    const out = { ...(this._pendingKeyed ?? {}) };
+    for (const [k, c] of this.keyed ?? []) if (c.searched || c.rucksack) out[k] = { s: c.searched ? 1 : 0, r: c.rucksack ?? null };
+    return out;
+  }
+  restoreKeyed(d) {
+    this._pendingKeyed = {};
+    for (const [k, v] of Object.entries(d ?? {})) {
+      const c = this.keyed?.get(k);
+      if (c) { c.searched = !!v.s; c.rucksack = v.r ?? null; if (c.searched && c.lid) { c.lid.rotation.x = -0.55; c.lid.position.set(0, 0.12, -0.02); } }
+      else this._pendingKeyed[k] = { s: v.s ? 1 : 0, r: v.r ?? null };
+    }
+  }
+
+  /** index-based (v1.0–v1.6 containers registered at boot); keyed ones go through serializeKeyed */
+  serialize() { return this.containers.filter((c) => !c.key).map((c) => ({ s: c.searched ? 1 : 0, r: c.rucksack })); }
   restore(list = []) {
+    const plain = this.containers.filter((c) => !c.key);   // v1.7: keyed containers are restored by name
     list.forEach((d, i) => {
-      const c = this.containers[i]; if (!c || !d) return;
+      const c = plain[i]; if (!c || !d) return;
       c.searched = !!d.s; c.rucksack = d.r ?? null;
       if (c.searched && c.lid) { c.lid.rotation.x = -0.55; c.lid.position.set(0, 0.12, -0.02); }
     });
