@@ -354,6 +354,7 @@ export class HUD {
 
   banner(title, lines = []) {
     this.bannerEl.innerHTML = `<h3>${title}</h3>${lines.map((l) => `<p>${l}</p>`).join('')}`;
+    this._bannerUntil = performance.now() + 5500;   // v1.7: the siege pill steps down below it meanwhile
     this.bannerEl.classList.remove('go'); void this.bannerEl.offsetWidth; this.bannerEl.classList.add('go');
   }
 
@@ -556,6 +557,10 @@ export class HUD {
     const ss = this.siege?.status;
     this.el.siege.classList.toggle('show', !!ss);
     if (ss) { if (this.el.siege.textContent !== ss.text) this.el.siege.textContent = ss.text; this.el.siege.classList.toggle('warning', ss.phase === 'warning'); }
+    // v1.7: while a banner (BASE SIEGE + its subtitle) is on screen, sit the pill 12 px under its last line, not across it
+    let top = '';
+    if (ss && performance.now() < (this._bannerUntil ?? 0)) top = `${Math.round(this.bannerEl.getBoundingClientRect().bottom + 12)}px`;
+    if (this.el.siege.style.top !== top) this.el.siege.style.top = top;
     this.el.torch.classList.toggle('on', this.info.flashlight); this.el.torchB.textContent = this.info.flashlight ? 'on' : 'off';
     // Phase 7: selected throwable (only when you carry any)
     const th = this.throwables, inv = g.inventory ?? {};

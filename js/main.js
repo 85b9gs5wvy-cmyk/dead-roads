@@ -35,14 +35,15 @@ import { RadioSystem } from './RadioSystem.js';
 import { ThrowableSystem } from './ThrowableSystem.js';
 import { PlagueHeartSystem } from './PlagueHeartSystem.js';
 import { loadSettings, clampRenderDistance, isTouchDevice, isMobileDevice } from './Settings.js';
-import { collectMeshes } from './Culling.js';
+import { collectMeshes, LandmarkStreamer } from './Culling.js';
+import { TEX_KEYS } from './ModelLoader.js';
 import { FortificationSystem } from './FortificationSystem.js';   // v1.6
 import { BossSystem } from './BossSystem.js';                     // v1.6
 
 // -------------------------------------------------------------------------------------
 // Quality presets & continuous Quality Slider builder (0 = Ultra Low / Potato .. 100 = High)
 // -------------------------------------------------------------------------------------
-const PRESETS = {
+const PRESETS = {   // v1.7: Q.mobile (set below) – WeatherSystem keeps wet roads matte on phones
   ultralow: { shadow: 0,    softShadows: false, grass: 1800,  pines: 60,  dust: 80,  ao: false, msaa: 0, dpr: 0.85, bloom: false, texSize: 256,  stripPBR: true,  far: 165,  fogMul: 1.85, torchShadow: false, extraZombies: false, rain: 500,  wetRoads: false, siegeMax: 4, post: false, cullDist: 55,  streetLights: 0, lampCones: false, ibl: null,                         exposure: 1.05 },
   low:      { shadow: 512,  softShadows: false, grass: 9000,  pines: 160, dust: 250, ao: false, msaa: 0, dpr: 1.0,  bloom: false, texSize: 512,  stripPBR: false, far: 240,  fogMul: 1.55, torchShadow: false, extraZombies: false, rain: 1200, wetRoads: false, siegeMax: 5, post: false, cullDist: 75,  streetLights: 0, lampCones: false, ibl: { size: 64, interval: 6 },    exposure: 1.0 },
   medium:   { shadow: 1024, softShadows: false, grass: 26000, pines: 380, dust: 600, ao: false, msaa: 2, dpr: 1.5,  bloom: true,  texSize: 1024, stripPBR: false, far: 650,  fogMul: 1.15, torchShadow: false, extraZombies: true,  rain: 3500, wetRoads: true,  siegeMax: 7, post: true,  cullDist: 120, streetLights: 5, lampCones: true,  ibl: { size: 128, interval: 2.5 }, exposure: 1.0 },
@@ -124,6 +125,7 @@ const INDOOR_VIEW = 28;                         // m – the street right outsid
 const MOBILE_STRIP = IS_MOBILE && (LOW_MED || TIER === 'ultralow');   // normal + ORM maps off on every model
 let renderDist = clampRenderDistance(OPTS.renderDistance ?? loadSettings().renderDistance);
 
+Q.mobile = IS_MOBILE;   // v1.7
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 
 // -------------------------------------------------------------------------------------
@@ -337,6 +339,7 @@ let settings = null;
 let cityProps = null;
 let elevators = null;
 let fort = null, bosses = null;   // v1.6
+let streamer = null;              // v1.7: landmark GPU streaming
 
 function overlayOpen(st) { st.lock = controller.enabled; st.paused = !paused; paused = true; controller.releaseLock(); }
 function overlayClose(st) { if (st.paused) paused = false; st.paused = false; if (st.lock || TOUCH) controller.requestLock(); }
@@ -900,6 +903,13 @@ async function boot() {
         interior.prewarm(renderer, scene, camera);
         renderer.compile(scene, camera);
       }
+      // v1.7: heavy landmarks stream their GPU memory with distance (renderDistance + 50 m)
+      streamer = new LandmarkStreamer(renderer, { texKeys: TEX_KEYS, perFrame: IS_MOBILE ? 2 : 6 });
+      for (const id of [...TOWER_IDS, 'precinct']) {
+        const b = interior.buildings.find((x) => x.id === id); if (!b) continue;
+        streamer.add(id, b.root, b.root.position, { extent: 16, scene });
+      }
+      streamer.update(controller.position.x, controller.position.z, renderDist + 50);
       updateCulling(0, true);   // v1.5.7: after the shader warm-up, before the first frame
       postfx.render(0);
     } catch (e) {
@@ -1093,7 +1103,9 @@ function setRenderDistance(v) {
 /** Fog floor so the world has faded out by the cull radius (no pop-in). Desktop High at 240 m is unchanged. */
 function applyViewFog() {
   if (!scene.fog) return;
-  const out = 1.87 / renderDist, ind = 1.87 / (2 * INDOOR_VIEW);   // exp2 fog: ≈3 % visible at the radius
+  // v1.7: ≈1 % visible at the outdoor cull radius (was 3 %): at night the culled end of an avenue no longer leaves a
+  // bright cut-out against the horizon – buildings are fully dissolved in fog before they pop
+  const out = 2.15 / renderDist, ind = 1.87 / (2 * INDOOR_VIEW);
   const k = interior.enclosed ? interior.indoor : 0;
   scene.fog.density = Math.max(scene.fog.density, out + (ind - out) * k);
 }
@@ -1124,7 +1136,7 @@ function updateCulling(dt, force = false) {
     const cast = !SHADOW_SPLIT || d <= SHADOW_NEAR;
     if (cast !== c.cast) { c.cast = cast; for (const m of c.casters) m.castShadow = cast; }
   }
-  window.__CULL = { indoor, view, props, env: envDrawn, roots, of: cullRoots.length };   // console / perf debugging
+  window.__CULL = { indoor, view, props, env: envDrawn, roots, of: cullRoots.length, stream: streamer?.summary ?? '' };   // console / perf debugging
 }
 
 const clock = new THREE.Clock();
@@ -1208,6 +1220,7 @@ function loop() {
   env.update(dt, t, camera);
   cityProps?.update(dt, t);
   updateCulling(dt);
+  streamer?.update(_cam.x, _cam.z, renderDist + 50);   // v1.7
   updateSun(controller.position);
   reflections?.update(dt, { sky, dayNight, weather, lamps: env.lightLevel !== undefined ? 1 - Math.min(1, env.lightLevel * 2) : 1 });
   sky.position.copy(camera.position);

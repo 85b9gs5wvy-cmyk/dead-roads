@@ -101,3 +101,87 @@ export function collectMeshes(root, skip = null) {
   });
   return { meshes, casters };
 }
+
+// =====================================================================================
+// v1.7 landmark streaming (GPU residency)
+// =====================================================================================
+// Heavy landmarks (the downtown towers, the precinct, v1.7's outer landmarks) keep their scene graph – colliders, doors,
+// loot, nav and map markers stay live – but their GPU copies come and go with distance:
+//   • past `radius + hysteresis` m: hidden, and every geometry / texture ONLY that landmark uses is disposed (VRAM freed;
+//     three keeps the CPU-side arrays / images, so nothing has to be re-downloaded or re-parsed);
+//   • back within `radius` m: its textures are re-uploaded a few per frame (renderer.initTexture) before it is shown, so
+//     walking back downtown doesn't stall on 50 texture uploads in one frame. Geometry re-uploads on first draw (cheap).
+// Resources shared with anything else in the scene (a material used by every crate, the elevator cab kit …) are never touched.
+export class LandmarkStreamer {
+  constructor(renderer, { texKeys = [], perFrame = 4, hysteresis = 30 } = {}) {
+    Object.assign(this, { renderer, texKeys, perFrame, hysteresis });
+    this.items = [];
+  }
+
+  #resources(root) {
+    const geos = new Set(), texs = new Set();
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      if (o.geometry) geos.add(o.geometry);
+      for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (m) for (const k of this.texKeys) if (m[k]?.isTexture) texs.add(m[k]);
+    });
+    return { geos, texs };
+  }
+
+  /**
+   * @param {string} id
+   * @param {THREE.Object3D} root            the landmark (hidden + released together)
+   * @param {THREE.Vector3} center           world position used for the distance test
+   * @param {object} [o] { extent: footprint half-size (m), scene: to find resources shared with others, onState(state) }
+   */
+  add(id, root, center, { extent = 15, scene = null, onState = null } = {}) {
+    if (!root) return null;
+    const own = this.#resources(root);
+    if (scene) {   // drop anything that is also used outside this landmark
+      const outside = { geos: new Set(), texs: new Set() };
+      scene.traverse((o) => {
+        if (!o.isMesh) return;
+        for (let p = o; p; p = p.parent) if (p === root) return;
+        if (o.geometry) outside.geos.add(o.geometry);
+        for (const m of Array.isArray(o.material) ? o.material : [o.material]) if (m) for (const k of this.texKeys) if (m[k]?.isTexture) outside.texs.add(m[k]);
+      });
+      for (const g of [...own.geos]) if (outside.geos.has(g)) own.geos.delete(g);
+      for (const t of [...own.texs]) if (outside.texs.has(t)) own.texs.delete(t);
+    }
+    const it = { id, root, center: center.clone(), extent, geos: [...own.geos], texs: [...own.texs], state: 'resident', queue: [], onState };
+    this.items.push(it);
+    return it;
+  }
+
+  get(id) { return this.items.find((i) => i.id === id) ?? null; }
+  isOut(root) { return this.items.some((i) => i.root === root && i.state !== 'resident'); }
+
+  /** call every frame: (x, z) = camera, radius = renderDistance + 50 */
+  update(x, z, radius) {
+    let uploads = this.perFrame;
+    for (const it of this.items) {
+      const d = Math.max(0, Math.hypot(x - it.center.x, z - it.center.z) - it.extent);
+      if (it.state === 'resident' && d > radius + this.hysteresis) this.#evict(it);
+      else if (it.state === 'evicted' && d <= radius) { it.state = 'loading'; it.queue = it.texs.slice(); it.onState?.('loading'); }
+      if (it.state === 'loading') {
+        if (d > radius + this.hysteresis) { this.#evict(it); continue; }
+        while (uploads > 0 && it.queue.length) {
+          const t = it.queue.pop(); uploads--;
+          try { this.renderer.initTexture?.(t); } catch { /* uploads on first draw instead */ }
+        }
+        if (!it.queue.length) { it.state = 'resident'; it.root.visible = true; it.onState?.('resident'); }
+      }
+    }
+  }
+
+  #evict(it) {
+    it.state = 'evicted'; it.queue = [];
+    it.root.visible = false;
+    for (const g of it.geos) g.dispose();
+    for (const t of it.texs) t.dispose();
+    it.onState?.('evicted');
+  }
+
+  /** debug / perf overlay */
+  get summary() { return this.items.map((i) => `${i.id}:${i.state[0]}`).join(' '); }
+}

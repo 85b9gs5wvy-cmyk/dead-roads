@@ -19,11 +19,11 @@ const CFG = {
   lamp: [2.62, 0.83, 0.7], hoodX: 1.3, trunkX: -0.75, bedSacks: true, siren: false,
   passenger: [-0.3, -0.14, 0.42], bodyTop: 1.8,
 };
-/** v1.5: the drivable police cruiser – quicker and lighter, a one-rucksack trunk, a lightbar and a siren */
+/** v1.5: the drivable police cruiser – quicker and lighter, a lightbar and a siren. v1.7: the trunk takes 2 rucksacks */
 export const CRUISER = {
   ...CFG, label: 'Police cruiser', noun: 'trunk', id: 'cruiser',
   maxSpeed: 28, reverseMax: 7, accel: 9.6, brake: 17, handbrake: 22, reverseAccel: 5.2, drag: 0.25, roll: 1.3,
-  wheelbase: 2.8, track: 1.54, maxSteer: 0.52, steerRate: 2.9, wheelRadius: 0.33, fuelBurn: 0.36, idleBurn: 0.03, trunkSize: 1,
+  wheelbase: 2.8, track: 1.54, maxSteer: 0.52, steerRate: 2.9, wheelRadius: 0.33, fuelBurn: 0.36, idleBurn: 0.03, trunkSize: 2,
   seat: new THREE.Vector3(-0.25, 1.17, -0.38), hood: new THREE.Vector3(1.55, 1.62, 0),
   exit: new THREE.Vector3(-0.2, 0, -1.95), exitAlt: new THREE.Vector3(-0.2, 0, 1.95),
   lamp: [2.44, 0.66, 0.62], hoodX: 1.6, trunkX: -1.6, bedSacks: false, siren: true,
@@ -179,21 +179,47 @@ export class VehicleSystem extends EventTarget {
 
   // ---------------------------------------------------------------------------------
   /** Looking at the truck on foot: door (get in / refuel) or tailgate (trunk). */
+  /** v1.7: metres from `p` to the nearer door (driver or passenger side), measured on the ground */
+  doorDistance(p) {
+    let best = Infinity;
+    for (const l of [this.cfg.exit, this.cfg.exitAlt]) {
+      const d = this.root.localToWorld(_l.copy(l));
+      best = Math.min(best, Math.hypot(d.x - p.x, d.z - p.z));
+    }
+    return best;
+  }
+
+  /** v1.7: vehicle prompts use kind 'vehicle' so ScavengeSystem leaves them alone; each vehicle clears its own */
+  #say(main, sub = '') { this._said = true; this.hud.prompt(main, sub, 'vehicle'); }
+
   #interact(pressed, held = false) {
+    this._said = false;
+    this.#interactInner(pressed, held);
+    if (!this._said && this._prompted && this.hud.promptKind === 'vehicle') this.hud.prompt(null);
+    this._prompted = this._said;
+  }
+
+  #interactInner(pressed, held = false) {
     if (this.game.dead) return;
     const cam = this.camera; cam.getWorldPosition(_w); cam.getWorldDirection(_v);
     const ray = this._ray ?? (this._ray = new THREE.Raycaster());
     ray.set(_w, _v); ray.far = 3.2;
     const hit = ray.intersectObjects(this.meshes, false)[0];
-    if (!hit) return;
+    if (!hit) {
+      // v1.7: no pinpoint aim needed – within 3.5 m of either door, E gets you in (the collider can keep you a step away)
+      if (this.doorDistance(this.controller.position) > 3.5 || (this.hud.promptKind && this.hud.promptKind !== 'vehicle')) return;
+      this.#say(`<kbd>E</kbd> — drive${this.cfg.siren ? ' the police cruiser' : ''}`, `${this.cfg.label} · fuel ${Math.round(this.fuel)}%`, 'interact');
+      if (pressed) this.enter();
+      return;
+    }
     const local = this.root.worldToLocal(hit.point.clone());
     const kind = 'interact';
     if (local.x > this.cfg.hoodX) {   // Phase 7: front hood – repairs
       const hp = Math.round(this.health), kits = this.game.inventory?.toolkit ?? 0;
       const L = this.cfg.label;
-      if (hp >= 100) { this.hud.prompt(`${L} · engine & body 100%`, 'Nothing to fix', null); this._repairT = 0; return; }
-      if (kits <= 0) { this.hud.prompt(`${L} · condition ${hp}%${hp <= 0 ? ' · WRECKED' : ''}`, 'Craft a Vehicle Toolkit at the Workshop (Tab menu) to repair it', null); this._repairT = 0; return; }
-      this.hud.prompt(`<kbd>E</kbd> hold — repair the ${L.toLowerCase()} (${hp}%)`, `Uses 1 Vehicle Toolkit (${kits} carried) · noisy work`, 'interact');
+      if (hp >= 100) { this.#say(`${L} · engine & body 100%`, 'Nothing to fix', null); this._repairT = 0; return; }
+      if (kits <= 0) { this.#say(`${L} · condition ${hp}%${hp <= 0 ? ' · WRECKED' : ''}`, 'Craft a Vehicle Toolkit at the Workshop (Tab menu) to repair it', null); this._repairT = 0; return; }
+      this.#say(`<kbd>E</kbd> hold — repair the ${L.toLowerCase()} (${hp}%)`, `Uses 1 Vehicle Toolkit (${kits} carried) · noisy work`, 'interact');
       if (held) {
         this._repairT = (this._repairT ?? 0) + (this._dt ?? 1 / 60);
         this._ratchetT = (this._ratchetT ?? 0) - (this._dt ?? 1 / 60);
@@ -212,17 +238,17 @@ export class VehicleSystem extends EventTarget {
     if (local.x < this.cfg.trunkX) {
       const n = this.trunk.length, r = this.game.rucksack, C = this.cfg, where = `${C.label} ${C.noun}`;
       if (r && n < C.trunkSize) {
-        this.hud.prompt(`<kbd>E</kbd> — stow ${r.label} rucksack in the ${C.noun}`, `${where} ${n}/${C.trunkSize}`, kind);
+        this.#say(`<kbd>E</kbd> — stow ${r.label} rucksack in the ${C.noun}`, `${where} ${n}/${C.trunkSize}`, kind);
         if (pressed) { this.trunk.push(r); this.game.setRucksack(null); this.audio?.rucksack(false); this.dispatchEvent(new CustomEvent('trunk')); }
       } else if (!r && n > 0) {
         const top = this.trunk[n - 1];
-        this.hud.prompt(`<kbd>E</kbd> — take ${top.label} rucksack ×${top.amount}`, `${where} ${n}/${C.trunkSize}`, kind);
+        this.#say(`<kbd>E</kbd> — take ${top.label} rucksack ×${top.amount}`, `${where} ${n}/${C.trunkSize}`, kind);
         if (pressed) { this.game.setRucksack(this.trunk.pop()); this.audio?.rucksack(true); this.dispatchEvent(new CustomEvent('trunk')); }
-      } else this.hud.prompt(r ? `${where} is full` : `${where} — empty`, `${n}/${C.trunkSize} rucksack${C.trunkSize > 1 ? 's' : ''}`, null);
+      } else this.#say(r ? `${where} is full` : `${where} — empty`, `${n}/${C.trunkSize} rucksack${C.trunkSize > 1 ? 's' : ''}`, null);
       return;
     }
     const fuelTxt = `Fuel ${Math.round(this.fuel)}% · ${this.game.resources.fuel} can${this.game.resources.fuel === 1 ? '' : 's'} at hand`;
-    this.hud.prompt(`<kbd>E</kbd> — drive${this.cfg.siren ? ' the police cruiser' : ''}`, fuelTxt + (this.fuel < 50 && this.game.resources.fuel > 0 ? ' · will top up' : ''), kind);
+    this.#say(`<kbd>E</kbd> — drive${this.cfg.siren ? ' the police cruiser' : ''}`, fuelTxt + (this.fuel < 50 && this.game.resources.fuel > 0 ? ' · will top up' : ''), kind);
     if (pressed) this.enter();
   }
 
@@ -492,6 +518,8 @@ export class VehicleFleet extends EventTarget {
   /** relocate (old saves / stuck) – the pickup */
   placeAt(x, z, yaw) { this.truck.placeAt(x, z, yaw); }
   placePlayerBeside() { this.active.placePlayerBeside(); }
+  /** v1.7: the closest vehicle whose driver or passenger door is within `r` m of `p` (mobile ENTER button) */
+  enterable(p, r = 3.5) { let best = null, bd = r; for (const v of this.list) { if (v.driving) continue; const d = v.doorDistance(p); if (d <= bd) { bd = d; best = v; } } return best; }
   nearestCruiser(p) { let best = null, bd = Infinity; for (const v of this.cruisers) { const d = Math.hypot(v.pos.x - p.x, v.pos.z - p.z); if (d < bd) { bd = d; best = v; } } return best; }
 
   update(dt, o = {}) {

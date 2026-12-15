@@ -96,7 +96,7 @@ export class ScavengeSystem {
 
     const holdingE = k.has('KeyE');
     const pressedE = holdingE && !this._ePrev; this._ePrev = holdingE;
-    if (!target) { this.#cancel(); this.hud.prompt(null); return; }
+    if (!target) { this.#cancel(); if (this.hud.promptKind !== 'vehicle') this.hud.prompt(null); return; }   // v1.7: vehicles clear their own prompt
     if (target.searched) {
       this.#cancel();
       if (target.rucksack) {   // a rucksack left behind because your hands were full

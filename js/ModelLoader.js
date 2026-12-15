@@ -13,7 +13,8 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
 
-const TEX_KEYS = [
+export const TEX_KEYS = [   // v1.7: exported for the landmark streamer
+
   'map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap',
   'emissiveMap', 'clearcoatMap', 'clearcoatRoughnessMap', 'clearcoatNormalMap'
 ];

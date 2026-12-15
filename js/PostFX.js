@@ -97,6 +97,18 @@ export class PostFX {
       }
 
       if (quality.bloom !== false) {
+        // v1.7: kill NaN / Inf and clamp specular spikes before the half-res bloom – on iOS Safari a single over-bright
+        // (or NaN) streetlight glint on wet asphalt otherwise blooms into rainbow speckles
+        this.clamp = new ShaderPass({
+          uniforms: { tDiffuse: { value: null }, maxV: { value: IS_MOBILE ? 4.0 : 12.0 } },
+          vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
+          fragmentShader: `uniform sampler2D tDiffuse; uniform float maxV; varying vec2 vUv;
+            void main(){ vec4 c = texture2D(tDiffuse, vUv);
+              if (any(isnan(c.rgb)) || any(isinf(c.rgb))) c.rgb = vec3(0.0);
+              float m = max(c.r, max(c.g, c.b)); if (m > maxV) c.rgb *= maxV / m;   // keep the hue, cap the energy
+              gl_FragColor = vec4(max(c.rgb, 0.0), c.a); }`,
+        });
+        composer.addPass(this.clamp);
         const b = this.bloom = new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.5, 0.55, 0.82);
         const set = b.setSize.bind(b);
         b.setSize = (W, H) => set(Math.max(1, W >> 1), Math.max(1, H >> 1));
@@ -170,7 +182,7 @@ export class PostFX {
       `${String(i.render.calls).padStart(4)} draw calls  ${(i.render.triangles / 1000).toFixed(0)}k tris\n` +
       `${i.memory.geometries} geometries  ${i.memory.textures} textures  ${i.programs?.length ?? '?'} shaders\n` +
       `${this.qualityName} · DPR ${this.renderer.getPixelRatio().toFixed(2)} · post ${this.enabled ? (this.bloom ? 'bloom½' : 'on') : 'off'}` +
-      (window.__CULL ? `\ncull ${window.__CULL.indoor ? 'INDOOR' : 'outdoor'} ${window.__CULL.view}m · props ${window.__CULL.props} · roots ${window.__CULL.roots}/${window.__CULL.of}` : '');   // v1.5.7
+      (window.__CULL ? `\ncull ${window.__CULL.indoor ? 'INDOOR' : 'outdoor'} ${window.__CULL.view}m · props ${window.__CULL.props} · roots ${window.__CULL.roots}/${window.__CULL.of}${window.__CULL.stream ? ` · stream ${window.__CULL.stream}` : ''}` : '');   // v1.5.7
     this._acc = 0; this._n = 0; this._worst = 0;
   }
 }

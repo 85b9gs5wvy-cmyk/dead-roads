@@ -81,7 +81,9 @@ export class WeatherSystem extends EventTarget {
     if (quality.wetRoads !== false) {
       for (const [name, rough, dark] of [['Road', 0.62, 0.28], ['Terrain', 0.25, 0.18]]) {
         const m = scene.getObjectByName(name)?.material;
-        if (m) this.wetMats.push({ m, rough, dark, baseEnv: m.envMapIntensity ?? 1 });
+        // v1.7: on phones the wet asphalt keeps some roughness – a mirror-smooth road turns every streetlight into
+        // sub-pixel specular glints that sparkle (and bloom into RGB speckles) on iOS
+        if (m) this.wetMats.push({ m, rough: quality.mobile ? Math.min(rough, 0.35) : rough, dark, baseEnv: m.envMapIntensity ?? 1, envGain: quality.mobile ? 0.6 : 1.6 });
       }
     }
     this._grey = new THREE.Color(0x4a4f55); this._flashCol = new THREE.Color(0xb8c8ff);
@@ -127,7 +129,7 @@ export class WeatherSystem extends EventTarget {
     const wet = Math.min(1, this.cur.rain * 1.2);
     for (const w of this.wetMats) {
       w.m.roughness = 1 - w.rough * wet;
-      w.m.envMapIntensity = w.baseEnv * (1 + 1.6 * wet);
+      w.m.envMapIntensity = w.baseEnv * (1 + (w.envGain ?? 1.6) * wet);
       w.m.color.setScalar(1 - w.dark * wet);
     }
 

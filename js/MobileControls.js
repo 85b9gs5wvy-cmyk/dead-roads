@@ -45,7 +45,11 @@ const CSS = `
 #touchui .gas { right: 4%; bottom: 10%; width: 92px; height: 110px; border-radius: 18px; }
 #touchui .brake { right: calc(4% + 104px); bottom: 10%; width: 80px; height: 80px; border-radius: 18px; }
 #touchui .lights { right: calc(4% + 104px); bottom: calc(10% + 92px); width: 56px; height: 56px; }
-#touchui .exit { right: 4%; bottom: calc(10% + 122px); width: 62px; height: 46px; border-radius: 12px; }
+#touchui .exit { right: 4%; bottom: calc(10% + 122px); width: 74px; height: 50px; border-radius: 12px; font-size: 13px; letter-spacing: .14em;
+  background: rgba(240,200,60,.92); color: #1a1408; border: 2px solid #fff3c0; }
+/* v1.7: high-contrast ENTER next to a vehicle door */
+#touchui .enter { right: calc(4% + 4px); bottom: calc(10% + 190px); width: 84px; height: 54px; border-radius: 14px; font-size: 14px; letter-spacing: .16em;
+  background: rgba(240,200,60,.95); color: #1a1408; border: 2px solid #fff3c0; box-shadow: 0 0 14px rgba(240,200,60,.5); }
 #touchui .siren { right: calc(4% + 168px); bottom: calc(10% + 92px); width: 62px; height: 56px; border-radius: 14px; font-size: 11px; }
 #touchui .siren.on { background: linear-gradient(90deg, rgba(220,40,40,.75), rgba(50,80,230,.75)); }
 `;
@@ -87,7 +91,8 @@ export class MobileControls {
       <div class="btn gas hide" data-b="gas">Gas</div>
       <div class="btn brake hide" data-b="brake">Brake<br>Rev</div>
       <div class="btn lights hide" data-b="lights">Lights</div>
-      <div class="btn exit hide" data-b="exit">Exit</div>
+      <div class="btn exit hide" data-b="exit">EXIT</div>
+      <div class="btn enter hide" data-b="enter">ENTER</div>
       <div class="btn siren hide" data-b="siren">Siren</div>`;
     document.body.appendChild(el);
     this.b = {}; el.querySelectorAll('[data-b]').forEach((x) => { this.b[x.dataset.b] = x; });
@@ -152,7 +157,8 @@ export class MobileControls {
     hold('fast', ['KeyE', 'ShiftLeft']);
     hold('steerL', ['KeyA']); hold('steerR', ['KeyD']); hold('gas', ['KeyW']); hold('brake', ['KeyS']);
     tap('lights', () => this.onFlashlight?.());
-    tap('exit', () => this.#pulse('KeyE'));
+    tap('exit', () => { if (this.vehicle?.driving) this.vehicle.exit(); });                   // v1.7: straight to exit()
+    tap('enter', () => { const v = this.vehicle?.enterable?.(this.controller.position); if (v) v.enter(); });   // v1.7
     tap('siren', () => this.onSiren?.());   // v1.5: police cruisers
   }
 
@@ -212,10 +218,13 @@ export class MobileControls {
     const atk = gun ? 'Fire' : stab ? 'Stab' : 'Hit';
     if (this.b.attack.lastChild.nodeValue !== atk) this.b.attack.lastChild.nodeValue = atk;
     for (const n of ['steerL', 'steerR', 'gas', 'brake', 'lights', 'exit']) show(n, driving);
+    // v1.7: ENTER within 3.5 m of a driver / passenger door – no need to aim at the car
+    const near = !driving && this.controller.enabled && !!this.vehicle?.enterable?.(this.controller.position);
+    show('enter', near);
     this.el.querySelector('.zone.left').style.display = driving ? 'none' : '';
     this.hint.style.display = driving || this.stickId !== null ? 'none' : '';
     const kind = driving ? null : this.hud.promptKind;
-    show('use', kind === 'interact' || kind === 'crate' || kind === 'reinforce');
+    show('use', kind === 'interact' || kind === 'crate' || kind === 'reinforce' || kind === 'vehicle');
     show('fast', kind === 'crate' || kind === 'reinforce');
     const fl = kind === 'reinforce' ? 'Fix' : 'Fast';
     if (this.b.fast.textContent !== fl) this.b.fast.textContent = fl;
