@@ -195,7 +195,11 @@ export class InteriorSystem extends EventTarget {
     scene.add(this.light);
     this.onShake = null;          // (k) => void – weapon shake when a door bursts nearby
     this.onNoise = null;          // (pos, radius) – siege noise hook
+    this.viewDist = 240;          // v1.5.6: hide a building's meshes past the render-distance slider
   }
+
+  /** v1.5.6: exterior meshes dissolve with the slider; collision bounds are separate and stay. */
+  setViewDistance(d) { this.viewDist = Math.max(20, d); }
 
   // ======================================================================== setup
   /**
@@ -210,7 +214,7 @@ export class InteriorSystem extends EventTarget {
     // 1) collider boxes -> controller colliders + nav obstacles, then drop the boxes from the scene
     const cols = [];
     root.traverse((o) => { if (o.isMesh && /^Col_/.test(o.parent?.name ?? '') || (o.isMesh && /^Col_/.test(o.name))) cols.push(o); });
-    this.controller.addColliders(root);              // every non-NoCol mesh = the Col_ boxes
+    this.controller.addColliders(root, id);              // every non-NoCol mesh = the Col_ boxes
     for (const o of cols) {
       const name = /^Col_/.test(o.name) ? o.name : o.parent.name;
       if (!o.geometry.boundingBox) o.geometry.computeBoundingBox();
@@ -300,6 +304,21 @@ export class InteriorSystem extends EventTarget {
     return b;
   }
 
+  /**
+   * v1.5.6: drop a streamed landmark from navigation / doors. GPU disposal is the caller's job.
+   * Colliders tagged with this id (shell + doors) go with it; proxy bounds use a different tag.
+   */
+  remove(id) {
+    const i = this.buildings.findIndex((b) => b.id === id);
+    if (i < 0) return null;
+    const b = this.buildings[i];
+    this.buildings.splice(i, 1);
+    this.doors = this.doors.filter((d) => d.b !== b);
+    this.controller.removeColliders?.(id);
+    if (this.inside === b) { this.inside = null; this.indoor = 0; }
+    return b;
+  }
+
   #makeDoor(b, hinge, spec, idx = 0) {
     const leaf = hinge.getObjectByName('DoorLeaf_NoCol') ?? hinge.children[0];
     const meshes = []; leaf?.traverse((o) => { if (o.isMesh) meshes.push(o); });
@@ -309,7 +328,7 @@ export class InteriorSystem extends EventTarget {
       id: idx ? `${b.id}#${idx + 1}` : b.id, label: spec.label ? `${b.name} ${spec.label}` : b.name, b, hinge, leaf, meshes, angle: 0, target: 0, speed: 3.0, hp: spec.hp, maxHp: spec.hp, jamT: 0, quietT: 0,
       npcOpened: false, npcT: 0, bangers: 0, bangTold: -1e9, warned: false,
       c: { x: spec.c[0], z: spec.c[1] }, n: { x: spec.n[0], z: spec.n[1] }, half: spec.w / 2,
-      col: { box: new THREE.Box3(new THREE.Vector3(0, 0, -0.035), new THREE.Vector3(w, h, 0.035)), matrix: new THREE.Matrix4(), inverse: new THREE.Matrix4(), top: 0, bottom: 0, cx: 0, cz: 0, reach: w + 0.6 },
+      col: { box: new THREE.Box3(new THREE.Vector3(0, 0, -0.035), new THREE.Vector3(w, h, 0.035)), matrix: new THREE.Matrix4(), inverse: new THREE.Matrix4(), top: 0, bottom: 0, cx: 0, cz: 0, reach: w + 0.6, tag: b.id },
     };
     for (const m of meshes) m.userData.doorId = this.doors.length;
     d.world = b.root.localToWorld(new THREE.Vector3(d.c.x, 0, d.c.z));
@@ -711,6 +730,10 @@ export class InteriorSystem extends EventTarget {
       const dx = Math.max(c.bounds.x0 - l.x, 0, l.x - c.bounds.x1), dz = Math.max(c.bounds.z0 - l.z, 0, l.z - c.bounds.z1);
       const d = Math.hypot(dx, dz);
       const near = d < CULL || c === b;
+      if (this.viewDist && c.root) {
+        const show = c === b || Math.hypot(p.x - c.root.position.x, p.z - c.root.position.z) <= this.viewDist + 4;
+        if (c.root.visible !== show) c.root.visible = show;
+      }
       let anchor = c.anchor;
       if (c.levelGroups) {          // v1.4 towers: only the floor you're on (or the lobby + the floor seen from the street)
         const pl = this.#levelOf(c, p), out = !inRect(c.spec.inner, l.x, l.z), roof = c.spec.roofLevel ?? 99;
