@@ -3,14 +3,7 @@
 // On start it stores the chosen options on window.__GAME_OPTS and dynamically imports main.js.
 import { SaveSystem } from './SaveSystem.js';
 import { showGuide } from './GuideModal.js';   // Phase 8
-
-const SETTINGS_KEY = 'deadroads.settings.v1';
-
-export function detectTouch() {
-  const coarse = window.matchMedia?.('(pointer: coarse)').matches;
-  const noHover = window.matchMedia?.('(hover: none)').matches;
-  return !!(coarse || (noHover && navigator.maxTouchPoints > 0));
-}
+import { loadSettings as loadShared, saveSettings as saveShared, isTouchDevice, clampRenderDistance, RENDER_MIN, RENDER_MAX } from './Settings.js';
 
 function tierForScale(scale) {
   const s = Math.max(0, Math.min(100, Number(scale) || 0));
@@ -24,26 +17,23 @@ function tierLabel(tier) {
   return { ultralow: 'Ultra Low', low: 'Low', medium: 'Medium', high: 'High' }[tier] ?? 'Low';
 }
 
+export function detectTouch() { return isTouchDevice(); }
+
 function loadSettings() {
-  const touch = detectTouch();
-  const def = { qualityScale: touch ? 15 : 100, quality: touch ? 'ultralow' : 'high', controls: 'auto' };
-  try {
-    const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || '{}');
-    const merged = { ...def, ...saved };
-    // Migrate older saved settings that didn't have a numeric slider value yet
-    if (typeof saved.qualityScale !== 'number') {
-      const map = { ultralow: 15, low: touch ? 15 : 35, medium: 60, high: 100 };
-      merged.qualityScale = map[saved.quality] ?? def.qualityScale;
-    }
-    merged.quality = tierForScale(merged.qualityScale);
-    return merged;
-  } catch {
-    return def;
-  }
+  const s = loadShared();
+  s.quality = tierForScale(s.qualityScale);
+  s.controls = s.controls || 'auto';
+  s.renderDistance = clampRenderDistance(s.renderDistance);
+  return s;
 }
 
 function saveSettings(s) {
-  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch { /* ignore */ }
+  saveShared({
+    qualityScale: s.qualityScale,
+    quality: s.quality,
+    controls: s.controls,
+    renderDistance: clampRenderDistance(s.renderDistance),
+  });
 }
 
 const QUALITY_INFO = {
@@ -151,6 +141,16 @@ function build() {
           </div>
           <div class="hint" id="mm-qhint">${QUALITY_INFO[tier]}</div>
         </div>
+        <div class="group">
+          <div class="label-row">
+            <div class="label">Render distance</div>
+            <div class="qval" id="mm-rdval">${settings.renderDistance}m</div>
+          </div>
+          <div class="slider-box">
+            <input type="range" id="mm-rd" min="${RENDER_MIN}" max="${RENDER_MAX}" step="10" value="${settings.renderDistance}" aria-label="Render distance">
+          </div>
+          <div class="hint">How far buildings stay solid before they dissolve into fog. Phones default to 110 m; drop it if the tab reloads.</div>
+        </div>
         <div class="group"><div class="label">Controls</div>
           <div class="seg" data-seg="controls">${[['auto', `Auto (${touchDetected ? 'touch' : 'keyboard'})`], ['desktop', 'Keyboard & mouse'], ['touch', 'Touch']].map(([v, t]) => `<button data-v="${v}" class="${settings.controls === v ? 'on' : ''}">${t}</button>`).join('')}</div>
           <div class="hint">${touchDetected ? 'Touch screen detected. Play in landscape.' : 'Keyboard & mouse detected. Choose Touch to test the mobile layout.'}</div></div>
@@ -178,6 +178,14 @@ function build() {
       if (slider) slider.value = btn.dataset.snap;
       syncSliderUI(btn.dataset.snap);
     }));
+    const rd = el.querySelector('#mm-rd');
+    const rdval = el.querySelector('#mm-rdval');
+    rd?.addEventListener('input', (e) => {
+      const v = clampRenderDistance(e.target.value);
+      settings.renderDistance = v;
+      saveSettings(settings);
+      if (rdval) rdval.textContent = `${v}m`;
+    });
 
     el.querySelectorAll('[data-seg] button').forEach((b) => b.addEventListener('click', () => {
       settings[b.parentElement.dataset.seg] = b.dataset.v; saveSettings(settings); render();
@@ -197,6 +205,7 @@ function build() {
     window.__GAME_OPTS = {
       quality: tierForScale(settings.qualityScale),
       qualityScale: settings.qualityScale,
+      renderDistance: clampRenderDistance(settings.renderDistance),
       touch,
       continueSave,
     };
