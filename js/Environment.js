@@ -748,6 +748,14 @@ export class Environment {
 // =====================================================================================
 // Phase 3 – Day → Dusk → Night cycle
 // =====================================================================================
+/**
+ * v1.5.6: multiplier on the day-cycle fog so the world dissolves before `camera.far`.
+ * At the desktop default (240 m) this is 1, so existing quality fog looks unchanged.
+ */
+export function renderFogScale(metres) {
+  const d = Math.max(30, Number(metres) || 240);
+  return 240 / d;
+}
 const C = (hex) => new THREE.Color(hex);
 const MOON_SKY = new THREE.Color(0x56637d), MOON_GND = new THREE.Color(0x1d1f25), MOON_FOG = new THREE.Color(0x0d1119);   // v1.5.1 night floor
 // keyframes by clock hour; colours are sRGB hex (converted to linear by THREE.Color)
