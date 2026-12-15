@@ -2,7 +2,7 @@
 //   PC: Esc (leaving mouse-look opens it) or P · Touch: the ‖ button.  The world freezes while it is open.
 //   Master / SFX / Horror-ambience volume · look sensitivity · invert Y · field of view (60–90°) · fullscreen ·
 //   Controls & survival guide · Save & quit to the Main Menu.  Settings persist (Settings.js).
-import { loadSettings, saveSettings } from './Settings.js';
+import { loadSettings, saveSettings, clampRenderDistance, RENDER_MIN, RENDER_MAX } from './Settings.js';
 import { showGuide } from './GuideModal.js';
 
 const BASE_MOUSE = 0.0021, BASE_TOUCH = 0.0052;
@@ -42,7 +42,7 @@ const CSS = `
 export class SettingsMenu {
   /**
    * @param {object} o { audio, controller, weapon, mobile, touch, quality,
-   *                     canOpen(), onOpen(), onClose(), onSaveQuit(), canSave() }
+   *                     canOpen(), onOpen(), onClose(), onSaveQuit(), canSave(), onRenderDistance(metres) }
    */
   constructor(o) {
     Object.assign(this, o);
@@ -105,6 +105,7 @@ export class SettingsMenu {
       <div class="tog ${s.invertY ? 'on' : ''}" data-tog="invertY"><span>Invert Y-axis</span><div class="sw"></div></div>
       <h4>Display</h4>
       ${slider('fov', 'Field of view', 60, 90, 1, (v) => `${v}°`)}
+      ${slider('renderDistance', 'Render distance', RENDER_MIN, RENDER_MAX, 10, (v) => `${v}m`)}
       ${document.fullscreenEnabled ? `<div class="tog ${fullscreen ? 'on' : ''}" data-tog="fullscreen"><span>Fullscreen</span><div class="sw"></div></div>` : ''}
       <div class="btns">
         <button class="b main" data-act="resume">Resume</button>
@@ -112,11 +113,13 @@ export class SettingsMenu {
       </div>
       <div class="note">${this.touch ? 'Tap ‖ to pause' : 'Esc or P to pause / resume'} · Save &amp; quit returns to the Main Menu.</div></div>`;
     this.el.querySelectorAll('input[type=range]').forEach((r) => r.addEventListener('input', () => {
-      const k = r.dataset.k, v = k === 'fov' ? Math.round(+r.value) : +r.value;
-      this.s = saveSettings({ [k]: v });
+      const k = r.dataset.k;
+      const v = k === 'fov' || k === 'renderDistance' ? Math.round(+r.value) : +r.value;
+      this.s = saveSettings({ [k]: k === 'renderDistance' ? clampRenderDistance(v) : v });
       const o = this.el.querySelector(`[data-o="${k}"]`);
-      o.textContent = k === 'fov' ? `${v}°` : k === 'sensitivity' ? `${v.toFixed(2)}×` : `${Math.round(v * 100)}%`;
+      o.textContent = k === 'fov' ? `${v}°` : k === 'renderDistance' ? `${this.s.renderDistance}m` : k === 'sensitivity' ? `${v.toFixed(2)}×` : `${Math.round(v * 100)}%`;
       this.apply();
+      if (k === 'renderDistance') this.onRenderDistance?.(this.s.renderDistance);
       if (k === 'sfx' || k === 'master') this.audio?.click?.();
     }));
     this.el.querySelectorAll('[data-tog]').forEach((t) => t.addEventListener('click', async () => {

@@ -77,7 +77,7 @@ export class ZombieManager {
    * @param {(x:number,z:number)=>number} o.heightAt
    * @param {THREE.Object3D[]} o.blockers        geometry that blocks line of sight
    */
-  constructor({ scene, loader, game, controller, heightAt, blockers = [] }) {
+  constructor({ scene, loader, game, controller, heightAt, blockers = [], mobileCap = 0 }) {
     Object.assign(this, { scene, loader, game, controller, heightAt, blockers });
     this.zombies = [];
     this.byId = new Map();     // zombie.id -> zombie (meshes carry only userData.zombieId)
@@ -108,11 +108,23 @@ export class ZombieManager {
     // v1.2: InteriorSystem – route(from, to) through doorways round furniture, canReach(a, b), bang(door, zombie)
     this.nav = null;
     this._slump = null;
+    // v1.5.6: mobile keeps only this many skinned clones alive. Turning into a horde reuses them
+    // instead of allocating another wave of geometries (the iOS Low/Medium reload).
+    this.mobileCap = mobileCap | 0;
+    this._visualLive = 0;
+    this._spare = [];
+    this._promoting = false;
   }
 
   async spawn(points, url = './models/zombie_shambler.glb') {
     this.url = url;
     this.spawnPoints = points.map((p) => new THREE.Vector3(p[0], 0, p[1]));
+    if (this.mobileCap > 0) {
+      for (const p of this.spawnPoints) this.#create(null, p, null);
+      await this.#fillVisuals(this.controller.position);
+      this._hitDirty = true;
+      return;
+    }
     const loads = this.spawnPoints.map(() => this.loader.load(url));
     const insts = await Promise.all(loads);
     insts.forEach((inst, i) => this.#create(inst, this.spawnPoints[i], null));
@@ -126,6 +138,11 @@ export class ZombieManager {
    */
   async addSleepers(spots) {
     this._slump ??= makeSlumpClip();
+    if (this.mobileCap > 0) {
+      for (const s of spots) this.#create(null, s.pos, s);
+      this._hitDirty = true;
+      return;
+    }
     const insts = await Promise.all(spots.map(() => this.loader.load(this.url ?? './models/zombie_shambler.glb')));
     insts.forEach((inst, i) => {
       inst.actions.Sleep = inst.mixer.clipAction(this._slump);
@@ -136,6 +153,12 @@ export class ZombieManager {
 
   /** Phase 4: spawn a special variant ('sprinter' | 'screamer') at a position. */
   async addSpecial(type, at) {
+    if (this.mobileCap > 0) {
+      const z = this.#create(null, at.clone(), null, type);
+      this._hitDirty = true;
+      this.#fillVisuals(this.controller.position);
+      return z;
+    }
     const inst = await this.loader.load(this.url ?? './models/zombie_shambler.glb');
     const z = this.#create(inst, at.clone(), null, type);
     this._hitDirty = true;
@@ -143,42 +166,114 @@ export class ZombieManager {
   }
 
   #create(inst, at, sleeper, type = 'walker') {
-    {
-      const i = this.zombies.length;
-      // this manager ticks the mixers itself (so hit-stop can slow them)
-      if (inst.mixer) this.loader.mixers.delete(inst.mixer);
-      const root = inst.scene;
-      const z = {
-        id: i, root, mixer: inst.mixer, actions: inst.actions, anim: null,
-        pos: at.clone(), yaw: sleeper ? sleeper.yaw : Math.random() * Math.PI * 2, speed: 0,
-        state: sleeper ? STATE.SLEEP : STATE.IDLE, hp: (CFG_OF(type)).health, home: at.clone(),
-        type, cfg: CFG_OF(type), screamCd: 0.6, screamT: 0, bones: null,
-        spawn: at.clone(), sleeper, litT: 0,
-        target: null, timer: Math.random() * 3, rush: false, lastSeen: null, unseen: 0,
-        attackT: 0, attackCd: 0, hitDone: false, lungeT: 0, lungeCd: Math.random() * 2,
-        flinch: 0, deadT: 0, senseT: Math.random() * 0.2, canSee: false, distToPlayer: 99,
-        stuckT: 0, meshes: [], variant: 0.9 + Math.random() * 0.2,
-      };
-      root.traverse((o) => {
-        if (!o.isMesh) return;
-        // primitives only in userData (it is JSON-cloned by Object3D.clone); look the zombie up by id
-        o.userData.zombieId = z.id;
-        for (let p = o; p && p !== root; p = p.parent) if (/^(Head|Neck|Jaw)/.test(p.name)) { o.userData.isHead = true; break; }
-        z.meshes.push(o);
-      });
-      root.scale.setScalar(z.variant);      // slight size variety
-      if (type !== 'walker') this.#applyVariant(z);
-      for (const a of Object.values(z.actions)) a.setEffectiveWeight(1);
-      for (const n of ['Attack', 'Hit', 'Death']) {
-        const a = z.actions[n]; if (!a) continue;
-        a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true;
-      }
-      this.byId.set(z.id, z);
+    const i = this.zombies.length;
+    const z = {
+      id: i, root: null, mixer: null, actions: {}, anim: null,
+      pos: at.clone(), yaw: sleeper ? sleeper.yaw : Math.random() * Math.PI * 2, speed: 0,
+      state: sleeper ? STATE.SLEEP : STATE.IDLE, hp: (CFG_OF(type)).health, home: at.clone(),
+      type, cfg: CFG_OF(type), screamCd: 0.6, screamT: 0, bones: null,
+      spawn: at.clone(), sleeper, litT: 0,
+      target: null, timer: Math.random() * 3, rush: false, lastSeen: null, unseen: 0,
+      attackT: 0, attackCd: 0, hitDone: false, lungeT: 0, lungeCd: Math.random() * 2,
+      flinch: 0, deadT: 0, senseT: Math.random() * 0.2, canSee: false, distToPlayer: 99,
+      stuckT: 0, meshes: [], variant: 0.9 + Math.random() * 0.2, visual: false,
+    };
+    this.byId.set(z.id, z);
+    this.zombies.push(z);
+    if (inst) this.#bindVisual(z, inst);
+    else {
+      z.root = new THREE.Group(); z.root.name = 'ZombieProxy';
+      this.scene.add(z.root);
       this.#place(z, z.pos);
-      this.scene.add(root);
-      this.#play(z, sleeper ? 'Sleep' : 'Idle', 0);
-      this.zombies.push(z);
-      return z;
+    }
+    return z;
+  }
+
+  /** Attach a real rig (fresh load or a spare) so this zombie can be seen and shot. */
+  #bindVisual(z, inst) {
+    const bundle = inst._bundle ? inst : { scene: inst.scene, mixer: inst.mixer, actions: inst.actions, baked: inst.baked ?? null, _bundle: true };
+    if (z.root?.name === 'ZombieProxy') this.scene.remove(z.root);
+    if (bundle.mixer) this.loader.mixers.delete(bundle.mixer);
+    const root = bundle.scene;
+    z.root = root; z.mixer = bundle.mixer; z.actions = bundle.actions; z.visual = true; z._bundle = bundle;
+    z.meshes = [];
+    root.traverse((o) => {
+      if (!o.isMesh) return;
+      o.userData.zombieId = z.id;
+      for (let p = o; p && p !== root; p = p.parent) if (/^(Head|Neck|Jaw)/.test(p.name)) { o.userData.isHead = true; break; }
+      z.meshes.push(o);
+    });
+    if (!bundle.baked) root.scale.setScalar(z.variant);
+    for (const a of Object.values(z.actions)) a.setEffectiveWeight(1);
+    for (const n of ['Attack', 'Hit', 'Death']) {
+      const a = z.actions[n]; if (!a) continue;
+      a.setLoop(THREE.LoopOnce, 1); a.clampWhenFinished = true;
+    }
+    if (z.sleeper && z.mixer) {
+      this._slump ??= makeSlumpClip();
+      z.actions.Sleep = z.actions.Sleep ?? z.mixer.clipAction(this._slump);
+    }
+    if (z.type !== 'walker') this.#applyVariant(z);
+    if (!z.cfg?.armor && root.userData._armorMeshes) for (const m of root.userData._armorMeshes) m.visible = false;
+    bundle.baked = z.type;
+    this.scene.add(root);
+    root.visible = !(z.pooled && z.state === STATE.DEAD);
+    this.#place(z, z.pos);
+    const anim = z.state === STATE.DEAD ? 'Death' : z.state === STATE.SLEEP ? 'Sleep' : (z.state === STATE.CHASE ? 'Run' : 'Idle');
+    this.#play(z, anim, 0);
+    this._hitDirty = true;
+  }
+
+  #releaseVisual(z) {
+    if (!z.visual || !z._bundle) return;
+    z.mixer?.stopAllAction(); z.anim = null;
+    this.scene.remove(z.root);
+    z.root.visible = false;
+    this._spare.push(z._bundle);
+    z.visual = false; z.meshes = []; z.mixer = null; z.actions = {}; z.bones = null; z.armorMeshes = null; z._bundle = null;
+    z.root = new THREE.Group(); z.root.name = 'ZombieProxy';
+    if (z.pooled && z.state === STATE.DEAD) z.root.visible = false;
+    this.scene.add(z.root);
+    this.#place(z, z.pos);
+    this._hitDirty = true;
+  }
+
+  /** Keep at most `mobileCap` rigs, always the ones near the player. Far rigs go back in the spare pool. */
+  async #fillVisuals(playerPos) {
+    if (!this.mobileCap || this._promoting || !playerPos) return;
+    const ranked = [];
+    for (const z of this.zombies) {
+      if (z.pooled && (z.state === STATE.DEAD || !z.root?.visible)) continue;
+      ranked.push({ z, d: Math.hypot(playerPos.x - z.pos.x, playerPos.z - z.pos.z) });
+    }
+    ranked.sort((a, b) => a.d - b.d);
+    const keep = new Set();
+    const reach = this.cullDist + 18;
+    for (const r of ranked) {
+      if (r.d > reach || keep.size >= this.mobileCap) break;
+      keep.add(r.z);
+    }
+    const release = [];
+    for (const z of this.zombies) if (z.visual && !keep.has(z)) release.push(z);
+    const need = [];
+    for (const z of keep) if (!z.visual) need.push(z);
+    if (!release.length && !need.length) return;
+    this._promoting = true;
+    try {
+      for (const z of release) this.#releaseVisual(z);
+      for (const z of need) {
+        if (z.visual) continue;
+        if (!this._spare.length && this._visualLive >= this.mobileCap) break;
+        let bundle = this._spare.pop();
+        if (!bundle) {
+          const inst = await this.loader.load(this.url ?? './models/zombie_shambler.glb');
+          bundle = { scene: inst.scene, mixer: inst.mixer, actions: inst.actions, baked: null };
+          this._visualLive++;
+        }
+        this.#bindVisual(z, bundle);
+      }
+    } finally {
+      this._promoting = false;
     }
   }
 
@@ -206,6 +301,12 @@ export class ZombieManager {
 
   /** v1.5: riot gear on the rigid body parts – helmet + visor, vest, shoulder & shin guards (shared geometry / materials) */
   #armorUp(z) {
+    if (z.root?.userData?._armorMeshes) {
+      z.armorMeshes = z.root.userData._armorMeshes;
+      for (const m of z.armorMeshes) m.visible = true;
+      z.armor = z.cfg.armor;
+      return;
+    }
     const A = this._armorKit ??= (() => {
       const shell = new THREE.MeshStandardMaterial({ color: 0x15181d, roughness: 0.45, metalness: 0.55, name: 'RiotArmor' });
       const visor = new THREE.MeshStandardMaterial({ color: 0x202a30, roughness: 0.08, metalness: 0.2, transparent: true, opacity: 0.55, name: 'RiotVisor' });
@@ -227,6 +328,7 @@ export class ZombieManager {
       put('Shin_L', A.shin, A.shell, 0, -0.18, 0.015), put('Shin_R', A.shin, A.shell, 0, -0.18, 0.015),
     ].filter(Boolean);
     z.armor = z.cfg.armor;
+    z.root.userData._armorMeshes = z.armorMeshes;
   }
 
   /** v1.5: the vest / pads come off (melted by fire or battered loose) – the helmet stays */
@@ -259,6 +361,16 @@ export class ZombieManager {
   // ---- Phase 5 -------------------------------------------------------------------------
   /** Hidden reserve of zombies for base sieges (cloned once, reused each siege). */
   async addPool(n, types = []) {
+    if (this.mobileCap > 0) {
+      const out = [];
+      for (let i = 0; i < n; i++) {
+        const z = this.#create(null, new THREE.Vector3(0, -50, 0), null, types[i] ?? 'walker');
+        z.pooled = true; z.state = STATE.DEAD; z.hp = 0; z.deadT = 999; z.root.visible = false;
+        out.push(z);
+      }
+      this._hitDirty = true;
+      return out;
+    }
     const out = [];
     for (let i = 0; i < n; i++) {
       const inst = await this.loader.load(this.url ?? './models/zombie_shambler.glb');
@@ -437,6 +549,7 @@ export class ZombieManager {
 
   // ------------------------------------------------------------------- update
   update(dt, playerPos) {
+    if (this.mobileCap > 0) this.#fillVisuals(playerPos);
     const eye = _l.set(playerPos.x, playerPos.y + 1.6, playerPos.z).clone();
     for (const z of this.zombies) {
       if (z.pooled && !z.root.visible) continue;    // hidden siege reserve
