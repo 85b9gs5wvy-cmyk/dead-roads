@@ -2,6 +2,8 @@
 // Reusable async .glb loader: lazy Draco support, shadow flags on every mesh, texture quality,
 // AnimationMixer when clips exist, and a cache so repeated props are cheap clones.
 // v1.5.5: Supports Ultra-Low ("Potato") slider mode (256px albedo-only textures, strips heavy PBR data maps on the fly).
+// v1.5.6: mobile touch devices strip normal/ORM maps on character rigs (zombie_shambler, survivor, any SkinnedMesh)
+// and can release a cached GLB's GPU buffers when a landmark streams out.
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
@@ -20,6 +22,8 @@ const SRGB_KEYS = new Set(['map', 'emissiveMap']);
 const IS_MOBILE = typeof navigator !== 'undefined' && (
   navigator.maxTouchPoints > 0 || /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
 );
+
+const CHARACTER_URL = /(?:zombie_shambler|survivor)\.glb/;
 
 export class ModelLoader {
   constructor({ manager, renderer, dracoPath, maxTextureSize = 0, lite = false, stripPBR = false } = {}) {
@@ -65,11 +69,28 @@ export class ModelLoader {
     for (const m of this.mixers) m.update(dt);
   }
 
-  dispose(instance) {
-    if (instance?.mixer) {
-      instance.mixer.stopAllAction();
-      this.mixers.delete(instance.mixer);
+  /** Drop a cached model and free its GPU buffers. Safe after its clones leave the scene. */
+  release(url) {
+    const pending = this.cache.get(url);
+    this.cache.delete(url);
+    if (!pending) return Promise.resolve();
+    return pending.then((gltf) => { this.#disposeTree(gltf?.scene); }).catch(() => {});
+  }
+
+  #disposeTree(root) {
+    if (!root) return;
+    const geos = new Set(), mats = new Set(), texs = new Set();
+    root.traverse((o) => {
+      if (o.geometry) geos.add(o.geometry);
+      const list = Array.isArray(o.material) ? o.material : [o.material];
+      for (const m of list) if (m) mats.add(m);
+    });
+    for (const g of geos) g.dispose?.();
+    for (const m of mats) {
+      for (const key of TEX_KEYS) if (m[key]) texs.add(m[key]);
+      m.dispose?.();
     }
+    for (const t of texs) t.dispose?.();
   }
 
   // ---------------------------------------------------------------------------------
@@ -82,7 +103,7 @@ export class ModelLoader {
           (g) => {
             setTimeout(() => {
               try {
-                this.#prepare(g.scene, opts);
+                this.#prepare(g.scene, opts, url);
                 resolve(g);
               } catch (err) {
                 reject(err);
@@ -158,21 +179,26 @@ export class ModelLoader {
     }
   }
 
-  #prepare(root, { castShadow, receiveShadow, envMapIntensity }) {
+  #prepare(root, { castShadow, receiveShadow, envMapIntensity }, url = '') {
     const closeLater = new Set();
     const disposedTex = new Set();
+    const mobileCharacter = IS_MOBILE && CHARACTER_URL.test(url);
 
     root.traverse((o) => {
       if (!o.isMesh) return;
-      o.castShadow = !this.stripPBR && castShadow;
-      o.receiveShadow = !this.stripPBR && receiveShadow;
+      let skinned = !!o.isSkinnedMesh;
+      if (!skinned) for (let p = o.parent; p; p = p.parent) if (p.isSkinnedMesh) { skinned = true; break; }
+      const stripChar = IS_MOBILE && (mobileCharacter || skinned);
+      o.castShadow = !(this.stripPBR || stripChar) && castShadow;
+      o.receiveShadow = !(this.stripPBR || stripChar) && receiveShadow;
       const mats = Array.isArray(o.material) ? o.material : [o.material];
 
       for (const m of mats) {
         if (!m) continue;
 
-        // Ultra-Low ("Potato") mode: strip normal, roughness, metalness, AO, and clearcoat maps to save ~85% VRAM
-        if (this.stripPBR) {
+        // Ultra-Low strips every heavy map. Mobile characters drop normal + ORM even on Low/Medium
+        // so a horde of skinned (or rigid-rig) clones cannot blow the iOS tab when you turn around.
+        if (this.stripPBR || stripChar) {
           for (const key of PBR_DATA_KEYS) {
             const t = m[key];
             if (t) {
