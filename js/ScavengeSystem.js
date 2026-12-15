@@ -68,6 +68,19 @@ export class ScavengeSystem {
     return c;
   }
 
+  /** v1.5.6: drop loot fixtures that belonged to a landmark which just streamed out. */
+  forget(object) {
+    if (!object) return;
+    const ids = new Set();
+    const take = (o) => { if (o?.userData?.containerId != null) ids.add(o.userData.containerId); };
+    take(object);
+    object.traverse?.(take);
+    if (!ids.size) return;
+    this.containers = this.containers.filter((c) => !ids.has(c.id));
+    this.meshes = this.meshes.filter((m) => !ids.has(m.userData?.containerId));
+    if (this.active && ids.has(this.active.id)) { this.active = null; this.progress = 0; this.hud?.progress?.(0); }
+  }
+
   #target() {
     this.camera.getWorldPosition(this._org); this.camera.getWorldDirection(this._dir);
     this._ray.set(this._org, this._dir); this._ray.far = this.reach;
