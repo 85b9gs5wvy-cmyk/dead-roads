@@ -115,6 +115,24 @@ export class ElevatorSystem extends EventTarget {
     return e;
   }
 
+  /** v1.5.6: tear a tower's cab down before the landmark GLB is disposed. Shared materials stay. */
+  remove(id) {
+    const e = this.list.find((x) => x.id === id);
+    if (!e) return;
+    if (this.riding?.id === id) this.release?.();
+    const drop = new Set();
+    if (e.floorCol) drop.add(e.floorCol);
+    for (const d of e.doors ?? []) if (d.col) drop.add(d.col);
+    this.controller.colliders = this.controller.colliders.filter((c) => !drop.has(c));
+    const toss = (obj) => obj?.traverse?.((o) => { if (o.isMesh && o.geometry) o.geometry.dispose(); });
+    toss(e.cab); toss(e.breaker?.g);
+    for (const d of e.doors ?? []) toss(d.g);
+    e.cab?.removeFromParent();
+    e.breaker?.g?.removeFromParent();
+    for (const d of e.doors ?? []) d.g?.removeFromParent();
+    this.list = this.list.filter((x) => x !== e);
+  }
+
   /** a controller-style collider entry for a mesh (kept in sync while it moves) */
   #collider(mesh) {
     if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
