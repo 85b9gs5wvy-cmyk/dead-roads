@@ -2,10 +2,17 @@
 // Rural apocalyptic street: rolling terrain, cracked asphalt road, dirt shoulders,
 // overgrown wind-blown grass, telephone poles + sagging wires, dead trees,
 // distant pine line, broken fence, a smoke column and drifting dust.
+// v1.5.7: cullView() – skyline, pines, dead trees and grass cells past the render distance get visible = false;
+// indoors the grass, pines, skyline and smoke go entirely. Grass is built as ~40 m cells (one InstancedMesh each,
+// shared geometry + material) so far / off-screen cells are skipped. On Low / Medium only trees, fence and poles
+// within ~25 m cast shadows.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import * as PT from './ProceduralTextures.js';
 import * as CITY from './CityLayout.js';   // v1.1 urban district
+import { packInstances, makeShadowTwin, cullInstanced } from './Culling.js';
+
+const GRASS_CELL = 40;   // v1.5.7: metres per grass chunk
 
 const { fbm2D, smoothstep, rng } = PT;
 
@@ -34,8 +41,11 @@ export function groundHeight(x, z) {
 
 // -------------------------------------------------------------------------------------
 export class Environment {
-  constructor(scene, { quality, anisotropy = 8, onStatus = () => {} } = {}) {
+  constructor(scene, { quality, anisotropy = 8, onStatus = () => {}, shadowSplit = false, shadowNear = 25 } = {}) {
     this.scene = scene;
+    this.shadowSplit = shadowSplit; this.shadowNear = shadowNear;
+    // v1.5.7: what cullView() works on
+    this._cull = { skyline: null, pines: null, trees: [], poles: [], fence: null, smoke: null, grass: [] };
     this.quality = quality;
     this.aniso = anisotropy;
     this.onStatus = onStatus;
@@ -333,6 +343,9 @@ export class Environment {
     for (const m of [tPoles, tLenses]) { m.instanceMatrix.needsUpdate = true; m.computeBoundingSphere(); }
     tPoles.castShadow = true; tPoles.name = 'TrafficLights_NoCol'; tLenses.name = 'TrafficLenses_NoCol';
     this.scene.add(tPoles, tLenses);
+    if (this.shadowSplit) for (const m of [poles, tPoles]) {   // v1.5.7: every pole drawn, only the near ones cast
+      packInstances(m); const tw = makeShadowTwin(m); if (tw) { this.scene.add(tw); this._cull.poles.push(m); }
+    }
     // colliders: thin poles so you can't walk through them
     for (const sp of [...spots, ...tl]) {
       const c = new THREE.Mesh(new THREE.BoxGeometry(0.3, 6, 0.3), new THREE.MeshBasicMaterial());
@@ -482,6 +495,7 @@ export class Environment {
     });
     inst.instanceMatrix.needsUpdate = true; inst.computeBoundingSphere(); inst.name = 'Skyline_NoCol';
     this.scene.add(inst);
+    packInstances(inst); this._cull.skyline = inst;
   }
 
   #deadTrees() {
@@ -529,7 +543,11 @@ export class Environment {
       trunk.position.set(x, h0 + 1.5, z); trunk.visible = false; trunk.name = 'TrunkCollider';
       group.add(trunk); this.colliderRoots.push(trunk);
     });
-    for (const m of meshes) { m.instanceMatrix.needsUpdate = true; m.computeBoundingSphere(); group.add(m); }
+    for (const m of meshes) {
+      m.instanceMatrix.needsUpdate = true; m.computeBoundingSphere(); group.add(m);
+      packInstances(m); this._cull.trees.push(m);
+      if (this.shadowSplit) { const tw = makeShadowTwin(m); if (tw) group.add(tw); }
+    }
     this.scene.add(group);
   }
 
@@ -571,6 +589,7 @@ export class Environment {
     }
     inst.count = placed; inst.receiveShadow = true; inst.name = 'PineLine_NoCol';
     this.scene.add(inst);
+    packInstances(inst); this._cull.pines = inst;
   }
 
   #fence() {
@@ -600,14 +619,17 @@ export class Environment {
       col.position.set(X + 0.05, (hMin + hMax) / 2 + 0.6, (z0 + z1) / 2); col.visible = false; col.name = 'FenceCollider';
       group.add(col); this.colliderRoots.push(col);
     }
+    const parts = [];
     const inst = (geo, list, name) => {
       const m = new THREE.InstancedMesh(geo, mat, list.length); m.name = name;
       list.forEach((mm, i) => m.setMatrixAt(i, mm)); m.instanceMatrix.needsUpdate = true; m.computeBoundingSphere();
-      m.castShadow = m.receiveShadow = true; group.add(m);
+      m.castShadow = m.receiveShadow = true; group.add(m); parts.push(m);
     };
     inst(new THREE.BoxGeometry(0.13, 1.35, 0.13), postM, 'FencePosts_NoCol');
     inst(new THREE.BoxGeometry(0.08, 0.11, 2.55), railM, 'FenceRails_NoCol');
     this.scene.add(group);
+    const zs = runs.flat();
+    this._cull.fence = { group, parts, x: X, z: (Math.min(...zs) + Math.max(...zs)) / 2, r: (Math.max(...zs) - Math.min(...zs)) / 2 + 1, shadow: true };
   }
 
   #smoke() {
@@ -615,14 +637,16 @@ export class Environment {
     const tex = PT.smokePuff(128, 4);
     const base = new THREE.Vector3(-170, terrainHeight(-170, -260) + 5, -260);
     const puffs = [];
+    const smokeGroup = new THREE.Group(); smokeGroup.name = 'Smoke'; this.scene.add(smokeGroup); this._cull.smoke = smokeGroup;
     const N = 46, life = 70, r = rng(3);
     for (let i = 0; i < N; i++) {
       const mat = new THREE.SpriteMaterial({ map: tex, color: new THREE.Color(0x3e3833), transparent: true, depthWrite: false, fog: false, opacity: 0.5 });
       const s = new THREE.Sprite(mat); s.material.rotation = r() * 6.28;
       puffs.push({ s, t0: (i / N) * life, jitter: new THREE.Vector3((r() - 0.5) * 6, 0, (r() - 0.5) * 6) });
-      this.scene.add(s);
+      smokeGroup.add(s);
     }
     this.updatables.push((dt, t) => {
+      if (!smokeGroup.visible) return;
       for (const p of puffs) {
         const a = ((t + p.t0) % life) / life;
         const y = a * 140;
@@ -658,6 +682,36 @@ export class Environment {
       }
       a.needsUpdate = true;
     });
+  }
+
+  // -----------------------------------------------------------------------------------
+  /**
+   * v1.5.7 visibility: hide what lies past `view` metres of (px, pz). `indoor` (the player is inside an enclosed
+   * building): grass, pines, skyline and the smoke column go completely; trees / fence only within the short indoor
+   * radius main.js passes as `view`. Shadow split: only trees / fence / poles within shadowNear cast.
+   * @returns {number} instanced copies left on screen (rough budget figure for the perf overlay)
+   */
+  cullView(px, pz, { view = Infinity, indoor = false } = {}) {
+    const C = this._cull, near = this.shadowSplit ? this.shadowNear : 0;
+    let drawn = 0;
+    const hide = (im) => { if (!im) return; im.count = 0; im.visible = false; };
+    if (C.skyline) { if (indoor) hide(C.skyline); else drawn += cullInstanced(C.skyline, px, pz, view + 15); }   // +15: box half-width
+    if (C.pines) { if (indoor) hide(C.pines); else drawn += cullInstanced(C.pines, px, pz, view + 3); }
+    for (const m of C.trees) drawn += cullInstanced(m, px, pz, view + 3, near);
+    if (this.shadowSplit) for (const m of C.poles) cullInstanced(m, px, pz, Infinity, near);
+    if (C.smoke) C.smoke.visible = !indoor;
+    if (C.fence) {
+      const f = C.fence, d = Math.max(0, Math.hypot(px - f.x, pz - f.z) - f.r);
+      f.group.visible = d <= view;
+      const sh = !this.shadowSplit || d <= near;
+      if (sh !== f.shadow) { f.shadow = sh; for (const m of f.parts) m.castShadow = sh; }
+    }
+    for (const g of C.grass) {
+      const v = !indoor && Math.hypot(px - g.x, pz - g.z) - g.r <= view;
+      if (g.inst.visible !== v) g.inst.visible = v;
+      if (v) drawn += g.inst.count;
+    }
+    return drawn;
   }
 
   // -----------------------------------------------------------------------------------
@@ -710,7 +764,7 @@ export class Environment {
     this.updatables.push((dt, t) => { uniforms.uTime.value = t; });
 
     const count = this.quality.grass;
-    const inst = new THREE.InstancedMesh(geo, mat, count);
+    const cells = new Map();   // v1.5.7: "cx,cz" -> { mats, cols }
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3(), up = new THREE.Vector3(0, 1, 0);
     const c = new THREE.Color(), green = new THREE.Color(0x6f7a3a), straw = new THREE.Color(0xa89a62), brown = new THREE.Color(0x6b5a3a);
     // v1.1: lots, back yards and the fields just outside the district; never on the street or inside buildings
@@ -731,15 +785,29 @@ export class Environment {
       if (blocked) continue;
       const sc = 0.55 + r() * 0.7, tall = 0.5 + r() * 0.9 * (surf === 'sidewalk' ? 0.4 : 1);
       p.set(x, groundHeight(x, z) - 0.02, z); q.setFromAxisAngle(up, r() * 6.28); s.set(sc, sc * tall, sc);
-      inst.setMatrixAt(placed, m.compose(p, q, s));
+      const key = `${Math.floor(x / GRASS_CELL)},${Math.floor(z / GRASS_CELL)}`;
+      let cell = cells.get(key); if (!cell) cells.set(key, (cell = { mats: [], cols: [] }));
+      cell.mats.push(m.compose(p, q, s).clone());
       const k = r(); c.copy(green).lerp(straw, smoothstep(0.2, 0.9, k + 0.4 * fbm2D(x * 0.04, z * 0.04, 2, 8))).lerp(brown, r() * 0.25);
-      inst.setColorAt(placed, c);
+      cell.cols.push(c.clone());
       placed++;
     }
-    inst.count = placed; inst.receiveShadow = true; inst.castShadow = false; inst.name = 'Grass_NoCol';
-    inst.instanceMatrix.needsUpdate = true; if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-    inst.computeBoundingSphere?.();
-    this.scene.add(inst);
+    // v1.5.7: one InstancedMesh per ~40 m cell (shared geometry / material → one shader) with real bounds, so the
+    // renderer frustum-culls off-screen cells and cullView() hides far ones; a single city-wide mesh could do neither.
+    const group = new THREE.Group(); group.name = 'Grass';
+    for (const [key, cell] of cells) {
+      const [cx, cz] = key.split(',').map(Number);
+      const inst = new THREE.InstancedMesh(geo, mat, cell.mats.length);
+      cell.mats.forEach((mm, i) => inst.setMatrixAt(i, mm));
+      cell.cols.forEach((cc, i) => inst.setColorAt(i, cc));
+      inst.receiveShadow = true; inst.castShadow = false; inst.name = 'Grass_NoCol';
+      inst.instanceMatrix.needsUpdate = true; if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      inst.computeBoundingSphere?.();
+      group.add(inst);
+      this._cull.grass.push({ inst, x: (cx + 0.5) * GRASS_CELL, z: (cz + 0.5) * GRASS_CELL, r: GRASS_CELL * 0.7072 });
+    }
+    this.scene.add(group);
+    this.grassGroup = group;
     return placed;
   }
 }

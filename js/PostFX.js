@@ -7,10 +7,10 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
+import { isMobileDevice } from './Settings.js';
 
-const IS_MOBILE = typeof navigator !== 'undefined' && (
-  navigator.maxTouchPoints > 0 || /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
-);
+// v1.5.7: a touchscreen laptop is not a phone (main.js passes its own `mobile` flag; this is the fallback)
+let IS_MOBILE = isMobileDevice();
 
 const FINAL = {
   uniforms: {
@@ -62,7 +62,8 @@ export class PostFX {
   /**
    * @param {object} o { renderer, scene, camera, quality: { post, bloom, ao, msaa }, qualityName }
    */
-  constructor({ renderer, scene, camera, quality, qualityName = '' }) {
+  constructor({ renderer, scene, camera, quality, qualityName = '', mobile }) {
+    if (typeof mobile === 'boolean') IS_MOBILE = mobile;
     Object.assign(this, { renderer, scene, camera, quality, qualityName });
     this.enabled = quality.post !== false;
     this.rain = 0; this.low = 0; this.hurt = 0; this.time = 0;
@@ -168,7 +169,8 @@ export class PostFX {
       `${fps.toFixed(0).padStart(3)} fps  ${(1000 * this._acc / this._n).toFixed(1)} ms (worst ${(this._worst * 1000).toFixed(0)})\n` +
       `${String(i.render.calls).padStart(4)} draw calls  ${(i.render.triangles / 1000).toFixed(0)}k tris\n` +
       `${i.memory.geometries} geometries  ${i.memory.textures} textures  ${i.programs?.length ?? '?'} shaders\n` +
-      `${this.qualityName} · DPR ${this.renderer.getPixelRatio().toFixed(2)} · post ${this.enabled ? (this.bloom ? 'bloom½' : 'on') : 'off'}`;
+      `${this.qualityName} · DPR ${this.renderer.getPixelRatio().toFixed(2)} · post ${this.enabled ? (this.bloom ? 'bloom½' : 'on') : 'off'}` +
+      (window.__CULL ? `\ncull ${window.__CULL.indoor ? 'INDOOR' : 'outdoor'} ${window.__CULL.view}m · props ${window.__CULL.props} · roots ${window.__CULL.roots}/${window.__CULL.of}` : '');   // v1.5.7
     this._acc = 0; this._n = 0; this._worst = 0;
   }
 }

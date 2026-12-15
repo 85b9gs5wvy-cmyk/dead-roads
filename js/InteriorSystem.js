@@ -8,6 +8,9 @@
 //     route() is used by ZombieManager and FollowerSystem; canReach() stops attacks through walls / closed doors.
 //   • Indoor atmosphere: muffled rain & wind, darker ambient light (the flashlight matters), no rain under roofs.
 //   • Mobile culling: interior props and the shared interior PointLight only exist within 18 m of a building.
+//   • v1.5.7 indoor culling: inside an enclosed building (everything except a tower's upper floors, where the glass
+//     looks out over the city) `enclosed` is set and other buildings past `indoorView` m are hidden; main.js hides
+//     the rest of the city. Shadow LOD (Low / Medium): a building shell only casts while within `shadowNear` m.
 //
 // Models: see tools/build_models_v12.py (Shell_NoCol / Interior_NoCol / Col_* / Door_Hinge / Loot_* / LightAnchor).
 import * as THREE from 'three';
@@ -196,7 +199,15 @@ export class InteriorSystem extends EventTarget {
     this.onShake = null;          // (k) => void – weapon shake when a door bursts nearby
     this.onNoise = null;          // (pos, radius) – siege noise hook
     this.viewDist = 240;          // v1.5.6: hide a building's meshes past the render-distance slider
+    this.indoorView = 28;         // v1.5.7: the street right outside the windows
+    this.enclosed = null;         // v1.5.7: the building whose walls hide the city (null outdoors / up a tower)
+    this.shadowNear = 0;          // v1.5.7: > 0 → shells further than this cast no shadows (Low / Medium)
+    this.focus = null;            // v1.5.7: optional Vector3 the distance culling is measured from
   }
+
+  /** v1.5.7 */
+  setIndoorView(d) { this.indoorView = Math.max(8, d); }
+  setShadowNear(d) { this.shadowNear = Math.max(0, d || 0); }
 
   /** v1.5.6: exterior meshes dissolve with the slider; collision bounds are separate and stay. */
   setViewDistance(d) { this.viewDist = Math.max(20, d); }
@@ -279,6 +290,8 @@ export class InteriorSystem extends EventTarget {
     });
     // 2) interior group: no shadows from furniture (cheap), culled by distance
     if (b.interior) b.interior.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = true; } });
+    b.casters = []; root.traverse((o) => { if (o.isMesh && o.castShadow) b.casters.push(o); });   // v1.5.7 shadow LOD
+    b.shadowOn = true;
     // 3) loot fixtures
     b.loot = [];
     const isLoot = (o) => /^Loot_[a-z]+_/.test(o.name);
@@ -721,18 +734,27 @@ export class InteriorSystem extends EventTarget {
       this.dispatchEvent(new CustomEvent('indoor', { detail: b?.id ?? null }));
     }
     this.indoor += ((b ? 1 : 0) - this.indoor) * (1 - Math.exp(-4 * dt));
+    // v1.5.7: an enclosed room hides the city – except a tower's upper floors, whose windows look out over it
+    this.enclosed = b && !(b.spec.tower && this.#levelOf(b, p) >= 1) ? b : null;
+    const view = this.enclosed ? Math.min(this.indoorView, this.viewDist || Infinity) : this.viewDist;
     this.audio?.setIndoor?.(this.indoor);
 
     // culling + the shared interior light
     let lightB = null, lightD = Infinity;
+    const f = this.focus ?? p;    // v1.5.7: main.js passes the camera (the controller stays put while you drive)
     for (const c of this.buildings) {
-      const l = this.#local(c, p, {});
+      const l = this.#local(c, f, {});
       const dx = Math.max(c.bounds.x0 - l.x, 0, l.x - c.bounds.x1), dz = Math.max(c.bounds.z0 - l.z, 0, l.z - c.bounds.z1);
       const d = Math.hypot(dx, dz);
       const near = d < CULL || c === b;
-      if (this.viewDist && c.root) {
-        const show = c === b || Math.hypot(p.x - c.root.position.x, p.z - c.root.position.z) <= this.viewDist + 4;
+      if (view && c.root) {
+        // v1.5.7: measured to the footprint (a tower's near wall, not its centre)
+        const show = c === b || d <= view;
         if (c.root.visible !== show) c.root.visible = show;
+      }
+      if (c.casters) {
+        const cast = !this.shadowNear || d <= this.shadowNear;
+        if (cast !== c.shadowOn) { c.shadowOn = cast; for (const m of c.casters) m.castShadow = cast; }
       }
       let anchor = c.anchor;
       if (c.levelGroups) {          // v1.4 towers: only the floor you're on (or the lobby + the floor seen from the street)

@@ -4,7 +4,11 @@
 // v1.5.5: Supports Ultra-Low ("Potato") slider mode (256px albedo-only textures, strips heavy PBR data maps on the fly).
 // v1.5.6: mobile touch devices strip normal/ORM maps on character rigs (zombie_shambler, survivor, any SkinnedMesh)
 // and can release a cached GLB's GPU buffers when a landmark streams out.
+// v1.5.7: `stripMaps` (mobile Low / Medium) drops normal + ORM data maps on every model, not just characters, so
+// resident GPU textures stay ~200 and iOS Safari stops reloading the tab. Albedo, shadows and IBL are unchanged.
+// The mobile flag comes from main.js (a touchscreen laptop is not a phone).
 import * as THREE from 'three';
+import { isMobileDevice } from './Settings.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
@@ -19,15 +23,17 @@ const PBR_DATA_KEYS = [
 ];
 const SRGB_KEYS = new Set(['map', 'emissiveMap']);
 
-const IS_MOBILE = typeof navigator !== 'undefined' && (
-  navigator.maxTouchPoints > 0 || /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
-);
+const DEVICE_MOBILE = isMobileDevice();
 
 const CHARACTER_URL = /(?:zombie_shambler|survivor)\.glb/;
 
 export class ModelLoader {
-  constructor({ manager, renderer, dracoPath, maxTextureSize = 0, lite = false, stripPBR = false } = {}) {
+  constructor({ manager, renderer, dracoPath, maxTextureSize = 0, lite = false, stripPBR = false, stripMaps = false, mobile = DEVICE_MOBILE } = {}) {
     this.manager = manager ?? THREE.DefaultLoadingManager;
+    this.mobile = !!mobile;
+    this.stripMaps = !!stripMaps;     // v1.5.7: normal / ORM off on every model (mobile Low & Medium)
+    this.stats = { stripped: 0, kept: 0 };
+    const IS_MOBILE = this.mobile;
 
     const rawAniso = renderer ? renderer.capabilities.getMaxAnisotropy() : 4;
     this.anisotropy = stripPBR ? 1 : (IS_MOBILE ? Math.min(4, rawAniso) : rawAniso);
@@ -182,7 +188,9 @@ export class ModelLoader {
   #prepare(root, { castShadow, receiveShadow, envMapIntensity }, url = '') {
     const closeLater = new Set();
     const disposedTex = new Set();
+    const IS_MOBILE = this.mobile;
     const mobileCharacter = IS_MOBILE && CHARACTER_URL.test(url);
+    const keptTex = new Set();
 
     root.traverse((o) => {
       if (!o.isMesh) return;
@@ -198,7 +206,8 @@ export class ModelLoader {
 
         // Ultra-Low strips every heavy map. Mobile characters drop normal + ORM even on Low/Medium
         // so a horde of skinned (or rigid-rig) clones cannot blow the iOS tab when you turn around.
-        if (this.stripPBR || stripChar) {
+        // v1.5.7: mobile Low / Medium (stripMaps) do the same for buildings, vehicles and props.
+        if (this.stripPBR || this.stripMaps || stripChar) {
           for (const key of PBR_DATA_KEYS) {
             const t = m[key];
             if (t) {
@@ -217,6 +226,7 @@ export class ModelLoader {
         for (const key of TEX_KEYS) {
           const t = m[key];
           if (!t) continue;
+          keptTex.add(t);
           t.anisotropy = this.anisotropy;
           const cs = SRGB_KEYS.has(key) ? THREE.SRGBColorSpace : THREE.NoColorSpace;
           if (t.colorSpace !== cs) {
@@ -234,5 +244,7 @@ export class ModelLoader {
     });
 
     for (const img of closeLater) img.close?.();
+    this.stats.stripped += disposedTex.size;
+    this.stats.kept += keptTex.size;
   }
 }

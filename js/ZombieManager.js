@@ -104,6 +104,7 @@ export class ZombieManager {
     this.npcs = [];
     // Phase 8 performance: zombies beyond cullDist are hidden and not animated; beyond shadowDist they cast no shadow
     this.cullDist = 150; this.shadowDist = 40;
+    this.viewDist = Infinity;  // v1.5.7: main.js narrows this while the player is inside an enclosed building
     this.snap = null;          // v1.1: (Vector3) => void – moves a spawn point onto walkable city ground
     // v1.2: InteriorSystem – route(from, to) through doorways round furniture, canReach(a, b), bang(door, zombie)
     this.nav = null;
@@ -555,7 +556,8 @@ export class ZombieManager {
       if (z.pooled && !z.root.visible) continue;    // hidden siege reserve
       // Phase 8: distance culling (lost in the fog anyway) + shadow LOD – each zombie is ~20 draw calls
       const ddx = playerPos.x - z.pos.x, ddz = playerPos.z - z.pos.z, d2 = ddx * ddx + ddz * ddz;
-      const culled = d2 > this.cullDist * this.cullDist, shadow = d2 < this.shadowDist * this.shadowDist;
+      const vd = Math.min(this.cullDist, this.viewDist ?? Infinity);   // v1.5.7: tighter indoors (rig pool still uses cullDist)
+      const culled = d2 > vd * vd, shadow = d2 < this.shadowDist * this.shadowDist;
       if (culled !== !!z.culled) { z.culled = culled; for (const m of z.meshes) m.visible = !culled; }
       if (shadow !== z.shadowOn) { z.shadowOn = shadow; for (const m of z.meshes) m.castShadow = shadow; }
       this._t = (this._t ?? 0) + dt / this.zombies.length;

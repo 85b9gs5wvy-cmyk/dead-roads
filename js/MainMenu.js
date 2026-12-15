@@ -17,6 +17,11 @@ function tierLabel(tier) {
   return { ultralow: 'Ultra Low', low: 'Low', medium: 'Medium', high: 'High' }[tier] ?? 'Low';
 }
 
+/**
+ * What "Auto" controls resolve to. v1.5.7: a desktop OS (Windows / Macintosh / Linux user agent) means
+ * Keyboard & mouse even when the laptop has a touchscreen (isTouchDevice checks isDesktopOS first).
+ * Phones, tablets and iPadOS still detect touch; picking "Touch" by hand always wins.
+ */
 export function detectTouch() { return isTouchDevice(); }
 
 function loadSettings() {

@@ -3,8 +3,12 @@
 //   storefront.glb (≈75 building slots, brick / awning tinted per instance) · police_car.glb · dumpster.glb ·
 //   street_barricade.glb (Jersey barriers, cones, sawhorses)
 // Each solid prop gets an invisible box collider (player, truck, zombies, line-of-sight, bullet sparks).
+// v1.5.7: cull() is now driven by main.js every few metres (it was never called in v1.5.6, so all ~2M prop triangles
+// were drawn from anywhere). Indoors it is called with the short indoor radius. On Low / Medium (`shadowSplit`) each
+// instanced part gets a near-shadow twin: only copies within ~25 m cast shadows.
 import * as THREE from 'three';
 import * as CITY from './CityLayout.js';
+import { cullInstanced, makeShadowTwin } from './Culling.js';
 
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
 
@@ -59,13 +63,15 @@ export class CityProps {
   /**
    * @param {object} o { scene, loader, quality, heightAt(x,z), addCollider(mesh) }
    */
-  constructor({ scene, loader, quality, heightAt, addCollider }) {
-    Object.assign(this, { scene, loader, quality, heightAt, addCollider });
+  constructor({ scene, loader, quality, heightAt, addCollider, shadowSplit = false, shadowNear = 25 }) {
+    Object.assign(this, { scene, loader, quality, heightAt, addCollider, shadowSplit, shadowNear });
     this.colliders = [];        // invisible collider meshes (also blockers / bullet world)
     this.lightMats = [];        // police lightbar materials (blink)
     this.cullables = [];        // instanced visuals distance-culled in update()
     this.cullDist = 240;
     this.low = quality.post === false;
+    // v1.5.7: with the near-only split, props may cast again on Low (only the few within shadowNear do)
+    this.propShadow = this.shadowSplit || !this.low;
   }
 
   #collider(cx, cy, cz, w, h, d, ry = 0) {
@@ -109,19 +115,19 @@ export class CityProps {
     // ---- barricades, cones, sawhorses ----------------------------------------------------------
     if (bar) {
       const jb = CITY.barricadeSpots();
-      add(instanceModel(bar.scene, jb.map((b) => mat4(b.x, this.heightAt(b.x, b.z), b.z, b.ry)), { only: 'Jersey', name: 'Jersey', castShadow: !this.low }));
+      add(instanceModel(bar.scene, jb.map((b) => mat4(b.x, this.heightAt(b.x, b.z), b.z, b.ry)), { only: 'Jersey', name: 'Jersey', castShadow: this.propShadow }));
       for (const b of jb) this.#collider(b.x, 0.5, b.z, 3.0, 1.0, 0.62, b.ry);
       const cones = CITY.coneSpots();
       add(instanceModel(bar.scene, cones.map(([x, z], i) => mat4(x, this.heightAt(x, z), z, i * 1.3, 1, 1, 1)), { only: 'Cone', name: 'Cone', castShadow: false }));
       const saws = CITY.sawhorseSpots();
-      add(instanceModel(bar.scene, saws.map((b) => mat4(b.x, this.heightAt(b.x, b.z), b.z, b.ry)), { only: 'Sawhorse', name: 'Sawhorse', castShadow: !this.low }));
+      add(instanceModel(bar.scene, saws.map((b) => mat4(b.x, this.heightAt(b.x, b.z), b.z, b.ry)), { only: 'Sawhorse', name: 'Sawhorse', castShadow: this.propShadow }));
       for (const b of saws) this.#collider(b.x, 0.55, b.z, 1.8, 1.1, 0.4, b.ry);
     }
 
     // ---- dumpsters ----------------------------------------------------------------------------
     if (dm) {
       const ds = CITY.dumpsterSpots();
-      add(instanceModel(dm.scene, ds.map((d) => mat4(d.x, this.heightAt(d.x, d.z), d.z, d.ry)), { name: 'Dumpster', castShadow: !this.low }));
+      add(instanceModel(dm.scene, ds.map((d) => mat4(d.x, this.heightAt(d.x, d.z), d.z, d.ry)), { name: 'Dumpster', castShadow: this.propShadow }));
       for (const d of ds) this.#collider(d.x, 0.65, d.z, 2.0, 1.3, 1.3, d.ry);
     }
 
@@ -134,7 +140,7 @@ export class CityProps {
         }
       });
       const ps = CITY.policeCarSpots();
-      add(instanceModel(pc.scene, ps.map((c) => mat4(c.x, this.heightAt(c.x, c.z), c.z, c.ry)), { name: 'Police', castShadow: !this.low }));
+      add(instanceModel(pc.scene, ps.map((c) => mat4(c.x, this.heightAt(c.x, c.z), c.z, c.ry)), { name: 'Police', castShadow: this.propShadow }));
       for (const c of ps) this.#collider(c.x, 0.8, c.z, 5.2, 1.6, 2.1, c.ry);
     }
 
@@ -144,39 +150,29 @@ export class CityProps {
       const PAINT = [[1, 0.55, 0.5], [0.6, 0.75, 1], [1, 1, 0.95], [0.7, 0.85, 0.6], [0.55, 0.55, 0.6], [1, 0.85, 0.55]];   // multiplies the rusty paint texture
       const paint = cs.map((c, i) => PAINT[(i * 7 + Math.floor(Math.abs(c.z))) % PAINT.length]);
       this.parkedCars = add(instanceModel(car.scene, cs.map((c) => mat4(c.x, this.heightAt(c.x, c.z), c.z, c.ry)), {
-        name: 'ParkedCar', castShadow: !this.low, colorFor: (mat, i, c) => (mat === 'CarPaint' ? c.setRGB(...paint[i]) : null),
+        name: 'ParkedCar', castShadow: this.propShadow, colorFor: (mat, i, c) => (mat === 'CarPaint' ? c.setRGB(...paint[i]) : null),
       }));
       for (const c of cs) this.#collider(c.x, 0.8, c.z, 5.1, 1.6, 2.05, c.ry);
     }
 
     // ---- district boundary (invisible walls behind the barricades) ---------------------------------
     for (const w of CITY.boundaryWalls()) this.#collider((w.x0 + w.x1) / 2, 4, (w.z0 + w.z1) / 2, w.x1 - w.x0, 8, w.z1 - w.z0);
+    if (this.shadowSplit) for (const im of this.cullables) { const tw = makeShadowTwin(im); if (tw) this.scene.add(tw); }
     return this;
   }
 
   /** v1.5.6: hide prop instances past the render-distance slider (colliders stay). */
   setCullDistance(d) { this.cullDist = Math.max(20, d); }
 
-  cull(px, pz) {
-    if (!this.cullables.length) return;
-    const d2 = this.cullDist * this.cullDist;
-    for (const im of this.cullables) {
-      const pack = im.userData.cull; if (!pack) continue;
-      const { mats, origins, colors } = pack;
-      let n = 0;
-      for (let i = 0; i < origins.length; i++) {
-        const o = origins[i];
-        const dx = o.x - px, dz = o.z - pz;
-        if (dx * dx + dz * dz > d2) continue;
-        im.setMatrixAt(n, mats[i]);
-        if (colors) im.setColorAt(n, colors[i]);
-        n++;
-      }
-      im.count = n;
-      im.visible = n > 0;
-      im.instanceMatrix.needsUpdate = true;
-      if (im.instanceColor) im.instanceColor.needsUpdate = true;
-    }
+  /**
+   * v1.5.7: draw only the copies within `far` m of (px, pz) (default: the slider). With the shadow split, copies
+   * within shadowNear go to the casting twin. Returns the number of instances left on screen.
+   */
+  cull(px, pz, far = this.cullDist) {
+    let total = 0;
+    for (const im of this.cullables) total += cullInstanced(im, px, pz, far, this.shadowSplit ? this.shadowNear : 0);
+    this.drawn = total;
+    return total;
   }
 
   /** blink the cruisers' lightbars (cheap: two shared materials) */

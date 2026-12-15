@@ -34,6 +34,8 @@ import { MapSystem } from './MapSystem.js';
 import { RadioSystem } from './RadioSystem.js';
 import { ThrowableSystem } from './ThrowableSystem.js';
 import { PlagueHeartSystem } from './PlagueHeartSystem.js';
+import { loadSettings, clampRenderDistance, isTouchDevice, isMobileDevice } from './Settings.js';
+import { collectMeshes } from './Culling.js';
 
 // -------------------------------------------------------------------------------------
 // Quality presets & continuous Quality Slider builder (0 = Ultra Low / Potato .. 100 = High)
@@ -78,10 +80,11 @@ function buildQualityFromScale(scale) {
 }
 
 const OPTS = window.__GAME_OPTS ?? {};
-const IS_MOBILE = !!OPTS.touch || (typeof navigator !== 'undefined' && (
-  navigator.maxTouchPoints > 0 || /iPhone|iPad|iPod|Android/i.test(navigator.userAgent)
-));
-const TOUCH = IS_MOBILE;
+// v1.5.7: the Main Menu's controls choice decides the touch UI (a touchscreen laptop on "Auto" / "Keyboard & mouse"
+// no longer gets the mobile layout). Phones / tablets keep the mobile memory caps whatever controls they pick.
+const DEVICE_MOBILE = isMobileDevice();
+const TOUCH = typeof OPTS.touch === 'boolean' ? OPTS.touch : isTouchDevice();
+const IS_MOBILE = TOUCH || DEVICE_MOBILE;
 
 const urlQ = new URLSearchParams(location.search).get('q');
 const rawScale = OPTS.qualityScale ?? (urlQ !== null && !Number.isNaN(Number(urlQ)) ? Number(urlQ) : null);
@@ -107,6 +110,17 @@ if (IS_MOBILE && qName !== 'ultralow' && qName !== 'ultra-low') {
   Q.msaa = 0;
   if (Q.ibl) Q.ibl = { size: 64, interval: 4 };
 }
+
+// -------------------------------------------------------------------------------------
+// v1.5.7 culling / shadow / texture budgets
+// -------------------------------------------------------------------------------------
+const TIER = qName === 'ultra-low' ? 'ultralow' : qName;
+const LOW_MED = TIER === 'low' || TIER === 'medium';
+const SHADOW_SPLIT = LOW_MED && Q.shadow > 0;   // only casters within SHADOW_NEAR draw into the shadow map
+const SHADOW_NEAR = 25;                         // m
+const INDOOR_VIEW = 28;                         // m – the street right outside the windows of an enclosed building
+const MOBILE_STRIP = IS_MOBILE && (LOW_MED || TIER === 'ultralow');   // normal + ORM maps off on every model
+let renderDist = clampRenderDistance(OPTS.renderDistance ?? loadSettings().renderDistance);
 
 const nextFrame = () => new Promise((r) => requestAnimationFrame(r));
 
@@ -228,7 +242,7 @@ if (Q.ibl) {
 const hemi = new THREE.HemisphereLight(0xb7c3cf, 0x4a3f33, Q.ibl ? 0.9 : 1.35);
 scene.add(hemi);
 
-const SHADOW_EXTENT = Q.shadow <= 512 ? 28 : 38;
+const SHADOW_EXTENT = LOW_MED ? 22 : (Q.shadow <= 512 ? 28 : 38);   // v1.5.7: 22 m on Low / Medium
 const sun = new THREE.DirectionalLight(0xffcf9a, Q.ibl ? 4.2 : 3.2);
 sun.castShadow = Q.shadow > 0;
 if (Q.shadow > 0) {
@@ -254,7 +268,7 @@ function updateSun(focus) {
 // -------------------------------------------------------------------------------------
 // Post-processing
 // -------------------------------------------------------------------------------------
-const postfx = new PostFX({ renderer, scene, camera, quality: Q, qualityName: qName });
+const postfx = new PostFX({ renderer, scene, camera, quality: Q, qualityName: qName, mobile: IS_MOBILE });
 
 // -------------------------------------------------------------------------------------
 // World + models
@@ -275,7 +289,7 @@ const HEARTS = [
 ];
 for (const h of HEARTS) addFlatPad(h.x, h.z, 4, 8);
 
-const env = new Environment(scene, { quality: Q, anisotropy: Q.stripPBR ? 1 : renderer.capabilities.getMaxAnisotropy(), onStatus: (m) => setStatus(m) });
+const env = new Environment(scene, { quality: Q, anisotropy: Q.stripPBR ? 1 : renderer.capabilities.getMaxAnisotropy(), onStatus: (m) => setStatus(m), shadowSplit: SHADOW_SPLIT, shadowNear: SHADOW_NEAR });
 
 const manager = new THREE.LoadingManager();
 manager.onProgress = (url, loaded, total) => setStatus(`Loading models… ${loaded}/${total}`, 0.5 + 0.45 * (loaded / total));
@@ -285,6 +299,8 @@ const models = new ModelLoader({
   maxTextureSize: Q.texSize,
   lite: Q.texSize <= 512,
   stripPBR: !!Q.stripPBR,
+  stripMaps: MOBILE_STRIP && !Q.stripPBR,   // v1.5.7: mobile Low / Medium
+  mobile: IS_MOBILE,
 });
 
 const SPAWN = new THREE.Vector3(1.6, 0, 21), SPAWN_YAW = 0.28;
@@ -298,6 +314,9 @@ let game = null, hud = null, particles = null, zombies = null, weapon = null, sc
 const audio = new AudioDirector();
 env.audio = audio;
 const interior = new InteriorSystem({ scene, controller, camera, audio, quality: Q, touch: TOUCH });
+interior.setViewDistance(renderDist);
+interior.setIndoorView(INDOOR_VIEW);
+interior.setShadowNear(SHADOW_SPLIT ? SHADOW_NEAR : 0);
 let flashlight = null, dayNight = null, community = null, base = null;
 let paused = false;
 const LOCKER_LOCAL = new THREE.Vector3(-4.45, 0.6, 3.0);
@@ -463,8 +482,10 @@ async function placeModels() {
     indoorCrates.push({ obj: inst.scene, id });
   }
   setStatus('Building the city blocks…', 0.88);
-  cityProps = await new CityProps({ scene, loader: models, quality: Q, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m) }).build();
+  cityProps = await new CityProps({ scene, loader: models, quality: Q, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m), shadowSplit: SHADOW_SPLIT, shadowNear: SHADOW_NEAR }).build();
+  cityProps.setCullDistance(renderDist);
   for (const r of cityProps.footprints()) exclusions.push(r);
+  for (const c of [car, locker, ...crates.map((x) => ({ scene: x })), ...gasCrates.map((x) => ({ scene: x })), ...indoorCrates.map((x) => ({ scene: x.obj })), ...precinctCrates.map((x) => ({ scene: x }))]) addCullRoot(c?.scene);
   return { exclusions, crates, blockers: [car?.scene, ...cityProps.colliders].filter(Boolean), enterRoots: [house?.scene, store?.scene, clinic?.scene, shed?.scene, gas?.scene, house2?.scene, apart?.scene, ...towers].filter(Boolean), cruisers, precinctCrates, house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene, gas: gas?.scene, gasCrates, indoorCrates };
 }
 
@@ -487,7 +508,8 @@ async function boot() {
   hud = new HUD(game, controller);
   particles = new Particles(scene, { heightAt: groundHeight });
   zombies = new ZombieManager({ scene, loader: models, game, controller, heightAt: groundHeight, blockers: [...blockers, ...env.colliderRoots] });
-  zombies.cullDist = Q.cullDist ?? 150;
+  zombies.cullDist = Math.min(Q.cullDist ?? 150, renderDist);   // v1.5.7: never past the render distance
+  if (SHADOW_SPLIT) zombies.shadowDist = SHADOW_NEAR;
   zombies.snap = (p) => { const [x, z] = CITY.snapWalkable(p.x, p.z); p.x = x; p.z = z; };
   Object.assign(interior, { hud, zombies, game });
   zombies.nav = interior;
@@ -579,6 +601,7 @@ async function boot() {
       return v;
     });
     vehicle = new VehicleFleet([pickup, ...cops], { scene });
+    for (const v of vehicle.list) addCullRoot(v.root, { vehicle: v });   // v1.5.7
     for (const v of vehicle.list) v.touch = TOUCH;
     hud.vehicle = vehicle;
     vehicle.addEventListener('siren', (e) => { if (e.detail) hud.toast('SIREN ON — every zombie for blocks is coming to the car', true); else hud.toast('Siren off'); saves?.saveNow('siren'); });
@@ -621,7 +644,7 @@ async function boot() {
   setStatus('Loading world… weather & the gas station', 0.992);
   weather = new WeatherSystem({ scene, camera, dayNight, audio, game, quality: Q });
   weather.setRoofs(interior.roofs());
-  { const wpost = dayNight.post; dayNight.post = () => { wpost?.(); interior.applyLighting(dayNight, weather); }; }
+  { const wpost = dayNight.post; dayNight.post = () => { wpost?.(); interior.applyLighting(dayNight, weather); applyViewFog(); }; }
   siege = new SiegeManager({ game, zombies, base, community, dayNight, hud, audio, quality: Q });
   siege.isInside = (p) => interior.isInside('safehouse', p);
   hud.weapon = weapon; hud.siege = siege;
@@ -807,6 +830,7 @@ async function boot() {
     onSaveQuit: () => { saves.saveNow('quit'); setTimeout(() => location.reload(), 150); },
   });
   if (mobile) mobile.onPause = () => (settings.isOpen ? settings.close() : settings.open());
+  settings.onRenderDistance = (v) => setRenderDistance(v);   // v1.5.7: the pause-menu slider applies live
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) { audio.setHidden(true); if (!settings.isOpen) settings.open(); saves?.saveNow('background'); }
     else { audio.setHidden(false, { stayPaused: settings.isOpen }); clock.getDelta(); }
@@ -844,6 +868,7 @@ async function boot() {
         interior.prewarm(renderer, scene, camera);
         renderer.compile(scene, camera);
       }
+      updateCulling(0, true);   // v1.5.7: after the shader warm-up, before the first frame
       postfx.render(0);
     } catch (e) {
       console.warn('Warm-up skipped due to mobile WebGL limits:', e);
@@ -977,6 +1002,71 @@ window.addEventListener('resize', () => {
   renderer.setSize(w, h); postfx.setSize(w, h);
 });
 
+// -------------------------------------------------------------------------------------
+// v1.5.7: indoor & distance visibility culling, shadow LOD
+// -------------------------------------------------------------------------------------
+const cullRoots = [];   // crates, the wreck, the locker, vehicles: { obj, vehicle, center, r, meshes, casters, shown, cast }
+const _cam = new THREE.Vector3();
+const cullState = { x: Infinity, z: Infinity, t: 0, indoor: null, rd: 0 };
+interior.focus = _cam;
+
+function addCullRoot(obj, { vehicle = null } = {}) {
+  if (!obj) return;
+  obj.updateMatrixWorld(true);
+  const sphere = new THREE.Box3().setFromObject(obj).getBoundingSphere(new THREE.Sphere());
+  // vehicles: hide the meshes, never the root – its headlight SpotLights must stay counted (no shader recompiles);
+  // leave the bed sacks / headlight beams to VehicleSystem, which shows and hides those itself
+  const skip = vehicle ? (o) => !o.visible || /Sack/i.test(o.name) || !!o.material?.isShaderMaterial : null;
+  const { meshes, casters } = collectMeshes(obj, skip);
+  cullRoots.push({ obj, vehicle, center: sphere.center, r: vehicle ? Math.min(sphere.radius, 4) : sphere.radius, meshes, casters, shown: true, cast: true });
+}
+
+function setRenderDistance(v) {
+  renderDist = clampRenderDistance(v);
+  interior.setViewDistance(renderDist);
+  cityProps?.setCullDistance(renderDist);
+  if (zombies) zombies.cullDist = Math.min(Q.cullDist ?? 150, renderDist);
+  dayNight?.apply();
+  updateCulling(0, true);
+}
+
+/** Fog floor so the world has faded out by the cull radius (no pop-in). Desktop High at 240 m is unchanged. */
+function applyViewFog() {
+  if (!scene.fog) return;
+  const out = 1.87 / renderDist, ind = 1.87 / (2 * INDOOR_VIEW);   // exp2 fog: ≈3 % visible at the radius
+  const k = interior.enclosed ? interior.indoor : 0;
+  scene.fog.density = Math.max(scene.fog.density, out + (ind - out) * k);
+}
+
+function updateCulling(dt, force = false) {
+  if (!cityProps) return;
+  camera.getWorldPosition(_cam);
+  const driving = !!vehicle?.driving;
+  const indoor = !driving && !!interior.enclosed;
+  cullState.t -= dt;
+  const moved = Math.hypot(_cam.x - cullState.x, _cam.z - cullState.z);
+  if (!force && indoor === cullState.indoor && renderDist === cullState.rd && moved < 2 && cullState.t > 0) return;
+  Object.assign(cullState, { x: _cam.x, z: _cam.z, t: 0.25, indoor, rd: renderDist });
+  const view = indoor ? Math.min(INDOOR_VIEW, renderDist) : renderDist;
+  const props = cityProps.cull(_cam.x, _cam.z, view);
+  const envDrawn = env.cullView(_cam.x, _cam.z, { view, indoor });
+  if (zombies) zombies.viewDist = indoor ? INDOOR_VIEW : Infinity;
+  let roots = 0;
+  for (const c of cullRoots) {
+    const cx = c.vehicle ? c.vehicle.pos.x : c.center.x, cz = c.vehicle ? c.vehicle.pos.z : c.center.z;
+    const d = Math.max(0, Math.hypot(_cam.x - cx, _cam.z - cz) - c.r);
+    const show = d <= view || !!c.vehicle?.driving;
+    if (show !== c.shown) {
+      c.shown = show;
+      if (c.vehicle) for (const m of c.meshes) m.visible = show; else c.obj.visible = show;
+    }
+    if (show) roots++;
+    const cast = !SHADOW_SPLIT || d <= SHADOW_NEAR;
+    if (cast !== c.cast) { c.cast = cast; for (const m of c.casters) m.castShadow = cast; }
+  }
+  window.__CULL = { indoor, view, props, env: envDrawn, roots, of: cullRoots.length };   // console / perf debugging
+}
+
 const clock = new THREE.Clock();
 let fpsAcc = 0, fpsFrames = 0, sprintNoiseT = 0, shelterTold = false;
 function loop() {
@@ -1049,6 +1139,7 @@ function loop() {
   models.update(dt);
   env.update(dt, t, camera);
   cityProps?.update(dt, t);
+  updateCulling(dt);
   updateSun(controller.position);
   reflections?.update(dt, { sky, dayNight, weather, lamps: env.lightLevel !== undefined ? 1 - Math.min(1, env.lightLevel * 2) : 1 });
   sky.position.copy(camera.position);

@@ -2,6 +2,7 @@
 // Pure JS (no Three.js) so the Main Menu can use it before the engine loads. Stored in localStorage next to
 // the Main Menu's quality / controls choice.
 // v1.5.6: render distance (metres) lives here too — 60–300, 110 on touch, 240 on desktop.
+// v1.5.7: desktop OS user agents (Windows / macOS / Linux) count as keyboard & mouse even with a touchscreen.
 
 export const SETTINGS_KEY = 'deadroads.settings.v1';
 
@@ -19,8 +20,31 @@ export const DEFAULTS = {
   controls: 'auto',
 };
 
+const MOBILE_UA = /Android|iPhone|iPad|iPod|Windows Phone|Mobi/i;
+
+/**
+ * v1.5.7: a laptop / desktop OS (Windows, macOS, Linux) – even one with a touchscreen.
+ * Excludes Android (its UA says "Linux"), Windows Phone, and iPadOS in desktop mode
+ * (Safari on iPad reports "Macintosh"; real Macs have no touch points).
+ */
+export function isDesktopOS(nav = (typeof navigator !== 'undefined' ? navigator : null)) {
+  if (!nav) return false;
+  const ua = nav.userAgent || '';
+  if (nav.userAgentData?.mobile === true) return false;
+  if (MOBILE_UA.test(ua)) return false;
+  if (/Macintosh/i.test(ua) && (nav.maxTouchPoints ?? 0) > 1) return false;   // iPadOS "Request Desktop Website"
+  return /Windows|Macintosh|Linux/i.test(ua);
+}
+
+/** v1.5.7: phones / tablets – the devices that get the mobile memory caps whatever the control scheme. */
+export function isMobileDevice(nav = (typeof navigator !== 'undefined' ? navigator : null)) {
+  if (!nav || isDesktopOS(nav)) return false;
+  return (nav.maxTouchPoints ?? 0) > 0 || MOBILE_UA.test(nav.userAgent || '');
+}
+
 export function isTouchDevice() {
   if (typeof window === 'undefined') return false;
+  if (isDesktopOS()) return false;   // v1.5.7: touchscreen laptops default to keyboard & mouse
   const coarse = window.matchMedia?.('(pointer: coarse)').matches;
   const noHover = window.matchMedia?.('(hover: none)').matches;
   const touch = typeof navigator !== 'undefined' && navigator.maxTouchPoints > 0;
