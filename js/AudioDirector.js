@@ -417,6 +417,51 @@ export class AudioDirector {
     if (!this.ready) return; const t = this.ctx.currentTime;
     this.heartShriek(0); this.#noiseHit(this.sfxBus, t + 0.3, 1.6, 'lowpass', 300, 1.4); this.thunder(0.6);
   }
+  // ---- v1.6 ------------------------------------------------------------------------------
+  /** Juggernaut footstep: a sub-bass thump you feel more than hear, plus gravel grit (distance 0 near … 1 far) */
+  juggernautStep(distance = 0.5) {
+    if (!this.ready) return; const ctx = this.ctx, t = ctx.currentTime, k = Math.max(0, 1 - distance);
+    if (k < 0.03) return;
+    const o = ctx.createOscillator(); o.type = 'sine'; o.frequency.setValueAtTime(rand(52, 60), t); o.frequency.exponentialRampToValueAtTime(26, t + 0.35);
+    const g = ctx.createGain(); this.#env(g.gain, t, 0.008, 0.95 * k * k, 0.45); o.connect(g).connect(this.sfxBus); o.start(t); o.stop(t + 0.5);
+    this.#noiseHit(this.sfxBus, t, 0.22, 'lowpass', 260, 0.7 * k);
+    this.#noiseHit(this.sfxBus, t + 0.02, 0.12, 'bandpass', rand(900, 1500), 0.12 * k);
+  }
+  /** Juggernaut bellow when it charges a noise (dying = the death groan) */
+  juggernautRoar(distance = 0.4, dying = false) {
+    if (!this.ready) return; const ctx = this.ctx, t = ctx.currentTime, k = Math.max(0.15, 1 - distance), d = dying ? 2.6 : 1.7;
+    for (const [f0, f1, type, amp] of [[95, 58, 'sawtooth', 0.42], [142, 80, 'square', 0.16], [63, 41, 'sawtooth', 0.36]]) {
+      const o = ctx.createOscillator(); o.type = type; o.frequency.setValueAtTime(f0, t); o.frequency.linearRampToValueAtTime(f0 * 1.12, t + 0.3); o.frequency.exponentialRampToValueAtTime(f1, t + d);
+      const lfo = ctx.createOscillator(); lfo.frequency.value = rand(11, 17); const lg = ctx.createGain(); lg.gain.value = f0 * 0.08; lfo.connect(lg).connect(o.frequency);
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 700; lp.Q.value = 3;
+      const g = ctx.createGain(); this.#env(g.gain, t, 0.12, amp * k, d);
+      o.connect(lp).connect(g); g.connect(this.sfxBus); const w = ctx.createGain(); w.gain.value = 0.6; g.connect(w).connect(this.reverb);
+      o.start(t); lfo.start(t); o.stop(t + d + 0.1); lfo.stop(t + d + 0.1);
+    }
+    this.#noiseHit(this.sfxBus, t, d * 0.8, 'bandpass', 420, 0.5 * k);
+  }
+  /** a zombie clawing at a barricaded window (frac = how much is left; metal rings) */
+  windowBash(distance = 0.3, frac = 1, metal = false) {
+    if (!this.ready) return; const t = this.ctx.currentTime, k = Math.max(0.1, 1 - distance);
+    this.#noiseHit(this.sfxBus, t, 0.14, 'lowpass', metal ? 900 : 520, 0.55 * k);
+    this.#noiseHit(this.sfxBus, t + 0.03, 0.06, 'bandpass', metal ? 2600 : 1400, (0.25 + 0.3 * (1 - frac)) * k);   // splintering as it weakens
+    if (metal) this.#tick(rand(700, 950), 0.25, 0.08 * k, 0.01);
+  }
+  /** flesh on spikes */
+  spikeHit(distance = 0.3) {
+    if (!this.ready) return; const t = this.ctx.currentTime, k = Math.max(0.1, 1 - distance);
+    this.#noiseHit(this.sfxBus, t, 0.09, 'bandpass', 1900, 0.3 * k);
+    this.#noiseHit(this.sfxBus, t + 0.04, 0.16, 'lowpass', 600, 0.35 * k);
+  }
+  /** silent takedown: a muffled crunch only you hear */
+  takedown() {
+    if (!this.ready) return; const t = this.ctx.currentTime;
+    this.#noiseHit(this.sfxBus, t, 0.12, 'lowpass', 700, 0.45);
+    this.#noiseHit(this.sfxBus, t + 0.05, 0.08, 'bandpass', 2400, 0.12);
+  }
+  /** crouch / stand: cloth rustle */
+  crouch(down = true) { if (!this.ready) return; this.#noiseHit(this.sfxBus, this.ctx.currentTime, down ? 0.22 : 0.16, 'bandpass', down ? 900 : 1300, 0.12); }
+
   /** wrench ratchet while repairing */
   ratchet() { if (!this.ready) return; for (let i = 0; i < 5; i++) this.#tick(2900 - i * 60, 0.012, 0.2, i * 0.045); }
 

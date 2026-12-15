@@ -37,6 +37,8 @@ const CSS = `
 #touchui .swap { right: calc(4% + 166px); bottom: calc(7% + 62px); width: 50px; height: 50px; }
 #touchui .aim { right: calc(4% + 99px); bottom: calc(7% + 64px); width: 50px; height: 50px; }
 #touchui .reload { right: calc(4% + 166px); bottom: calc(7% + 124px); width: 50px; height: 50px; }
+#touchui .crouch { right: calc(4% + 228px); bottom: calc(7% + 64px); width: 52px; height: 52px; font-size: 9px; letter-spacing: .06em; }
+#touchui .attack.stab { background: rgba(120,24,24,.55); border-color: #e06a5a; }
 /* driving cluster */
 #touchui .steerL { left: 4%; bottom: 10%; width: 84px; height: 84px; border-radius: 18px; }
 #touchui .steerR { left: calc(4% + 96px); bottom: 10%; width: 84px; height: 84px; border-radius: 18px; }
@@ -73,6 +75,7 @@ export class MobileControls {
       <div class="btn map" data-b="map">Map</div>
       <div class="btn pause" data-b="pause" aria-label="Pause">‖</div>
       <div class="btn jump" data-b="jump">Jump</div>
+      <div class="btn crouch" data-b="crouch">Crouch</div>
       <div class="btn swap" data-b="swap">Swap</div>
       <div class="btn throw hide" data-b="throw">Throw<small></small></div>
       <div class="btn aim hide" data-b="aim">Aim</div>
@@ -132,6 +135,7 @@ export class MobileControls {
     tap('aim', () => { this.weapon.aiming = !this.weapon.aiming; });
     tap('reload', () => this.weapon.reload?.());
     tap('torch', () => this.onFlashlight?.());
+    tap('crouch', () => this.controller.toggleCrouch?.());   // v1.6 stealth
     tap('menu', () => this.onMenu?.());
     tap('map', () => this.onMap?.());   // Phase 6
     tap('pause', () => this.onPause?.()); // Phase 8
@@ -194,7 +198,8 @@ export class MobileControls {
   update() {
     const driving = !!this.vehicle?.driving;
     const show = (name, v) => this.b[name].classList.toggle('hide', !v);
-    for (const n of ['attack', 'torch', 'jump']) show(n, !driving);
+    for (const n of ['attack', 'torch', 'jump', 'crouch']) show(n, !driving);
+    this.b.crouch.classList.toggle('on', !!this.controller.crouched);
     const gun = !driving && (this.weapon.current === 'pistol' || this.weapon.current === 'shotgun');
     show('swap', !driving && (!!this.weapon.hasPistol || !!this.weapon.hasShotgun)); show('aim', gun); show('reload', gun);
     const th = this.throwables, inv = th?.game?.inventory ?? {};
@@ -202,14 +207,18 @@ export class MobileControls {
     show('throw', !driving && !!th && anyT);
     if (th && anyT) { const t = `${th.selected === 'molotov' ? 'Molotov' : 'Crackers'} ${th.count}`; const sm = this.b.throw.querySelector('small'); if (sm.textContent !== t) sm.textContent = t; }
     this.b.aim.classList.toggle('on', !!this.weapon.aiming);
-    const atk = gun ? 'Fire' : 'Hit';
+    const stab = !gun && !!this.weapon.takedownTarget;   // v1.6: silent takedown ready
+    this.b.attack.classList.toggle('stab', stab);
+    const atk = gun ? 'Fire' : stab ? 'Stab' : 'Hit';
     if (this.b.attack.lastChild.nodeValue !== atk) this.b.attack.lastChild.nodeValue = atk;
     for (const n of ['steerL', 'steerR', 'gas', 'brake', 'lights', 'exit']) show(n, driving);
     this.el.querySelector('.zone.left').style.display = driving ? 'none' : '';
     this.hint.style.display = driving || this.stickId !== null ? 'none' : '';
     const kind = driving ? null : this.hud.promptKind;
-    show('use', kind === 'interact' || kind === 'crate');
-    show('fast', kind === 'crate');
+    show('use', kind === 'interact' || kind === 'crate' || kind === 'reinforce');
+    show('fast', kind === 'crate' || kind === 'reinforce');
+    const fl = kind === 'reinforce' ? 'Fix' : 'Fast';
+    if (this.b.fast.textContent !== fl) this.b.fast.textContent = fl;
     const label = kind === 'crate' ? 'Search' : 'Use';
     if (this.b.use.textContent !== label) this.b.use.textContent = label;
     this.b.torch.classList.toggle('on', !!this.hud.info?.flashlight);

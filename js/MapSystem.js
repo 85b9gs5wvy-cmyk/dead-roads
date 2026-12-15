@@ -43,6 +43,7 @@ export class MapSystem {
     if (o.city) { const D = o.city.BOUNDS ?? o.city.DISTRICT; BOUNDS = { x0: D.x0 - 14, x1: D.x1 + 14, z0: D.z0 - 8, z1: D.z1 + 8 }; }
     this.radio = null;          // set later (RadioSystem) – adds event icons
     this.hearts = null;         // Phase 7: PlagueHeartSystem – pulsing crimson icons
+    this.bosses = null;         // v1.6: BossSystem – skull icons for living Juggernauts, a crate for an untouched stash
     this.throwables = null;     // Phase 7: fires / firecrackers
     this.waypoint = null;       // THREE.Vector3 | null
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
@@ -301,6 +302,22 @@ export class MapSystem {
       label(`${h.name} · ${Math.round(h.frac * 100)}%`, x, y - 13 * s, '#ff8a8a');
     }
     for (const f of this.throwables?.markers?.() ?? []) { const [x, y] = this.toMap(f.x, f.z); dot(x, y, 3.5 * s, f.kind === 'fire' ? '#ff8a30' : '#ffe27a', null); }
+    // v1.6: Juggernauts – a bone-white skull on a dark violet badge; red ring while it hunts. Stash = a small gold crate.
+    for (const b of this.bosses?.markers?.() ?? []) {
+      const [x, y] = this.toMap(b.x, b.z);
+      if (b.dead) { g.fillStyle = '#d9b456'; g.strokeStyle = 'rgba(0,0,0,.8)'; g.lineWidth = 1.2 * s; g.fillRect(x - 4 * s, y - 3 * s, 8 * s, 6 * s); g.strokeRect(x - 4 * s, y - 3 * s, 8 * s, 6 * s); label('stash', x, y + 14 * s, '#e8cf8a'); continue; }
+      if (b.hunting) { const pulse = Math.max(0, Math.sin(now * 7)) ** 2; g.beginPath(); g.arc(x, y, (12 + 5 * pulse) * s, 0, Math.PI * 2); g.strokeStyle = `rgba(255,60,40,${0.5 + 0.4 * pulse})`; g.lineWidth = 2 * s; g.stroke(); }
+      dot(x, y, 9 * s, '#2b1236', '#c9a0ff');
+      // skull: cranium, jaw, two eye sockets, nose
+      g.fillStyle = '#efe7d6';
+      g.beginPath(); g.arc(x, y - 1.2 * s, 5 * s, Math.PI * 0.92, Math.PI * 2.08); g.closePath(); g.fill();
+      g.fillRect(x - 3 * s, y + 0.5 * s, 6 * s, 3.4 * s);
+      g.fillStyle = '#2b1236';
+      g.beginPath(); g.arc(x - 1.9 * s, y - 0.6 * s, 1.35 * s, 0, Math.PI * 2); g.arc(x + 1.9 * s, y - 0.6 * s, 1.35 * s, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.moveTo(x, y + 0.6 * s); g.lineTo(x - 0.8 * s, y + 1.9 * s); g.lineTo(x + 0.8 * s, y + 1.9 * s); g.closePath(); g.fill();
+      for (const tx of [-1.5, 0, 1.5]) g.fillRect(x + tx * s - 0.25 * s, y + 2.6 * s, 0.5 * s, 1.3 * s);
+      label(b.name, x, y - 13 * s, '#d8b8ff');
+    }
     // radio events
     for (const ev of this.radio?.mapMarkers?.() ?? []) {
       const [x, y] = this.toMap(ev.x, ev.z);

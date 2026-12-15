@@ -3,6 +3,9 @@
 //   At 100 – or on the 2nd+ night since the last siege – a siege is announced with a 60 s countdown.
 //   A wave (incl. a Sprinter or Screamer) rushes the safehouse. Kill them all before 3 reach the house.
 //   Win: morale (less fatigue/trauma for everyone) + bonus loot.  Lose: a facility breaks or a resting survivor is hurt.
+//   v1.6: with a FortificationSystem (`fort`), part of the wave goes for the windows instead of the door: they claw at the
+//   weakest window until it breaks, then climb in (a breach). Reinforced windows / doors, spike barricades and the
+//   watchtower guard are how you hold.
 import * as THREE from 'three';
 import { FACILITIES } from './BaseManager.js';
 
@@ -22,6 +25,7 @@ export class SiegeManager extends EventTarget {
     this.maxWave = quality.siegeMax ?? 8;
     this.pool = null; this._poolLoading = null; this.siegeCount = 0;
     this.isInside = null;          // v1.2: (pos) => bool – a breach is a zombie that gets INSIDE the safehouse
+    this.fort = null;              // v1.6: FortificationSystem – window raiders
     dayNight.addEventListener('phase', (e) => {
       if (e.detail !== 'Night') return;
       this.nightsSince++;
@@ -63,12 +67,19 @@ export class SiegeManager extends EventTarget {
     const picks = [pool.find((z) => z.type === special), ...pool.filter((z) => z.type === 'walker').slice(0, n)].filter(Boolean);
     const c = this.center;
     this.wave = []; this.counted.clear(); this.breaches = 0; this.elapsed = 0;
+    // v1.6: every third walker heads for a window (weakest first) instead of the door
+    const wins = this.fort ? this.fort.weakWindows() : [];
+    let raid = 0;
     picks.forEach((z, i) => {
       // come from the road side mostly (+X), fanned out
       const a = -Math.PI / 2 + (i / Math.max(1, picks.length - 1) - 0.5) * Math.PI * 1.3 + (Math.random() - 0.5) * 0.3;
       const r = 38 + Math.random() * 10;
       const pos = new THREE.Vector3(c.x + Math.sin(-a) * r, 0, c.z + Math.cos(-a) * r * 0.9);
-      this.zombies.deploy(z, pos, c);
+      z.raidWin = undefined; z.hold = null;
+      if (wins.length && z.type === 'walker' && i % 3 === 2) {
+        z.raidWin = wins[raid++ % Math.min(3, wins.length)];
+        this.zombies.deploy(z, pos, this.fort.windowPoints(z.raidWin).out);
+      } else this.zombies.deploy(z, pos, c);
       this.wave.push(z);
     });
     this.state = 'active'; this.siegeCount++;
@@ -87,6 +98,7 @@ export class SiegeManager extends EventTarget {
     } else if (this.state === 'active') {
       this.elapsed += dt;
       const c = this.center;
+      if (this.fort) this.#raiders(dt);
       for (const z of this.wave) {
         if (z.state === 'Dead' || this.counted.has(z)) continue;
         const inside = this.isInside ? this.isInside(z.pos) : Math.hypot(z.pos.x - c.x, z.pos.z - c.z) < this.breachRadius;
@@ -97,6 +109,26 @@ export class SiegeManager extends EventTarget {
       }
       const alive = this.wave.filter((z) => z.state !== 'Dead').length;
       if (alive === 0 || this.elapsed > 200 || this.breaches >= this.maxBreaches) this.#resolve(alive);
+    }
+  }
+
+  /** v1.6: window raiders – walk up, claw at the boards, climb in once they give */
+  #raiders(dt) {
+    for (const z of this.wave) {
+      if (z.raidWin === undefined) continue;
+      if (z.state === 'Dead' || this.counted.has(z)) { z.raidWin = undefined; z.hold = null; continue; }
+      if (z.state === 'Chase' || z.state === 'Attack') { z.hold = null; continue; }     // spotted someone – forget the window for now
+      const w = this.fort.windowPoints(z.raidWin);
+      const d = Math.hypot(z.pos.x - w.out.x, z.pos.z - w.out.z);
+      if (!z.hold) {
+        if (d < 2.4) z.hold = { x: w.out.x, z: w.out.z, face: w.c };
+        else if (z.state === 'Idle') this.zombies.sendTo(z, w.out, true);      // lost interest / searched the wrong spot
+        continue;
+      }
+      if (this.fort.windowOk(z.raidWin) && !this.fort.damageWindow(z.raidWin, dt * 8)) continue;
+      this.zombies.warp(z, w.in);                // through the window
+      z.raidWin = undefined;
+      this.zombies.sendTo(z, this.center, true);
     }
   }
 
@@ -130,6 +162,7 @@ export class SiegeManager extends EventTarget {
         this.hud.banner('The base was overrun', [`${s.name} was hurt defending the house`, 'Heavy trauma — let them rest']);
       } else this.hud.banner('The base was overrun', ['They smashed what they could and moved on']);
     }
+    for (const z of this.wave) { z.raidWin = undefined; z.hold = null; z.banging = null; }
     this.state = 'idle'; this.wave = [];
     this.dispatchEvent(new CustomEvent('ended', { detail: { won } }));
   }

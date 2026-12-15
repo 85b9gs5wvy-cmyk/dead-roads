@@ -11,6 +11,9 @@
 //   • v1.5.7 indoor culling: inside an enclosed building (everything except a tower's upper floors, where the glass
 //     looks out over the city) `enclosed` is set and other buildings past `indoorView` m are hidden; main.js hides
 //     the rest of the city. Shadow LOD (Low / Medium): a building shell only casts while within `shadowNear` m.
+//   • v1.6 reinforced doors: setDoorArmor(id, tier) multiplies a door's durability (tier 0–3) and soaks part of every
+//     blow; Shift+E at the safehouse door calls onReinforce (FortificationSystem pays the Materials). A Juggernaut's
+//     blows (cfg.doorMul) tear through anything.
 //
 // Models: see tools/build_models_v12.py (Shell_NoCol / Interior_NoCol / Col_* / Door_Hinge / Loot_* / LightAnchor).
 import * as THREE from 'three';
@@ -639,9 +642,23 @@ export class InteriorSystem extends EventTarget {
   #hearDist(d) { return Math.min(1, Math.hypot(d.world.x - this.controller.position.x, d.world.z - this.controller.position.z) / 45); }
 
   /** called by ZombieManager each time a zombie hits a closed door */
+  /** v1.6: reinforcement tier for a building's door(s): durability ×[1, 1.8, 2.8, 4.2], each blow soaks 0 / 15 / 30 / 45 %. */
+  setDoorArmor(id, tier) {
+    const t = Math.max(0, Math.min(3, tier | 0));
+    for (const d of this.doors) {
+      if (d.b.id !== id) continue;
+      const base = d.baseHp ?? (d.baseHp = d.maxHp), frac = d.maxHp ? d.hp / d.maxHp : 1;
+      d.armor = t; d.maxHp = Math.round(base * [1, 1.8, 2.8, 4.2][t]);
+      d.hp = Math.max(1, Math.round(d.maxHp * Math.max(frac, t > (d._lastArmor ?? 0) ? 1 : frac)));   // an upgrade comes fully repaired
+      d._lastArmor = t;
+    }
+  }
+  doorOf(id) { return this.doors.find((d) => d.b.id === id) ?? null; }
+
   bang(d, z) {
-    if (!d || d.angle > 0.9 || d.jamT > 0) return;
-    const dmg = z?.type === 'sprinter' ? 9 : 11;
+    if (!d?.col || d.angle > 0.9 || d.jamT > 0) return;
+    let dmg = z?.type === 'sprinter' ? 9 : 11;
+    dmg *= (1 - 0.15 * (d.armor ?? 0)) * (z?.cfg?.doorMul ?? 1);   // v1.6: reinforcement soaks blows; a Juggernaut doesn't care
     d.hp = Math.max(0, d.hp - dmg); d.quietT = 0;
     const dist = this.#hearDist(d);
     this.audio?.doorBang?.(dist, d.hp / d.maxHp);
@@ -709,9 +726,13 @@ export class InteriorSystem extends EventTarget {
       const d = this.#lookDoor();
       if (d) {
         const open = d.target > 0, cond = d.hp < d.maxHp ? ` · door ${Math.round((100 * d.hp) / d.maxHp)}%` : '';
+        const fix = d.b.spec.home ? this.reinforceInfo?.(d) : null;   // v1.6: { text } – Shift+E reinforces / repairs
+        const shift = this.controller.keys.has('ShiftLeft') || this.controller.keys.has('ShiftRight');
+        const armor = d.armor ? ` · reinforced ${['', 'I', 'II', 'III'][d.armor]}` : '';
         if (d.jamT > 0) this.hud.prompt(`${d.label} door — smashed open`, `Jammed: you can shut it again in ${Math.ceil(d.jamT)} s`, null);
+        else if (fix && pressed && shift) { this.onReinforce?.(d); }
         else {
-          this.hud.prompt(`<kbd>E</kbd> — ${open ? 'close' : 'open'} door`, `${d.label}${cond}`, 'interact');
+          this.hud.prompt(`<kbd>E</kbd> — ${open ? 'close' : 'open'} door`, `${d.label}${armor}${cond}${fix ? ` · <kbd>Shift</kbd>+<kbd>E</kbd> ${fix.text}` : ''}`, fix ? 'reinforce' : 'interact');
           if (pressed) {
             if (open) {
               const busy = this.#doorwayBusy(d);

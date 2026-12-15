@@ -2,6 +2,8 @@
 // Pointer-lock mouse look, WASD, sprint + stamina, jump, procedural head-bob,
 // and lightweight oriented-box collision / step-up against loaded models.
 // v1.5.4: Improved building floor seam margin, doorway threshold step-up, and anti-sink floor recovery.
+// v1.6: crouch (toggleCrouch – C / the mobile Crouch button): eye eases down 0.62 m, 45 % walk speed, softer head-bob;
+// sprinting or jumping stands you back up. ZombieManager / main.js read `crouched` for sight, wake range and footsteps.
 import * as THREE from 'three';
 
 const _v = new THREE.Vector3(), _l = new THREE.Vector3(), _m3 = new THREE.Matrix3();
@@ -63,6 +65,10 @@ export class FirstPersonController {
     this.analog = null;            // Phase 4: {x: strafe, y: forward} in -1..1 from the virtual stick
     this.analogSprint = false;     // Phase 4: stick pushed to the rim
     this.drainMul = 1;             // Phase 3: rucksack weight / traits
+    this.crouched = false;         // v1.6 stealth
+    this.crouchDrop = 0.62;        // m the eye drops
+    this.crouchSpeed = 0.45;       // × walk speed
+    this._crouchK = 0;             // 0 standing … 1 fully down (smoothed)
     this.keys = new Set();
     this.colliders = [];
     this.bounds = 300;   // v1.4: downtown reaches z = 250
@@ -102,6 +108,15 @@ export class FirstPersonController {
 
   get staminaFraction() { return this.stamina / this.maxStamina; }
 
+  /** v1.6: toggle crouch (only on the ground). Returns the new state. */
+  toggleCrouch(on = !this.crouched) {
+    if (on && (!this.grounded || this.movementLocked)) return this.crouched;
+    this.crouched = !!on;
+    return this.crouched;
+  }
+  /** 0..1 how far down the crouch is (for HUD / weapon sway) */
+  get crouchAmount() { return this._crouchK; }
+
   // ---------------------------------------------------------------------------------
   update(dt) {
     dt = Math.min(dt, 0.05);
@@ -113,6 +128,7 @@ export class FirstPersonController {
 
     // --- sprint & stamina -----------------------------------------------------------
     const wantSprint = this.enabled && (k.has('ShiftLeft') || k.has('ShiftRight') || this.analogSprint) && fwd > 0.3;
+    if (this.crouched && wantSprint && moving) this.crouched = false;      // v1.6: break into a sprint → stand up
     if (this.exhausted && this.stamina > 30) this.exhausted = false;
     this.sprinting = wantSprint && moving && this.grounded && !this.exhausted && this.stamina > 0;
     if (this.sprinting) {
@@ -125,7 +141,7 @@ export class FirstPersonController {
     }
 
     // --- desired velocity ---------------------------------------------------------------
-    const speed = (this.sprinting ? this.sprintSpeed : this.walkSpeed * (this.exhausted ? 0.8 : 1)) * this.speedMul;
+    const speed = (this.sprinting ? this.sprintSpeed : this.walkSpeed * (this.exhausted ? 0.8 : 1)) * this.speedMul * (this.crouched ? this.crouchSpeed : 1);
     const sin = Math.sin(this.yaw), cos = Math.cos(this.yaw);
     let dx = -sin * fwd + cos * str, dz = -cos * fwd - sin * str;
     const len = Math.hypot(dx, dz); if (len > 1) { dx /= len; dz /= len; }   // analog keeps partial speeds
@@ -144,8 +160,11 @@ export class FirstPersonController {
     // --- vertical: ground = terrain or any walkable box top under us ----------------------
     const ground = this.#groundHeight();
     if (this.grounded && this.enabled && !this.movementLocked && k.has('Space')) {
-      this.velocity.y = this.jumpSpeed;
-      this.grounded = false;
+      if (this.crouched) { this.crouched = false; k.delete('Space'); }   // v1.6: jump from a crouch = stand up first
+      else {
+        this.velocity.y = this.jumpSpeed;
+        this.grounded = false;
+      }
     }
     // while grounded, small drops (stairs, thresholds, downhill) snap instead of becoming a fall
     if (!this.grounded || this.velocity.y > 0 || p.y > ground + 0.35) {
@@ -171,13 +190,15 @@ export class FirstPersonController {
     this._bobWeight += (targetW - this._bobWeight) * (1 - Math.exp(-8 * dt));
     const freq = this.sprinting ? 1.55 : 1.15;           // steps per metre-ish
     this._bobPhase += hSpeed * dt * freq * Math.PI;
-    const ampY = this.sprinting ? 0.06 : 0.035, ampX = this.sprinting ? 0.045 : 0.025;
+    this._crouchK += ((this.crouched ? 1 : 0) - this._crouchK) * (1 - Math.exp(-10 * dt));   // v1.6
+    const cq = 1 - 0.45 * this._crouchK;
+    const ampY = (this.sprinting ? 0.06 : 0.035) * cq, ampX = (this.sprinting ? 0.045 : 0.025) * cq;
     const bobY = Math.abs(Math.sin(this._bobPhase)) * ampY * this._bobWeight - ampY * 0.5 * this._bobWeight;
     const bobX = Math.cos(this._bobPhase) * ampX * this._bobWeight;
     const breathe = Math.sin(performance.now() * 0.0012) * 0.006 * (1 - Math.min(1, this._bobWeight));
     this._landKick *= Math.exp(-9 * dt);
 
-    const eyeTarget = p.y + this.eyeHeight;
+    const eyeTarget = p.y + this.eyeHeight - this.crouchDrop * this._crouchK;
     // v1.3: steps / stairs – ease the eye over height changes (slower going up a staircase so it never "pops")
     const climb = eyeTarget - this._eyeY;
     this._eyeY += climb * (1 - Math.exp(-(this.grounded ? (Math.abs(climb) > 0.04 ? 12 : 18) : 60) * dt));

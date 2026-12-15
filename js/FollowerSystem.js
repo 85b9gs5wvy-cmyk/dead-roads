@@ -315,7 +315,8 @@ export class FollowerSystem extends EventTarget {
   }
 
   #postOf(s) {
-    const guards = this.community.survivors.filter((x) => x.status === 'base');
+    if (this.tower?.tower && this.tower.guardId === s.id) return this.tower.post;   // v1.6: watchtower duty
+    const guards = this.community.survivors.filter((x) => x.status === 'base' && !(this.tower?.tower && this.tower.guardId === x.id));
     return this.posts[Math.max(0, guards.indexOf(s)) % this.posts.length];
   }
 
@@ -443,7 +444,9 @@ export class FollowerSystem extends EventTarget {
       return;
     }
     const post = this.#postOf(s);
-    if (this.#fight(a, dt, { range: 13, accuracy: 0.55, guard: true })) return;
+    const watch = post === this.tower?.post;                // v1.6: up the watchtower – long sight lines, steadier aim
+    if (watch && (Math.hypot(post.x - a.pos.x, post.z - a.pos.z) > 0.6 || Math.abs(post.y - a.pos.y) > 0.8)) { a.placeAt(post); a.play('Guard', 0.2, false); }
+    if (this.#fight(a, dt, watch ? { range: 32, accuracy: 0.72, guard: true } : { range: 13, accuracy: 0.55, guard: true })) return;
     const d = Math.hypot(post.x - a.pos.x, post.z - a.pos.z);
     if (d > 0.5) {
       if (d > 60) { this.#toPost(a, s, true); return; }

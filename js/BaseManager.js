@@ -20,6 +20,16 @@ export const FACILITIES = {
   },
 };
 
+// v1.6: base fortifications (FortificationSystem builds them, the Workshop menu and the doors / windows sell them).
+//   costs[i] = Materials to go from tier i to tier i + 1
+export const FORTS = {
+  door:   { name: 'Front door', costs: [5, 9, 14], tiers: ['Bare door', 'Planked', 'Steel-braced', 'Armour-plated'],
+            desc: ['Breaks after ~9 blows', 'Durability ×1.8 · soaks 15 % of every blow', 'Durability ×2.8 · soaks 30 %', 'Durability ×4.2 · soaks 45 %'] },
+  window: { name: 'Windows (8)', costs: [2, 4, 6], hp: [35, 110, 220, 380], repair: 1, tiers: ['Old boards', 'Planked', 'Sheet metal', 'Steel shutters'] },
+  spikes: { name: 'Spike barricades', slots: 10, costs: [3, 4], hp: [0, 90, 200], dps: [0, 9, 16], slow: [1, 0.5, 0.35], tiers: ['—', 'Wooden stakes', 'Metal spikes'] },
+  tower:  { name: 'Watchtower', cost: 12, desc: 'A guard posted up top shoots anything that comes at the house (32 m, sieges included)' },
+};
+
 // Phase 7: Workshop crafting (carried gear → game.inventory)
 export const CRAFTS = {
   molotov:     { name: 'Molotov Cocktail', desc: 'Throw (G) — burning patch, heavy damage over time', cost: { fuel: 1, materials: 1 } },

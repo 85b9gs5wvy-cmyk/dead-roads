@@ -12,6 +12,8 @@
 // and (v1.2) whether each enterable building's door is open, its condition and how long it stays jammed.
 // Truck condition is part of the vehicle record. v1.5: the record is the VehicleFleet's – the pickup's fields at the top level,
 // `fleet: [cruiser, …]` (position, fuel, condition, trunk, siren 0/1) and `active` (index of the vehicle you drove last).
+// v1.6: `fort` – door tier, windows [[tier, hp]×8], spike barricades [[tier, hp]×10], watchtower 0/1 + guard id;
+// `bosses` – { list: [{ id, dead 0/1, loot 0/1 (stash taken), x, z }] }. Numbers and strings only (no object references).
 
 const KEY = 'deadroads.save.v1';
 export const WORLD = 'city-1';   // v1.1: positions in saves made before the city overhaul are re-checked on load
@@ -72,12 +74,16 @@ export class SaveManager {
       // v1.2 – door states of the enterable buildings: { doors: { id: { o: 0|1, hp, j } } }
       interiors: this.interior?.serialize() ?? null,
       elevators: this.elevators?.serialize() ?? null,   // v1.4: { id: { f: stop, p: power } }
+      fort: this.fort?.serialize() ?? null,             // v1.6
+      bosses: this.bosses?.serialize() ?? null,         // v1.6
     };
   }
 
   saveNow(reason = 'auto') {
     if (!this.enabled || this.game.dead) return false;
-    const ok = SaveSystem.save(this.collect());
+    const data = this.collect();
+    try { JSON.stringify(data); } catch (e) { console.error('Save aborted – not plain JSON', e); return false; }   // v1.6 guard
+    const ok = SaveSystem.save(data);
     if (ok) this.hud?.saved?.(reason);
     this.timer = this.interval;
     return ok;
@@ -126,6 +132,8 @@ export class SaveManager {
     this.followers?.restore(d.followers);
     this.map?.restore(d.waypoint);
     this.radio?.restore(d.radio);
+    this.fort?.restore(d.fort);             // v1.6: door armour first, so the saved door hp fits the reinforced maximum
+    this.bosses?.restore(d.bosses);
     this.interior?.restore(d.interiors);
     this.elevators?.restore(d.elevators);   // v1.4: cab floors + power first, so the player's Y lands on the right cab
     // v1.1: a save from the old rural map (or any spot that is now inside a building / off the map) is moved

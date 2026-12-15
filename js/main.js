@@ -36,6 +36,8 @@ import { ThrowableSystem } from './ThrowableSystem.js';
 import { PlagueHeartSystem } from './PlagueHeartSystem.js';
 import { loadSettings, clampRenderDistance, isTouchDevice, isMobileDevice } from './Settings.js';
 import { collectMeshes } from './Culling.js';
+import { FortificationSystem } from './FortificationSystem.js';   // v1.6
+import { BossSystem } from './BossSystem.js';                     // v1.6
 
 // -------------------------------------------------------------------------------------
 // Quality presets & continuous Quality Slider builder (0 = Ultra Low / Potato .. 100 = High)
@@ -334,6 +336,7 @@ let throwables = null, hearts = null;
 let settings = null;
 let cityProps = null;
 let elevators = null;
+let fort = null, bosses = null;   // v1.6
 
 function overlayOpen(st) { st.lock = controller.enabled; st.paused = !paused; paused = true; controller.releaseLock(); }
 function overlayClose(st) { if (st.paused) paused = false; st.paused = false; if (st.lock || TOUCH) controller.requestLock(); }
@@ -605,7 +608,7 @@ async function boot() {
     for (const v of vehicle.list) v.touch = TOUCH;
     hud.vehicle = vehicle;
     vehicle.addEventListener('siren', (e) => { if (e.detail) hud.toast('SIREN ON — every zombie for blocks is coming to the car', true); else hud.toast('Siren off'); saves?.saveNow('siren'); });
-    vehicle.addEventListener('enter', () => { weapon.root.visible = false; controller.sprinting = false; flashlight.on && flashlight.toggle(); hud.prompt(null); hud.progress(0); });
+    vehicle.addEventListener('enter', () => { weapon.root.visible = false; controller.sprinting = false; controller.crouched = false; flashlight.on && flashlight.toggle(); hud.prompt(null); hud.progress(0); });
     vehicle.addEventListener('exit', () => {
       weapon.root.visible = true;
       for (const sys of [base, scavenge, outpost, interior]) if (sys) sys._ePrev = true;
@@ -637,7 +640,7 @@ async function boot() {
     });
     ui.overlay.querySelector('h2').textContent = 'Tap to play';
     const go = ui.overlay.querySelector('.go'); if (go) go.textContent = '— Tap anywhere —';
-    const keys = ui.overlay.querySelector('.keys'); if (keys) keys.innerHTML = '<span>Left thumb</span><span>Move (push to the edge to sprint)</span><span>Right side</span><span>Drag to look</span><span>Buttons</span><span>Hit/Fire · Swap · Aim · Reload · torch · menu · Use/Search/Fast appear when you look at something</span><span>Throw</span><span>Tap: Molotov / Firecrackers · hold: switch</span><span>MAP</span><span>Tactical map · tap to set a waypoint</span><span>DEV</span><span>Cheat / testing menu</span>';
+    const keys = ui.overlay.querySelector('.keys'); if (keys) keys.innerHTML = '<span>Left thumb</span><span>Move (push to the edge to sprint)</span><span>Right side</span><span>Drag to look</span><span>Buttons</span><span>Hit/Fire · Swap · Aim · Reload · torch · menu · Use/Search/Fast appear when you look at something</span><span>Throw</span><span>Tap: Molotov / Firecrackers · hold: switch</span><span>Crouch</span><span>Sneak · Stab = silent takedown from behind</span><span>MAP</span><span>Tactical map · tap to set a waypoint</span><span>DEV</span><span>Cheat / testing menu</span>';
   }
 
   // ---- Phase 5 ----------------------------------------------------------------------
@@ -647,6 +650,15 @@ async function boot() {
   { const wpost = dayNight.post; dayNight.post = () => { wpost?.(); interior.applyLighting(dayNight, weather); applyViewFog(); }; }
   siege = new SiegeManager({ game, zombies, base, community, dayNight, hud, audio, quality: Q });
   siege.isInside = (p) => interior.isInside('safehouse', p);
+  // ---- v1.6: base fortifications -------------------------------------------------------
+  if (house) {
+    fort = new FortificationSystem({ scene, house, controller, camera, game, hud, audio, interior, zombies, base, community, particles, touch: TOUCH });
+    zombies.hazard = (z, dt) => fort.hazard(z, dt);
+    interior.reinforceInfo = () => fort.reinforceInfo();
+    interior.onReinforce = () => fort.reinforceDoor();
+    siege.fort = fort;
+    fort.addEventListener('changed', () => saves?.saveNow('fort'));
+  }
   hud.weapon = weapon; hud.siege = siege;
   weather.addEventListener('change', (e) => { if (e.detail === 'storm') hud.toast('A storm is rolling in…'); });
   base.addEventListener('upgraded', () => siege.addNoise(18, 'construction'));
@@ -676,7 +688,10 @@ async function boot() {
     const n = dir.clone().negate(); n.y = 0.3;
     particles.sparkBurst(point, n.normalize(), glance ? 14 : 24);
     if (glance) audio.ricochet(); else audio.clang();
-    if (glance && performance.now() - armorTold > 20000) { armorTold = performance.now(); hud.toast('Riot armour — aim for the head, swing hard, or burn it off'); }
+    if (glance && performance.now() - armorTold > 20000) {
+      armorTold = performance.now();
+      hud.toast(z.cfg.boss ? 'Scrap plating — 9 mm glances off. Headshots, the shotgun or fire.' : 'Riot armour — aim for the head, swing hard, or burn it off');
+    }
   };
   zombies.onArmorBreak = (z) => { if (Math.hypot(z.pos.x - controller.position.x, z.pos.z - controller.position.z) < 25) hud.toast('The riot armour gives way!'); };
   weapon.toast = (m) => hud.toast(m);
@@ -721,6 +736,13 @@ async function boot() {
       if (roof) elevators?.ensurePower(id);
       p = t.pos; yaw = t.yaw; name = t.name;
     }
+    else if (name === 'boss') {   // v1.6
+      const z = bosses?.nextAlive(); if (!z) { hud.toast('No Juggernauts left'); return; }
+      const a = Math.atan2(controller.position.x - z.pos.x, controller.position.z - z.pos.z);
+      const [sx, sz] = CITY.snapWalkable(z.pos.x + Math.sin(a) * 12, z.pos.z + Math.cos(a) * 12);
+      p = new THREE.Vector3(sx, 0, sz); p.y = groundHeight(sx, sz);
+      yaw = Math.atan2(p.x - z.pos.x, p.z - z.pos.z); name = 'Juggernaut';
+    }
     else if (name === 'heart') {
       const h = hearts?.nextAlive(); if (!h) { hud.toast('No Plague Hearts left'); return; }
       const a = Math.atan2(controller.position.x - h.pos.x, controller.position.z - h.pos.z);
@@ -753,6 +775,7 @@ async function boot() {
         game.addResource('ammo', 30); weapon.shells = weapon.shellSize;
         hud.toast('Shotgun, 5 Molotovs, 5 Firecrackers, 2 Toolkits, +30 Ammo');
       },
+      maxFort: () => { if (!fort) { hud.toast('The safehouse is not loaded'); return; } fort.maxAll(); hud.toast('Fortifications maxed: armoured door, steel shutters, metal spikes, watchtower'); },
       repairTruck: () => { if (vehicle) { for (const v of vehicle.list ?? [vehicle]) v.repair(true); hud.toast('Every vehicle repaired to 100%'); } },
     },
     onOpen: () => overlayOpen(cheatSt),
@@ -763,6 +786,7 @@ async function boot() {
   setStatus('Loading world… your people', 0.993);
   followers = new FollowerSystem({ scene, loader: models, community, zombies, controller, camera, game, hud, audio, particles, base, vehicle, house, dayNight });
   scavenge.altCarrier = followers.carrier;
+  followers.tower = fort;   // v1.6: watchtower post
   if (elevators) elevators.followers = followers;
   followers.addEventListener('changed', () => saves.saveNow('follower'));
   followers.addEventListener('shot', (e) => { if (Math.hypot(e.detail.x - base.center.x, e.detail.z - base.center.z) < 45) siege.addNoise(2, 'gunshots'); });
@@ -810,6 +834,13 @@ async function boot() {
   await hearts.init();
   weapon.extraTargets = hearts; throwables.hearts = hearts; map.hearts = hearts;
   hearts.addEventListener('destroyed', () => saves.saveNow('heart'));
+  // ---- v1.6: the Juggernauts --------------------------------------------------------------
+  setStatus('Loading world… something heavy is walking downtown', 0.996);
+  bosses = new BossSystem({ scene, loader: models, zombies, game, hud, audio, controller, camera, weapon, heightAt: groundHeight });
+  await bosses.init(2);
+  map.bosses = bosses;
+  bosses.addEventListener('changed', () => saves.saveNow('boss'));
+  weapon.onTakedown = () => { audio.takedown?.(); hud.toast('Silent takedown'); };
   hearts.addEventListener('victory', () => saves.saveNow('victory'));
   base.addEventListener('crafted', () => saves.saveNow('craft'));
   vehicle?.addEventListener('repaired', () => saves.saveNow('repair'));
@@ -841,6 +872,7 @@ async function boot() {
   saves.hearts = hearts;
   saves.interior = interior;
   saves.elevators = elevators;
+  saves.fort = fort; saves.bosses = bosses;   // v1.6
   saves.isValidPos = (x, z, y = 0) => CITY.isValidStandPoint(x, z) && interior.standOk(x, z, y);
   saves.relocate = (what) => {
     if (what === 'vehicle') vehicle?.placeAt(TRUCK.x, TRUCK.z, TRUCK.yaw);
@@ -918,6 +950,7 @@ function menuModel() {
     siegeNoise: siege?.noise,
     canEnlist: followers ? (s) => followers.canEnlist(s) : null,
     crafts: CRAFTS, canCraft: (id) => base.canCraft(id), craftCost: (id) => base.craftCost(id), inventory: game.inventory,
+    fort: fort?.menuModel() ?? null,   // v1.6
   };
 }
 
@@ -934,6 +967,7 @@ function openMenu() {
     onEnlist: (i) => { followers?.enlist(community.survivors[i]); hud.showBaseMenu(menuModel(), handlers); },
     onDismiss: () => { followers?.dismiss(); hud.showBaseMenu(menuModel(), handlers); },
     onCraft: (id) => { const r = base.craft(id); hud.toast(r.ok ? `Crafted: ${CRAFTS[id].name}` : r.why); hud.showBaseMenu(menuModel(), handlers); },
+    onFort: (a) => { const r = fort?.act(a) ?? { ok: false, why: '' }; if (!r.ok && r.why) hud.toast(r.why); hud.showBaseMenu(menuModel(), handlers); },   // v1.6
     onClose: () => closeMenu(),
   };
   hud.showBaseMenu(menuModel(), handlers);
@@ -987,6 +1021,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.code === 'KeyF' && flashlight && controller.enabled) toggleLight();
   if (e.code === 'KeyC' && vehicle?.driving) vehicle.toggleCamera();
+  else if (e.code === 'KeyC' && controller.enabled && game && !game.dead) audio.crouch?.(controller.toggleCrouch());   // v1.6 stealth
   if (e.code === 'KeyH' && vehicle?.driving && !vehicle.toggleSiren()) hud.toast('No siren in the pickup — find a police cruiser downtown');
   if (e.code === 'KeyR' && vehicle?.driving && !vehicle.refuel()) hud.toast(game.resources.fuel > 0 ? 'Tank is full' : 'No fuel cans');
   if (e.code === 'KeyT' && dayNight && controller.enabled) { dayNight.skip(1); hud.toast(`Time skipped → ${dayNight.clock}`); }
@@ -1001,6 +1036,31 @@ window.addEventListener('resize', () => {
   camera.aspect = w / h; camera.updateProjectionMatrix();
   renderer.setSize(w, h); postfx.setSize(w, h);
 });
+
+// -------------------------------------------------------------------------------------
+// v1.6: crouch badge + silent takedown prompt
+// -------------------------------------------------------------------------------------
+const stealthEl = document.createElement('div');
+stealthEl.id = 'stealthbadge';
+stealthEl.style.cssText = 'position:fixed;left:50%;bottom:118px;transform:translateX(-50%);z-index:7;pointer-events:none;display:none;' +
+  'padding:3px 10px;border-radius:10px;background:rgba(10,12,16,.55);border:1px solid rgba(160,190,220,.35);color:#cfe0f0;' +
+  'font:700 10px "Segoe UI",system-ui,sans-serif;letter-spacing:.22em;text-transform:uppercase;';
+document.body.appendChild(stealthEl);
+const _look = new THREE.Vector3();
+let takedownShown = false;
+function updateStealth(driving) {
+  const c = controller.crouched && !driving && !game?.dead;
+  let t = null;
+  if (c && weapon?.current === 'crowbar' && controller.enabled && !weapon.swinging) {
+    camera.getWorldDirection(_look);
+    t = zombies.takedownTarget(controller.position, _look);
+  }
+  if (weapon) weapon.takedownTarget = t;
+  if (t) { hud.prompt(TOUCH ? '<kbd>Stab</kbd> — Silent Takedown' : '<kbd>Left-Click</kbd> — Silent Takedown', t.state === 'Sleep' ? 'It never wakes up' : 'It hasn\'t noticed you', 'takedown'); takedownShown = true; }
+  else if (takedownShown) { takedownShown = false; if (hud.promptKind === 'takedown') hud.prompt(null); }
+  const text = !c ? '' : t ? 'Crouched · takedown ready' : 'Crouched · quiet';
+  if (stealthEl.textContent !== text) { stealthEl.textContent = text; stealthEl.style.display = text ? 'block' : 'none'; stealthEl.style.borderColor = t ? 'rgba(230,110,90,.7)' : 'rgba(160,190,220,.35)'; }
+}
 
 // -------------------------------------------------------------------------------------
 // v1.5.7: indoor & distance visibility culling, shadow LOD
@@ -1086,6 +1146,7 @@ function loop() {
   vehicle?.update(dt, { paused, lowFx: Q.post === false });
   if (zombies) zombies.damageMul = driving ? 0.5 : 1;
   weapon?.update(dt);
+  if (zombies) zombies.playerCrouched = controller.crouched && !driving;   // v1.6 stealth
   if (!paused) {
     zombies?.update(dt * ts, controller.position);
     if (!driving) scavenge?.update(dt);
@@ -1118,6 +1179,9 @@ function loop() {
     followers?.update(dt, { paused, driving });
     radio?.update(dt, { paused, driving });
     hearts?.update(dt, { paused });
+    fort?.update(dt, { paused, driving, view: renderDist, focus: _cam });   // v1.6
+    bosses?.update(dt, { paused, driving });
+    updateStealth(driving);
     saves?.update(dt);
     let nearest = 99;
     for (const z of zombies.zombies) if (z.state !== 'Dead') nearest = Math.min(nearest, Math.hypot(z.pos.x - controller.position.x, z.pos.z - controller.position.z));
@@ -1130,6 +1194,10 @@ function loop() {
     if (controller.sprinting) {
       sprintNoiseT -= dt;
       if (sprintNoiseT <= 0) { game.emitNoise(controller.position, 13, { loudness: 0.5, source: 'footsteps' }); sprintNoiseT = 0.45; }
+    } else if (!driving && !paused && controller.grounded && Math.hypot(controller.velocity.x, controller.velocity.z) > 0.6) {
+      // v1.6: walking is audible up close; crouched footsteps carry 60 % less far
+      sprintNoiseT -= dt;
+      if (sprintNoiseT <= 0) { game.emitNoise(controller.position, controller.crouched ? 2.4 : 6, { loudness: controller.crouched ? 0.06 : 0.15, source: 'footsteps' }); sprintNoiseT = 0.6; }
     } else sprintNoiseT = 0;
     game.update(dt);
     hud.update(dt);

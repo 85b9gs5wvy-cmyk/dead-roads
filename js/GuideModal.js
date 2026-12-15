@@ -34,13 +34,14 @@ const PC = `
     <span>${k('W', 'A', 'S', 'D')}</span><span>Move</span>
     <span>${k('Shift')}</span><span>Sprint (noisy, uses stamina)</span>
     <span>${k('Space')}</span><span>Jump</span>
+    <span>${k('C')}</span><span>Crouch: quiet, short-sighted zombies, silent takedowns from behind</span>
     <span>Mouse</span><span>Look</span>
     <span>${k('F')}</span><span>Flashlight / headlights</span>
     <span>${k('M')}</span><span>Tactical map & waypoint</span>
     <span>${k('Esc')}</span><span>Pause & settings</span></div>
   <h3>Fighting</h3><div class="keys">
     <span>${k('1')} ${k('2')} ${k('3')}</span><span>Crowbar · 9mm · shotgun</span>
-    <span>Left click</span><span>Swing / fire</span>
+    <span>Left click</span><span>Swing / fire · Silent Takedown when crouched behind a zombie</span>
     <span>Right click</span><span>Aim down sights</span>
     <span>${k('R')}</span><span>Reload (refuel while driving)</span>
     <span>${k('G')} · ${k('B')}</span><span>Throw · switch Molotov / firecrackers</span>
@@ -49,7 +50,8 @@ const PC = `
   <h3>Interacting</h3><div class="keys">
     <span>hold ${k('E')}</span><span>Search a crate quietly</span>
     <span>${k('Shift')}+${k('E')}</span><span>Fast search (may crash loudly)</span>
-    <span>${k('E')}</span><span>Use: doors, locker, truck door / bed / hood, people, traders</span>
+    <span>${k('E')}</span><span>Use: doors, locker, truck door / bed / hood, people, traders · repair / reinforce a safehouse window</span>
+    <span>${k('Shift')}+${k('E')}</span><span>At the safehouse door: reinforce it</span>
     <span>${k('Tab')}</span><span>Community & Base: switch survivors, followers, upgrades, crafting</span></div>
   <h3>Driving</h3><div class="keys">
     <span>${k('W')} ${k('S')}</span><span>Gas · brake / reverse</span>
@@ -65,10 +67,11 @@ const TOUCH = `
   <h3>On foot</h3><div class="keys">
     <span>Left thumb</span><span>Move – push to the rim to sprint</span>
     <span>Right side</span><span>Drag to look</span>
-    <span>Hit / Fire</span><span>Swing or shoot</span>
+    <span>Hit / Fire</span><span>Swing or shoot · turns red (Stab) for a silent takedown</span>
+    <span>Crouch</span><span>Sneak: quiet steps, harder to spot</span>
     <span>Swap · Aim · Reload</span><span>Weapons (shown when you have a gun)</span>
     <span>Throw</span><span>Tap: throw · hold: switch Molotov / firecrackers</span>
-    <span>Use · Search · Fast</span><span>Appear when you look at something</span></div>
+    <span>Use · Search · Fast</span><span>Appear when you look at something (Fix: reinforce the safehouse door)</span></div>
 </div><div>
   <h3>Top bar</h3><div class="keys">
     <span>‖</span><span>Pause & settings</span>
@@ -91,6 +94,13 @@ const GUIDE = `
 <div class="tip red"><b>Trauma & fatigue</b> lower your maximum health and stamina. Switch survivors and let the hurt ones rest at base.</div>
 <h3>The base</h3>
 <p>Each dawn the community eats Food and facilities need Materials. Upgrade the Sleeping Area, Infirmary and Workshop, and craft Molotovs, Firecrackers and Vehicle Toolkits in the <b>Tab / ≡ menu</b>. Noise near home builds toward a <b>siege</b> – be ready to defend.</p>
+<h3>Stealth</h3>
+<p>Press <b>Crouch</b> (C) to sneak: you move at about half speed, your footsteps carry 60 % less far, sleepers only stir when you are right on top of them, and an unaware zombie has to be much closer to spot you. Creep up <b>behind</b> a zombie that hasn't noticed you – or any sleeper – with the <b>crowbar</b> out and the prompt reads <b>Silent Takedown</b>: one blow, no noise, nobody else wakes.</p>
+<h3>Fortifying the safehouse</h3>
+<p>In the Community &amp; Base menu, the <b>Fortifications</b> section spends Materials on a <b>reinforced front door</b> (3 tiers, also Shift+E at the door), <b>window barricades</b> (planks → sheet metal → steel shutters; E at a window to repair or upgrade one), up to <b>10 spike barricades</b> around the yard (wooden, then metal – they slow and bleed anything that wades through), and a <b>watchtower</b> behind the house. Post a resting survivor on the tower and they shoot whatever comes for the house from 32 m away.</p>
+<div class="tip red"><b>Sieges hit the windows too.</b> Part of every horde claws at the weakest windows and climbs in when they give. Keep them patched.</div>
+<h3>The Juggernaut</h3>
+<p>Two hulking, scrap-plated mutants roam the city: one patrols <b>downtown's avenues</b>, one guards the <b>far-south Plague Heart</b> (purple skull on the map). You'll hear the ground shake before you see one. 9 mm bounces off its plates – go for the <b>head</b>, use the <b>shotgun</b> or <b>Molotovs</b>. It charges gunfire and sirens, smashes doors and spike barricades, and shrugs off the truck. Bring one down and search its stash for Ammo, Meds and Materials.</p>
 <h3>Buildings & doors</h3>
 <p>The <b>safehouse</b>, the <b>Corner Market</b>, the <b>Clinic</b>, the <b>gas station</b> mart, the <b>Route 9 Garage</b>, a <b>two-storey house</b> and the <b>Miller Building</b> can be entered – press Use on a door to open or shut it. Upstairs rooms hold the best crates (and sleepers). The Miller Building's balcony looks straight down Main Avenue – a good perch to shoot from. It is dark indoors: bring the flashlight. Claim the garage and its lit back room becomes a shelter where you slowly heal.</p>
 <h3>Downtown &amp; the high-rises</h3>

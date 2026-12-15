@@ -1,6 +1,8 @@
 // ZombieManager.js – spawns zombie_shambler.glb instances and drives each with a small FSM:
 //   Idle (wander/shamble) → Investigate (walk/rush to a NoiseEvent) → Chase (line of sight, lunges)
 //   → Attack (damages the player on contact) → Dead (collapses; respawns later out of sight)
+// v1.6: the Juggernaut boss (its own juggernaut.glb on the same rig), crouch stealth (shorter sight / wake range,
+// silent takedowns from behind), spike-trap hazards (slow + damage, no aggro) and siege window bashing (`hold`).
 import * as THREE from 'three';
 import { rampHeight } from './FirstPersonController.js';   // v1.3: staircases
 
@@ -55,6 +57,15 @@ const VARIANTS = {
     health: 190, chaseSpeed: 2.7, lungeSpeed: 4.6, lungeCooldown: 4, attackDamage: 22, attackCooldown: 0.8, wanderSpeed: 0.45,
     investigateSpeed: 0.75, rushSpeed: 2.6, sightRange: 22, armor: 100, respawnAfter: 90, knock: 0.35,
     scale: [1.08, 1.04, 1.08], eye: 0xffc25a, skin: [0.66, 0.7, 0.72], shirt: [0.09, 0.11, 0.17], pants: [0.08, 0.09, 0.12],
+  },
+  juggernaut: { // v1.6 boss: scrap-plated mutant – 9 mm body shots glance off; heads, buckshot and fire hurt; charges loud noises
+    model: './models/juggernaut.glb', boss: true, size: 1.38, radius: 0.62,
+    health: 1500, wanderSpeed: 0.6, investigateSpeed: 1.2, rushSpeed: 4.3, chaseSpeed: 2.9, lungeSpeed: 7.8,
+    lungeMin: 3.5, lungeMax: 11, lungeTime: 0.85, lungeCooldown: 5.5, attackRange: 2.0, attackHitRange: 2.7,
+    attackDamage: 40, attackCooldown: 1.3, sightRange: 30, fovCos: Math.cos(THREE.MathUtils.degToRad(70)), loseSightAfter: 8,
+    respawnAfter: Infinity, knock: 0.04, doorMul: 5, hearMul: 1.7, runClamp: 1.2, scale: [1, 1, 1], eye: 0xff3a12,
+    // damage taken by kind (body); headshots use `head`
+    resist: { bullet: 0.12, buckshot: 0.85, melee: 0.3, heavy: 0.4, fire: 2.4, vehicle: 0.35, trap: 0, head: 1.7 },
   },
   screamer: {   // weak, never attacks – screams to pull the whole street onto you
     health: 40, sightRange: 28, fovCos: Math.cos(THREE.MathUtils.degToRad(70)), wanderSpeed: 0.45,
@@ -154,13 +165,13 @@ export class ZombieManager {
 
   /** Phase 4: spawn a special variant ('sprinter' | 'screamer') at a position. */
   async addSpecial(type, at) {
-    if (this.mobileCap > 0) {
+    if (this.mobileCap > 0 && !CFG_OF(type).model) {   // v1.6: bosses bring their own rig, never a pooled shambler
       const z = this.#create(null, at.clone(), null, type);
       this._hitDirty = true;
       this.#fillVisuals(this.controller.position);
       return z;
     }
-    const inst = await this.loader.load(this.url ?? './models/zombie_shambler.glb');
+    const inst = await this.loader.load(CFG_OF(type).model ?? this.url ?? './models/zombie_shambler.glb');
     const z = this.#create(inst, at.clone(), null, type);
     this._hitDirty = true;
     return z;
@@ -244,6 +255,7 @@ export class ZombieManager {
     if (!this.mobileCap || this._promoting || !playerPos) return;
     const ranked = [];
     for (const z of this.zombies) {
+      if (z.cfg.model) continue;   // v1.6: bosses keep their own rig
       if (z.pooled && (z.state === STATE.DEAD || !z.root?.visible)) continue;
       ranked.push({ z, d: Math.hypot(playerPos.x - z.pos.x, playerPos.z - z.pos.z) });
     }
@@ -255,7 +267,7 @@ export class ZombieManager {
       keep.add(r.z);
     }
     const release = [];
-    for (const z of this.zombies) if (z.visual && !keep.has(z)) release.push(z);
+    for (const z of this.zombies) if (z.visual && !keep.has(z) && !z.cfg.model) release.push(z);
     const need = [];
     for (const z of keep) if (!z.visual) need.push(z);
     if (!release.length && !need.length) return;
@@ -348,6 +360,10 @@ export class ZombieManager {
       if (b.Hips) b.Hips.position.y -= 0.13;
       b.UpperArm_L?.rotateX(0.45); b.UpperArm_R?.rotateX(0.45); b.UpperArm_L?.rotateZ(0.3); b.UpperArm_R?.rotateZ(-0.3);
       b.Head?.rotateZ(Math.sin(t * 13 + z.id) * 0.06);   // twitchy
+    } else if (z.type === 'juggernaut') {   // v1.6: hunched, arms hanging wide, head thrust forward
+      b.Spine?.rotateX(0.22); b.Chest?.rotateX(0.12); b.Neck?.rotateX(-0.3); b.Head?.rotateX(-0.15);
+      b.UpperArm_L?.rotateZ(0.32); b.UpperArm_R?.rotateZ(-0.42); b.Forearm_R?.rotateX(-0.25);
+      if (z.state === STATE.CHASE && z.lungeT > 0) { b.Chest?.rotateX(0.25); b.Head?.rotateX(-0.25); }   // head-down charge
     } else if (z.type === 'screamer') {
       b.Neck?.rotateX(0.3); b.Head?.rotateZ(0.25); b.Jaw?.rotateX(0.3);
       if (z.state === STATE.SCREAM) {
@@ -410,6 +426,11 @@ export class ZombieManager {
   /** Phase 4: thrown by a vehicle – dies and flies along `vel` until it lands. */
   launch(z, vel) {
     if (z.state === STATE.DEAD) return;
+    if (z.cfg.boss) {   // v1.6: you bounce off a Juggernaut – it takes a hit and staggers
+      const flat = new THREE.Vector3(vel.x, 0, vel.z); const sp = flat.length(); flat.normalize();
+      this.damage(z, 60 + sp * 12, z.pos.clone().setY(z.pos.y + 1.4), flat, false, null, 'vehicle');
+      return;
+    }
     const flat = new THREE.Vector3(vel.x, 0, vel.z).normalize();
     this.#kill(z, flat);
     z.fly = vel.clone();
@@ -458,9 +479,9 @@ export class ZombieManager {
     let best = null;
     for (const z of this.zombies) {
       if (z.state === STATE.DEAD) continue;
-      const chest = _v.set(z.pos.x, z.pos.y + 1.25 * z.variant, z.pos.z);
+      const chest = _v.set(z.pos.x, z.pos.y + 1.25 * z.variant * (z.cfg.size ?? 1), z.pos.z);
       const d = _w.subVectors(chest, origin); const dist = d.length();
-      if (dist > range + CFG.radius) continue;
+      if (dist > range + (z.cfg.radius ?? CFG.radius)) continue;
       const cos = d.dot(dir) / (dist || 1);
       if (cos < cosLimit) continue;
       if (!best || dist < best.dist) best = { zombie: z, dist, point: chest.clone() };
@@ -476,6 +497,17 @@ export class ZombieManager {
   damage(z, amount, point, dir, head = false, byNpc = null, kind = 'bullet') {
     if (z.state === STATE.DEAD) return;
     let res = 'hit';
+    if (kind === 'trap') {   // v1.6 spike traps: no flinch, no knockback, no idea who did it
+      z.hp -= amount * (z.cfg.resist?.trap ?? 1);
+      if (z.hp <= 0) this.#kill(z, dir);
+      return res;
+    }
+    if (z.cfg.resist) {      // v1.6 boss: scrap plates turn 9 mm and light swings; heads, buckshot and fire get through
+      const r = z.cfg.resist;
+      amount *= head ? r.head : (r[kind] ?? 1);
+      if (!head && (kind === 'bullet' || kind === 'melee')) { res = 'armor'; this.onArmorHit?.(z, point, dir, true); }
+      if (kind === 'fire') z.burnT = 0.6;
+    }
     if (z.cfg.armor && !z.armorGone && !head) {
       if (kind === 'fire') { amount *= 1.5; z.armor -= amount * 3; }
       else if (kind === 'heavy') { z.armor -= 34; this.onArmorHit?.(z, point, dir, false); }
@@ -493,8 +525,13 @@ export class ZombieManager {
     this.#resolve(z);
     if (z.hp <= 0) { this.#kill(z, dir); return res; }
     if (z.state === STATE.SLEEP) { this.wake(z); return res; }
-    z.flinch = res === 'armor' ? 0.12 : 0.42;
-    this.#play(z, 'Hit', 0.05, true);
+    if (z.cfg.boss) {        // v1.6: only a big hit staggers the boss
+      const big = head || kind === 'buckshot' || kind === 'vehicle' || amount > 60;
+      if (big && z.flinch <= 0 && z.lungeT <= 0) { z.flinch = 0.3; this.#play(z, 'Hit', 0.08, true); }
+    } else {
+      z.flinch = res === 'armor' ? 0.12 : 0.42;
+      this.#play(z, 'Hit', 0.05, true);
+    }
     // getting hit always makes it aggressive toward the player
     this.#setState(z, STATE.CHASE);
     if (byNpc?.alive) { z.npc = byNpc; z.lastSeen = byNpc.pos.clone(); }   // Phase 6: turns on the follower who hit it
@@ -506,6 +543,7 @@ export class ZombieManager {
   resetAll() {
     for (const z of this.zombies) {
       if (z.pooled) { z.state = STATE.DEAD; z.deadT = 999; z.root.visible = false; continue; }   // siege reserve stays hidden
+      if (z.cfg.boss) { if (z.state !== STATE.DEAD) this.#respawn(z, z.spawn); continue; }   // v1.6: a slain boss stays dead
       if (this.#spawnOk(z.spawn)) { this.#respawn(z, z.spawn); continue; }
       const alt = this.spawnPoints.find((p) => this.#spawnOk(p));
       if (alt && !z.sleeper) this.#respawn(z, alt);
@@ -528,7 +566,7 @@ export class ZombieManager {
    * player's view, a few metres away, and have it lunge immediately.
    */
   ambush(playerPos, viewDir) {
-    const pool = this.zombies.filter((z) => z.state !== STATE.CHASE && z.state !== STATE.ATTACK && !z.sleeper);
+    const pool = this.zombies.filter((z) => z.state !== STATE.CHASE && z.state !== STATE.ATTACK && !z.sleeper && !z.cfg.boss && !z.pooled);
     if (!pool.length) return null;
     pool.sort((a, b) => (a.state === STATE.DEAD ? -1 : 0) - (b.state === STATE.DEAD ? -1 : 0) ||
       Math.hypot(b.pos.x - playerPos.x, b.pos.z - playerPos.z) - Math.hypot(a.pos.x - playerPos.x, a.pos.z - playerPos.z));
@@ -546,6 +584,55 @@ export class ZombieManager {
     this._hitDirty = true;
     this.wake(z, 'ambush');
     return z;
+  }
+
+  // ------------------------------------------------------------------- v1.6 stealth / siege / boss API
+  /**
+   * Silent takedown candidate: a living, non-boss zombie within 1.9 m that is asleep, or awake but unaware of you and
+   * facing away (you are behind it), roughly in front of the camera, on your floor. Call only while crouched.
+   */
+  takedownTarget(pos, look) {
+    let best = null, bd = 1.9;
+    for (const z of this.zombies) {
+      if (z.state === STATE.DEAD || z.cfg.boss || (z.pooled && !z.root.visible) || z.culled) continue;
+      if (Math.abs(pos.y - z.pos.y) > 1.0) continue;
+      const dx = pos.x - z.pos.x, dz = pos.z - z.pos.z, d = Math.hypot(dx, dz);
+      if (d > bd || d < 0.05) continue;
+      const lookCos = -(dx * look.x + dz * look.z) / (d * Math.hypot(look.x, look.z) || 1);
+      if (lookCos < 0.55) continue;                                            // you're looking at it
+      if (z.state !== STATE.SLEEP) {
+        if (z.state === STATE.CHASE || z.state === STATE.ATTACK || z.state === STATE.SCREAM || z.canSee) continue;
+        const behind = (dx * Math.sin(z.yaw) + dz * Math.cos(z.yaw)) / d;          // > 0: you're in front of it
+        if (behind > -0.2) continue;
+      }
+      if (this.nav && !this.nav.lineClear(_v.set(pos.x, pos.y + 1, pos.z), _w.set(z.pos.x, z.pos.y + 1, z.pos.z))) continue;
+      best = z; bd = d;
+    }
+    return best;
+  }
+
+  /** Kill without a sound: no NoiseEvent, nobody else wakes. */
+  takedown(z, dir) {
+    if (!z || z.state === STATE.DEAD || z.cfg.boss) return false;
+    this.#kill(z, dir);
+    return true;
+  }
+
+  /** v1.6 siege: walk / rush a living zombie to `pos` (no hp reset, unlike deploy). */
+  sendTo(z, pos, rush = true) { if (z.state !== STATE.DEAD && z.state !== STATE.SLEEP) this.#investigate(z, pos, rush); }
+
+    /** Siege: move a zombie through a broken window (no collision push on the way). */
+  warp(z, pos) { z.pos.copy(pos); z._nav = null; z.hold = null; z.banging = null; this.#place(z, z.pos); }
+
+  /** Siege: stand at `point` clawing at what is in front of it until something better turns up. */
+  #holdBash(z, dt) {
+    const h = z.hold;
+    z.speed = 0; z.state = STATE.INVESTIGATE; z.rush = false; z.banging = h;   // banging: keeps #move from resetting the clip
+    const want = Math.atan2(h.face.x - z.pos.x, h.face.z - z.pos.z);
+    let d = want - z.yaw; d = Math.atan2(Math.sin(d), Math.cos(d)); z.yaw += THREE.MathUtils.clamp(d, -4 * dt, 4 * dt);
+    if (Math.hypot(h.x - z.pos.x, h.z - z.pos.z) > 0.35) { z.speed = 0.9; }  // shuffle onto the spot
+    h.t = (h.t ?? 0.4) - dt;
+    if (h.t <= 0) { h.t = 1.05 + Math.random() * 0.3; this.#play(z, 'Attack', 0.12, true); }
   }
 
   // ------------------------------------------------------------------- update
@@ -574,9 +661,14 @@ export class ZombieManager {
       if (z.flinch > 0) {
         z.flinch -= dt; z.speed = 0;
         if (z.flinch <= 0) this.#syncAnim(z, 0.2);
+      } else if (z.hold && !z.canSee) {
+        this.#holdBash(z, dt);                                    // v1.6: siege – clawing at a boarded window
       } else {
+        if (z.hold && z.canSee) { z.hold = null; z.banging = null; }
         this.#think(z, dt, playerPos);
       }
+      z.slowMul = this.hazard ? this.hazard(z, dt) : 1;           // v1.6: spike traps
+      if (z.state === STATE.DEAD) continue;
       this.#move(z, dt);
     }
     this.#separate(playerPos);
@@ -601,7 +693,7 @@ export class ZombieManager {
   #updateSleeper(z, dt, player) {
     if (this.game.dead || this.ignorePlayer) return;
     z.distToPlayer = Math.hypot(player.x - z.pos.x, player.z - z.pos.z);
-    if (z.distToPlayer < CFG.sleeperWakeDist && Math.abs(player.y - z.pos.y) < 1.5) return this.wake(z);
+    if (z.distToPlayer < CFG.sleeperWakeDist * (this.playerCrouched ? 0.32 : 1) && Math.abs(player.y - z.pos.y) < 1.5) return this.wake(z);   // v1.6: sneak right up
     const head = _v.set(z.pos.x, z.pos.y + 0.9, z.pos.z);
     if (this.isLit && z.distToPlayer < 16 && this.isLit(head)) {
       z.litT += dt;
@@ -634,7 +726,10 @@ export class ZombieManager {
       case STATE.IDLE: {
         if (sees) { this.#setState(z, STATE.CHASE); break; }
         // wander: alternate standing and shambling to random points near home
-        if (!z.target || z.timer > 9 || this.#arrived(z, z.target, 0.6)) {
+        if (z.patrol?.length && (!z.target || z.timer > 25 || this.#arrived(z, z.target, 1.5))) {   // v1.6: boss patrol route
+          if (z.target && z.timer >= 0 && this.#arrived(z, z.target, 1.5)) { z.target = null; z.timer = -3 - Math.random() * 3; }   // look around a moment
+          else if (z.timer >= 0) { z.patrolI = ((z.patrolI ?? -1) + 1) % z.patrol.length; z.target = z.patrol[z.patrolI].clone(); z.timer = 0; }
+        } else if (!z.target || z.timer > 9 || this.#arrived(z, z.target, 0.6)) {
           if (z.target && Math.random() < 0.4) { z.target = null; z.timer = -2 - Math.random() * 3; }  // pause
           else if (z.timer >= 0) {
             const a = Math.random() * Math.PI * 2, r = 2 + Math.random() * 7;
@@ -656,6 +751,7 @@ export class ZombieManager {
         } else {
           z.searchT = 0;
           z.speed = z.rush ? z.cfg.rushSpeed : z.cfg.investigateSpeed;
+          if (z.cfg.boss && z.rush && Math.hypot(z.target.x - z.pos.x, z.target.z - z.pos.z) < 14) z.speed = z.cfg.lungeSpeed * 0.8;   // final charge
           this.#steer(z, z.target, dt, z.rush ? 5 : 2.5);
         }
         break;
@@ -743,19 +839,22 @@ export class ZombieManager {
       // wakes the 4th floor, not the lobby or the roof. Other sounds keep the v1.3 flat (2-D) hearing.
       const dy = e.floors ? Math.abs((e.position.y ?? z.pos.y) - z.pos.y) : 0;
       const d = Math.hypot(e.position.x - z.pos.x, e.position.z - z.pos.z) + Math.max(0, dy - 1.8) * 8;
-      if (d > e.radius) continue;
+      const loud = e.loudness >= 0.5 || ['gunshot', 'siren', 'crash', 'firecracker', 'scream', 'npc'].includes(e.source);
+      if (d > e.radius * (z.cfg.hearMul && loud ? z.cfg.hearMul : 1)) continue;   // v1.6: a Juggernaut hears gunfire / sirens from far off
       if (z.state === STATE.SLEEP) { if (d < (e.wake ?? CFG.sleeperNoiseDist) && e.source !== 'footsteps') this.wake(z); continue; }
-      const rush = e.loudness >= 0.7 || e.source === 'crash';
+      const rush = e.loudness >= 0.7 || e.source === 'crash' || (z.cfg.boss && loud);
+      if (z.cfg.boss && rush) { z.hold = null; this.onBossCharge?.(z, e); }
       this.#investigate(z, e.position, rush);
     }
   }
 
   #canSee(z, eye, npc = false) {
     if (this.ignorePlayer && !npc) return false;
-    const head = _w.set(z.pos.x, z.pos.y + 1.65 * z.variant, z.pos.z);
+    const head = _w.set(z.pos.x, z.pos.y + 1.65 * z.variant * (z.cfg.size ?? 1), z.pos.z);
     const to = _v.subVectors(eye, head); const dist = to.length();
-    if (dist > z.cfg.sightRange) return false;
-    if (dist > z.cfg.closeSense) {
+    const sneaking = !npc && this.playerCrouched && z.state !== STATE.CHASE && z.state !== STATE.ATTACK;
+    if (dist > z.cfg.sightRange * (sneaking ? 0.4 : 1)) return false;          // v1.6: crouched – ~60 % shorter sight cone
+    if (dist > z.cfg.closeSense * (sneaking ? 0.45 : 1)) {
       const cos = (to.x * Math.sin(z.yaw) + to.z * Math.cos(z.yaw)) / Math.hypot(to.x, to.z);
       const fov = z.state === STATE.CHASE ? -0.2 : z.cfg.fovCos;   // once chasing, tracks almost all around
       if (cos < fov) return false;
@@ -772,12 +871,15 @@ export class ZombieManager {
     z.state = STATE.DEAD; z.deadT = 0;
     this.#play(z, 'Death', 0.1, true);
     this._hitDirty = true;
+    z.hold = null;
     this.onKill?.(z);
+    if (z.cfg.boss) this.onBossDown?.(z);
     this.#place(z, z.pos);
   }
 
   #updateDead(z, dt, player) {
     z.deadT += dt;
+    if (z.cfg.boss) { if (z.deadT > 120 && z.root.visible && Math.hypot(player.x - z.pos.x, player.z - z.pos.z) > 30) z.root.visible = false; return; }
     if (z.pooled) {   // siege zombies: lie there, then vanish until the next siege
       if (z.deadT > 40 && z.root.visible) z.root.visible = false;
       if (!z.fly) return;
@@ -841,8 +943,9 @@ export class ZombieManager {
 
   #syncAnimSpeed(z) {
     const a = z.actions[z.anim]; if (!a) return;
-    if (z.anim === 'Run') a.setEffectiveTimeScale(THREE.MathUtils.clamp(z.speed / RUN_REF, 0.6, z.cfg.runClamp));
-    else if (z.anim === 'Shamble') a.setEffectiveTimeScale(THREE.MathUtils.clamp(z.speed / SHAMBLE_REF, 0.5, 1.5) * (z.speed > 0 ? 1 : 0.3));
+    const sz = z.cfg.size ?? 1;   // v1.6: a bigger rig takes longer strides
+    if (z.anim === 'Run') a.setEffectiveTimeScale(THREE.MathUtils.clamp(z.speed / (RUN_REF * sz), 0.6, z.cfg.runClamp));
+    else if (z.anim === 'Shamble') a.setEffectiveTimeScale(THREE.MathUtils.clamp(z.speed / (SHAMBLE_REF * sz), 0.5, 1.5) * (z.speed > 0 ? 1 : 0.3));
   }
 
   // ------------------------------------------------------------------- movement
@@ -895,8 +998,9 @@ export class ZombieManager {
     const before = _w.copy(z.pos);
     const bx = before.x, bz = before.z;
     if (z.speed > 0) {
-      z.pos.x += Math.sin(z.yaw) * z.speed * dt;
-      z.pos.z += Math.cos(z.yaw) * z.speed * dt;
+      const sp = z.speed * (z.slowMul ?? 1);                       // v1.6: wading through spikes
+      z.pos.x += Math.sin(z.yaw) * sp * dt;
+      z.pos.z += Math.cos(z.yaw) * sp * dt;
     }
     if (z.stair && this.nav) {                            // v1.5: on the stairs – no wall snagging, smooth walk height
       const y = this.nav.stairAssist(z.pos, z.stair, dt);
@@ -928,6 +1032,11 @@ export class ZombieManager {
     }
     if ((z.state === STATE.IDLE || z.state === STATE.INVESTIGATE) && !z.banging) this.#syncAnim(z, 0.35);
     if (z.anim === 'Shamble') this.#syncAnimSpeed(z);
+    if (z.cfg.boss) {                                               // v1.6: ground-shaking footsteps every stride
+      z.stepAcc = (z.stepAcc ?? 0) + moved;
+      const stride = z.speed > 3 ? 1.9 : 1.35;
+      if (z.stepAcc >= stride) { z.stepAcc = 0; this.onHeavyStep?.(z); }
+    }
     this.#place(z, z.pos);
   }
 
@@ -940,7 +1049,7 @@ export class ZombieManager {
 
   /** Same oriented-box push-out as the player controller, using its collider list. */
   #resolve(z) {
-    const p = z.pos, r = CFG.radius, feet = p.y, head = p.y + 1.7;
+    const p = z.pos, r = z.cfg?.radius ?? CFG.radius, feet = p.y, head = p.y + 1.7;
     for (const c of this.controller.colliders) {
       if (c.ramp || c.off) continue;
       if (Math.abs(p.x - c.cx) > c.reach + r || Math.abs(p.z - c.cz) > c.reach + r) continue;
@@ -982,7 +1091,7 @@ export class ZombieManager {
     for (let i = 0; i < live.length; i++) {
       const a = live[i];
       for (let j = i + 1; j < live.length; j++) {
-        const b = live[j], dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, d = Math.hypot(dx, dz), min = CFG.radius * 2;
+        const b = live[j], dx = b.pos.x - a.pos.x, dz = b.pos.z - a.pos.z, d = Math.hypot(dx, dz), min = (a.cfg.radius ?? CFG.radius) + (b.cfg.radius ?? CFG.radius);
         if (d > 0.0001 && d < min && Math.abs(b.pos.y - a.pos.y) < 1.2) {
           const k = (min - d) / d / 2, s = a.stair ?? b.stair;
           if (s) {   // v1.5.1: on a staircase – push only along the flight (they file up), and gently
@@ -991,7 +1100,7 @@ export class ZombieManager {
           } else { a.pos.x -= dx * k; a.pos.z -= dz * k; b.pos.x += dx * k; b.pos.z += dz * k; }
         }
       }
-      const dx = player.x - a.pos.x, dz = player.z - a.pos.z, d = Math.hypot(dx, dz), min = CFG.radius + this.controller.radius;
+      const dx = player.x - a.pos.x, dz = player.z - a.pos.z, d = Math.hypot(dx, dz), min = (a.cfg.radius ?? CFG.radius) + this.controller.radius;
       if (d > 0.0001 && d < min && Math.abs(player.y - a.pos.y) < 1.2) {
         const k = (min - d) / d;
         a.pos.x -= dx * k * 0.6; a.pos.z -= dz * k * 0.6;

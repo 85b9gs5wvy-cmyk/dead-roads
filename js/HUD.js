@@ -299,7 +299,8 @@ export class HUD {
     if (!main) { this.el.prompt.classList.remove('show'); this.promptKind = null; return; }
     this.promptKind = kind === undefined ? (/kbd>E</.test(main) ? 'interact' : null) : kind;
     if (this.touch) {   // phrase the prompt for the on-screen buttons
-      const tx = (h) => h.replace(/<kbd>Shift<\/kbd>\+<kbd>E<\/kbd>/g, '<kbd>Fast</kbd>').replace(/<kbd>E<\/kbd> hold/g, 'Hold <kbd>Search</kbd>')
+      const fastWord = kind === 'reinforce' ? 'Fix' : 'Fast';   // v1.6: the Fast button reads "Fix" at the safehouse door
+      const tx = (h) => h.replace(/<kbd>Shift<\/kbd>\+<kbd>E<\/kbd>/g, `<kbd>${fastWord}</kbd>`).replace(/<kbd>E<\/kbd> hold/g, 'Hold <kbd>Search</kbd>')
         .replace(/<kbd>E<\/kbd>/g, '<kbd>Use</kbd>').replace(/also <kbd>Tab<\/kbd>/g, 'also the menu button').replace(/release E/g, 'let go');
       main = tx(main); sub = tx(sub);
     }
@@ -393,6 +394,24 @@ export class HUD {
         <div class="pips">${[1, 2, 3].map((k) => `<i class="${k <= lvl ? 'on' : ''}"></i>`).join('')}</div>
         <div class="td">${f.effects[lvl]}</div>${lvl < 3 ? `<div class="td">Next: ${f.effects[lvl + 1]}</div>` : ''}</div>`;
     }).join('');
+    // v1.6: fortifications (FortificationSystem.menuModel)
+    const F = m.fort, fbtn = (act, label, ok, why = '') => `<button class="p3-btn" data-fort="${act}" ${ok ? '' : 'disabled'} title="${why}">${label}</button>`;
+    const fortHtml = !F ? '' : (() => {
+      const away = F.atBase ? '' : 'Only at the safehouse Workshop', mats = F.materials;
+      const card = (nm, tr, btns, td) => `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">${nm}</div><div class="tr">${tr}</div></div><span class="p6-btns">${btns}</span></div>${td ? `<div class="td">${td}</div>` : ''}</div>`;
+      return `<h4>Fortifications</h4>
+        ${card('Front door', `${F.door.name} · tier ${F.door.tier}/3`, F.door.next ? fbtn('door', `${F.door.next} · ${F.door.cost} mats`, F.atBase && mats >= F.door.cost, away) : '<span class="tr">Maxed</span>',
+          `${F.door.desc} · also <kbd>Shift</kbd>+<kbd>E</kbd> at the door`)}
+        ${card('Windows (8)', `${F.windows.name}${F.windows.damaged ? ` · <span class="warn">${F.windows.damaged} damaged</span>` : ''}`,
+          (F.windows.next ? fbtn('windows', `${F.windows.next} · ${F.windows.cost} mats`, F.atBase && mats >= F.windows.cost, away) : '') + (F.windows.damaged ? fbtn('repairWindows', `Repair · ${F.windows.repairCost} mats`, F.atBase && mats >= F.windows.repairCost, away) : '') || '<span class="tr">Maxed</span>',
+          'During a siege part of the horde claws at the weakest windows and climbs in when they break · <kbd>E</kbd> at a window works too')}
+        ${card('Spike barricades', `${F.spikes.built}/${F.spikes.total} up · ${F.spikes.metal} metal`,
+          (F.spikes.canBuild ? fbtn('spikes', `Build · ${F.spikes.buildCost} mats`, F.atBase && mats >= F.spikes.buildCost, away) : '') + (F.spikes.canMetal ? fbtn('spikesMetal', `Metal · ${F.spikes.metalCost} mats`, F.atBase && mats >= F.spikes.metalCost, away) : '') || '<span class="tr">All metal</span>',
+          'Zombies wading through are slowed and bleed · the stakes wear down · a Juggernaut smashes straight through')}
+        ${card('Watchtower', F.tower.built ? `On watch: ${F.tower.guard ?? '<span class="warn">nobody</span>'}` : 'Not built',
+          F.tower.built ? fbtn('guard', F.tower.guard ? 'Change guard' : 'Post a guard', F.tower.candidates > 0, F.tower.candidates ? '' : 'Nobody is resting at the safehouse') : fbtn('tower', `Build · ${F.tower.cost} mats`, F.atBase && mats >= F.tower.cost, away),
+          'A survivor posted up top shoots anything coming at the house out to 32 m — sieges included')}`;
+    })();
     const short = m.resources.food < m.forecast.food || m.resources.materials < m.forecast.materials;
     this.menuEl.innerHTML = `<div class="p3-panel">
       <h2>Community &amp; Base <small>Day ${m.day} · ${m.atBase ? 'at the safehouse' : 'away from the safehouse'}</small></h2>
@@ -403,6 +422,7 @@ export class HUD {
       <div><h4>Stockpile</h4>
         <div class="p3-stock"><div>Food<b>${m.resources.food}</b></div><div>Meds<b>${m.resources.meds}</b></div><div>Materials<b>${m.resources.materials}</b></div><div>Crowbar<b>${Math.round(m.durability)}%</b></div></div>
         <h4>Facilities</h4>${facs}
+        ${fortHtml}
         ${m.crafts ? `<h4>Workshop · crafting</h4>${Object.entries(m.crafts).map(([id, c]) => { const ok = m.canCraft(id), cost = m.craftCost(id), have = m.inventory?.[id] ?? 0;
           return `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">${c.name}</div><div class="tr">Carrying ${have}</div></div>
           <button class="p3-btn" data-craft="${id}" ${ok.ok ? '' : 'disabled'} title="${ok.why ?? ''}">Craft · ${Object.entries(cost).map(([k, n]) => `${n} ${k === 'materials' ? 'mats' : k}`).join(' + ')}</button></div>
@@ -416,6 +436,7 @@ export class HUD {
     this.menuEl.querySelectorAll('[data-switch]').forEach((b) => b.addEventListener('click', () => h.onSwitch(+b.dataset.switch)));
     this.menuEl.querySelectorAll('[data-up]').forEach((b) => b.addEventListener('click', () => h.onUpgrade(b.dataset.up)));
     this.menuEl.querySelectorAll('[data-craft]').forEach((b) => b.addEventListener('click', () => h.onCraft?.(b.dataset.craft)));
+    this.menuEl.querySelectorAll('[data-fort]').forEach((b) => b.addEventListener('click', () => h.onFort?.(b.dataset.fort)));   // v1.6
     this.menuEl.querySelectorAll('[data-enlist]').forEach((b) => b.addEventListener('click', () => h.onEnlist?.(+b.dataset.enlist)));
     this.menuEl.querySelectorAll('[data-dismiss]').forEach((b) => b.addEventListener('click', () => h.onDismiss?.()));
     this.menuEl.querySelector('[data-close]').addEventListener('click', () => h.onClose());

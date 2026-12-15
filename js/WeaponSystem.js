@@ -41,6 +41,8 @@ export class WeaponSystem {
     this.damage = 34;
     this.range = 2.2;
     this.busy = () => false;            // ScavengeSystem hooks this to block swings while searching
+    this.takedownTarget = null;         // v1.6: set every frame by main.js while crouched behind an unaware zombie
+    this.onTakedown = null;             // v1.6: (zombie) => void
     // Phase 3
     this.damageMul = 1;                 // traits + Workshop level (set by BaseManager/CommunityManager)
     this.wearPerHit = 1.6;              // durability lost per zombie hit (Mechanic halves it)
@@ -392,7 +394,8 @@ export class WeaponSystem {
     c._sinceSprint = 0;                 // delay regen like sprinting does
     if (c.stamina <= 0) c.exhausted = true;
     this.state = 'swing'; this.phase = 0; this.phaseT = 0; this.didHit = false;
-    this.onSwing?.();
+    this._td = this.takedownTarget;     // v1.6: this swing is a silent takedown
+    if (!this._td) this.onSwing?.();
     return true;
   }
 
@@ -459,6 +462,19 @@ export class WeaponSystem {
     this._ray.set(this._org, this._dir); this._ray.far = this.range;
 
     // 1) precise ray against zombie body parts and world props
+    // v1.6 silent takedown: crowbar to the base of the skull – no NoiseEvent, nobody else wakes
+    const td = this._td; this._td = null;
+    if (td && td.state !== 'Dead' && Math.hypot(td.pos.x - this._org.x, td.pos.z - this._org.z) < 2.4) {
+      const flat = this._tmp.set(td.pos.x - this._org.x, 0, td.pos.z - this._org.z).normalize();
+      const point = new THREE.Vector3(td.pos.x, td.pos.y + 1.5 * td.variant, td.pos.z);
+      if (this.zombies.takedown(td, flat.clone())) {
+        this.particles.bloodBurst(point, flat, 12);
+        this.hitStop = 0.12; this.addShake(0.25);
+        if (this.game.weaponDurability !== undefined) this.game.weaponDurability = Math.max(0, this.game.weaponDurability - this.wearPerHit * 0.5);
+        this.onTakedown?.(td);
+        return;
+      }
+    }
     const zHits = this._ray.intersectObjects(this.zombies.hitMeshes(), false);
     const wHits = this.world.length ? this._ray.intersectObjects(this.world, true) : [];
     const zh = zHits[0], wh = wHits[0];

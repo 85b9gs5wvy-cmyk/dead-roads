@@ -62,10 +62,10 @@ export class CheatMenu {
         <div class="row"><button class="b" data-act="addAll">+10 all resources</button><button class="b" data-act="refuel">Refill truck fuel</button></div>
         <div class="row"><button class="b" data-act="killNearby">Kill nearby zombies</button><button class="b" data-act="siege">Trigger base siege</button></div>
         <div class="row"><button class="b" data-act="radio">Trigger radio call</button><button class="b" data-act="repairTruck">Repair truck</button></div>
-        <div class="row"><button class="b" data-act="giveGear">Give shotgun &amp; throwables</button></div>
+        <div class="row"><button class="b" data-act="giveGear">Give shotgun &amp; throwables</button><button class="b" data-act="maxFort" title="v1.6 – armoured door, steel window shutters, 10 metal spike barricades, watchtower + guard">Max Base Fortifications</button></div>
         <div class="lbl">Teleport</div>
         <div class="row"><button class="b" data-tp="safehouse">Safehouse</button><button class="b" data-tp="outpost">Outpost</button><button class="b" data-tp="gas">Gas station</button></div>
-        <div class="row"><button class="b" data-tp="heart">Next Plague Heart</button></div>
+        <div class="row"><button class="b" data-tp="heart">Next Plague Heart</button><button class="b" data-tp="boss" title="v1.6 – each press: 12 m from the next living Juggernaut, facing it">Teleport to Juggernaut ▸</button></div>
         <div class="lbl">Teleport to enterable building</div>
         <div class="row"><button class="b" data-tp="enter:next" title="Each press: the next one – safehouse, market, clinic, garage, gas station, house, Miller Building">Next enterable building ▸</button></div>
         <div class="row"><button class="b" data-tp="tower:next" title="v1.4 – each press: office tower lobby → its rooftop → apartment tower lobby → its rooftop (the lift gets power)">Teleport to High-Rise / Rooftop ▸</button></div>
