@@ -240,6 +240,12 @@ export class MapSystem {
       g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 1.5 * s;
       const r = 6 * s;
       if (p.kind === 'home') { g.beginPath(); g.moveTo(x, y - r * 1.2); g.lineTo(x + r, y - r * 0.2); g.lineTo(x + r, y + r); g.lineTo(x - r, y + r); g.lineTo(x - r, y - r * 0.2); g.closePath(); g.fill(); g.stroke(); }
+      else if (p.kind === 'house') {   // v1.7: suburban house – a small roofed glyph, no label (the street name is shown once)
+        const q = r * 0.6;
+        g.fillStyle = '#c9b48c'; g.beginPath(); g.moveTo(x, y - q * 1.3); g.lineTo(x + q, y - q * 0.3); g.lineTo(x + q, y + q); g.lineTo(x - q, y + q); g.lineTo(x - q, y - q * 0.3); g.closePath(); g.fill(); g.stroke();
+        continue;
+      }
+      else if (p.kind === 'area') { label(p.name, x, y, 'rgba(210,225,190,.75)'); continue; }   // v1.7: neighbourhood names
       else if (p.kind === 'enter') {   // v1.2: a doorway icon – you can go inside
         g.fillStyle = '#b98c52'; g.fillRect(x - r, y - r, r * 2, r * 2); g.strokeRect(x - r, y - r, r * 2, r * 2);
         g.fillStyle = '#1c1712'; g.fillRect(x - r * 0.38, y - r * 0.35, r * 0.76, r * 1.35);

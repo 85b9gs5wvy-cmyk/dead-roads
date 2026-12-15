@@ -155,10 +155,69 @@ export class CityProps {
       for (const c of cs) this.#collider(c.x, 0.8, c.z, 5.1, 1.6, 2.05, c.ry);
     }
 
+    // ---- v1.7 suburban yards: picket fences, hedges, driveways, front walks, mailboxes -------------------
+    this.#suburbs(add);
+
     // ---- district boundary (invisible walls behind the barricades) ---------------------------------
     for (const w of CITY.boundaryWalls()) this.#collider((w.x0 + w.x1) / 2, 4, (w.z0 + w.z1) / 2, w.x1 - w.x0, 8, w.z1 - w.z0);
     if (this.shadowSplit) for (const im of this.cullables) { const tw = makeShadowTwin(im); if (tw) this.scene.add(tw); }
     return this;
+  }
+
+  /**
+   * v1.7: three InstancedMeshes for every suburban yard (wood: posts / rails / pickets / mailbox posts, hedge, concrete:
+   * driveways, walks, mailboxes). Back yards get a picket fence on three sides with a gate gap by the driveway; the front
+   * yard a hedge either side of the walk. One box collider per fence run / hedge / mailbox.
+   */
+  #suburbs(add) {
+    const wood = [], hedge = [], slab = [], wc = [], hc = [], sc = [];
+    const W = (x, y, z, sx, sy, sz, ry = 0, k = 0) => { wood.push(mat4(x, y, z, ry, sx, sy, sz)); wc.push([0.92 - k * 0.05, 0.9 - k * 0.05, 0.86 - k * 0.05]); };
+    const fenceRun = (ax, az, bx, bz) => {   // posts every 2 m, two rails, pickets every 0.25 m
+      const L = Math.hypot(bx - ax, bz - az); if (L < 0.3) return;
+      const ry = Math.atan2(-(bz - az), bx - ax), ux = (bx - ax) / L, uz = (bz - az) / L;
+      for (let t = 0; t <= L + 0.01; t += Math.min(2, L)) W(ax + ux * t, 0.6, az + uz * t, 0.1, 1.2, 0.1, ry, 1);
+      for (const y of [0.35, 0.9]) W((ax + bx) / 2, y, (az + bz) / 2, L, 0.07, 0.04, ry, 2);
+      for (let t = 0.12; t < L - 0.05; t += 0.25) W(ax + ux * t, 0.55, az + uz * t, 0.08, 1.0 + (Math.round(t * 4) % 2) * 0.06, 0.025, ry, 0);
+      this.#collider((ax + bx) / 2, 0.6, (az + bz) / 2, L, 1.2, 0.14, ry);
+    };
+    for (const h of CITY.HOUSES) {
+      const north = h.ry !== 0, back = north ? h.z + 10 : h.z - 10, far = north ? h.yard.z1 : h.yard.z0;
+      const gateLeft = h.drive.x < h.x;                       // gate on the driveway side, at the house end
+      const sx0 = h.yard.x0, sx1 = h.yard.x1, gz = back + (north ? 1.3 : -1.3);
+      fenceRun(sx0, far, sx1, far);                           // back line
+      fenceRun(sx0, gateLeft ? gz : back, sx0, far);          // left side
+      fenceRun(sx1, gateLeft ? back : gz, sx1, far);          // right side
+      fenceRun(h.x - 6, back, sx0, back); fenceRun(h.x + 6, back, sx1, back);   // short returns to the house corners
+      // driveway + front walk (thin concrete slabs just above the lot)
+      const d = h.drive, dl = d.z1 - d.z0;
+      slab.push(mat4(d.x, 0.035, (d.z0 + d.z1) / 2, 0, 2.8, 0.07, dl)); sc.push([0.62, 0.6, 0.57]);
+      slab.push(mat4(h.walk.x, 0.03, (h.walk.z0 + h.walk.z1) / 2, 0, 1.2, 0.06, h.walk.z1 - h.walk.z0)); sc.push([0.66, 0.64, 0.6]);
+      // hedges either side of the walk, 0.8 m behind the sidewalk
+      const hz = h.sidewalk + (north ? 0.9 : -0.9);
+      for (const [a, b] of [[h.x - 6, h.walk.x - 0.9], [h.walk.x + 0.9, h.x + 6]]) {
+        if (b - a < 0.5) continue;
+        hedge.push(mat4((a + b) / 2, 0.5, hz, 0, b - a, 1.0, 0.8)); hc.push([0.75 + (h.x % 3) * 0.05, 0.9, 0.7]);
+        this.#collider((a + b) / 2, 0.5, hz, b - a, 1.0, 0.8, 0);
+      }
+      // mailbox at the curb beside the driveway
+      const mx = d.x + (d.x < h.x ? -1.9 : 1.9), mz = h.sidewalk + (north ? 0.35 : -0.35);
+      W(mx, 0.55, mz, 0.09, 1.1, 0.09, 0, 1);
+      slab.push(mat4(mx, 1.18, mz, 0, 0.24, 0.26, 0.48)); sc.push(h.tint.map((v) => v * 0.45));
+      this.#collider(mx, 0.6, mz, 0.3, 1.3, 0.5, 0);
+    }
+    const mk = (list, cols, geo, mat, name, cast) => {
+      if (!list.length) return;
+      const im = new THREE.InstancedMesh(geo, mat, list.length);
+      list.forEach((m, i) => { im.setMatrixAt(i, m); im.setColorAt(i, new THREE.Color(...cols[i])); });
+      im.instanceMatrix.needsUpdate = true; im.instanceColor.needsUpdate = true; im.computeBoundingSphere();
+      im.castShadow = cast; im.receiveShadow = true; im.name = `${name}_NoCol`; im.frustumCulled = false;
+      im.userData.cull = { mats: list, origins: list.map((m) => new THREE.Vector3().setFromMatrixPosition(m)), colors: cols.map((c) => new THREE.Color(...c)) };
+      add([im]);
+    };
+    const box = new THREE.BoxGeometry(1, 1, 1);
+    mk(wood, wc, box, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.85, name: 'PicketWood' }), 'SuburbFence', this.propShadow);
+    mk(hedge, hc, new THREE.BoxGeometry(1, 1, 1, 3, 2, 1), new THREE.MeshStandardMaterial({ color: 0x3f5a2c, roughness: 0.95, name: 'Hedge' }), 'SuburbHedge', this.propShadow);
+    mk(slab, sc, box, new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9, name: 'SuburbConcrete' }), 'SuburbSlab', false);
   }
 
   /** v1.5.6: hide prop instances past the render-distance slider (colliders stay). */

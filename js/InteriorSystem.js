@@ -143,6 +143,19 @@ export const INTERIOR_SPECS = {
     roofSpot: { x: 0.0, z: -8.6, f: 2 },
   },
   // ---- v1.5: the downtown Police Precinct (tools/build_models_v15.py) – front door + the armory's steel door
+  // v1.7: suburban_house.glb (one shared spec – main.js registers a copy per house id with its street name)
+  suburban: {
+    name: 'Suburban House', suburb: true,
+    inner: { x0: -5.84, x1: 5.84, z0: -9.84, z1: -0.16 },
+    roof: { x0: -6.45, x1: 6.45, z0: -10.45, z1: 0.45, y: 3.0 },
+    door: { hp: 50, c: [2.0, 0], n: [0, 1], w: 1.0 },
+    portals: [{ c: [2.0, 0], n: [0, 1] }, { c: [-3.0, -4.4], n: [0, 1] }, { c: [3.0, -4.4], n: [0, 1] }],
+    light: null,
+    sleepers: [{ x: 3.0, z: -6.6, yaw: -Math.PI / 2 }],
+    walker: { x: -1.0, z: -2.2 },
+    crates: [{ x: -0.9, z: -5.3, ry: 0.2 }],
+    teleport: { x: 2.0, z: 2.6 },
+  },
   precinct: {
     name: 'Police Precinct',
     inner: { x0: -8.72, x1: 8.72, z0: -13.72, z1: -0.28 },

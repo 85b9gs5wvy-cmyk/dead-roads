@@ -16,21 +16,32 @@ export const CURB = 0.15, ROAD_LIFT = 0.03, SIDEWALK = 3;
 export const DISTRICT = { x0: -45, x1: 45, z0: -206, z1: 62 };          // the original v1.1 district (south)
 // v1.4: the dense downtown core north of the district (towers, three avenues, three cross streets)
 export const DOWNTOWN = { x0: -82, x1: 82, z0: 62, z1: 250 };
-export const ZONES = [DISTRICT, DOWNTOWN];                                 // the playable city = union of these
-export const BOUNDS = { x0: -82, x1: 82, z0: -206, z1: 250 };             // bounding box of the union
+// v1.7 residential neighbourhoods off the district's west (1st Street) and east (Mill Street) ends
+export const WEST_SUBURB = { name: 'Maple Heights', x0: -130, x1: -45, z0: -42, z1: 42 };
+export const EAST_SUBURB = { name: 'Elm Park', x0: 45, x1: 130, z0: -172, z1: -92 };
+export const ZONES = [DISTRICT, DOWNTOWN, WEST_SUBURB, EAST_SUBURB];       // the playable city = union of these
+export const BOUNDS = { x0: -130, x1: 130, z0: -206, z1: 250 };           // bounding box of the union (v1.7: suburbs)
 export const AVENUE = { name: 'Main Avenue', x0: -7.2, x1: 7.2, z0: -206, z1: 250 };
 export const AVENUES = [
   AVENUE,
   { name: 'West Avenue', x0: -65, x1: -55, z0: 65.5, z1: 250, lanes: 2 },
   { name: 'East Avenue', x0: 55, x1: 65, z0: 65.5, z1: 250, lanes: 2 },
+  // v1.7 residential cross lanes (2 lanes, north–south)
+  { name: 'Oak Lane', x0: -92, x1: -86, z0: -42, z1: 42, lanes: 2, suburb: true },
+  { name: 'Birch Lane', x0: 86, x1: 92, z0: -172, z1: -92, lanes: 2, suburb: true },
 ];
+const DT_AVENUES = AVENUES.slice(0, 3);   // v1.7: the downtown dressing loops keep to the original three
 export const STREETS = [
   { name: '1st Street', z: 6, half: 4.5, x0: -45, x1: 45 },
   { name: 'Mill Street', z: -132, half: 4.5, x0: -45, x1: 45 },
   { name: 'Center Street', z: 70, half: 4.5, x0: -82, x1: 82 },
   { name: 'Union Street', z: 140, half: 4.5, x0: -82, x1: 82 },
   { name: 'Harbor Street', z: 210, half: 4.5, x0: -82, x1: 82 },
+  // v1.7: 1st Street runs on west into Maple Heights as Maple Street, Mill Street east into Elm Park as Elm Street
+  { name: 'Maple Street', z: 6, half: 4.5, x0: -130, x1: -45, suburb: true },
+  { name: 'Elm Street', z: -132, half: 4.5, x0: 45, x1: 130, suburb: true },
 ];
+const DT_STREETS = STREETS.slice(2, 5);   // Center, Union, Harbor
 const STREET_SW = STREETS.map((s) => ({ z0: s.z - s.half - SIDEWALK, z1: s.z + s.half + SIDEWALK }));   // street + its sidewalks
 /** downtown block bands between the cross streets (z ranges where buildings stand) */
 export const DT_BANDS = [[77.5, 132.5], [147.5, 202.5], [217.5, 247]];
@@ -88,6 +99,29 @@ export const ENTERABLE = {
   // v1.5: single-storey station, 18 m along Main Avenue, a 1 m plaza in front (front wall at x = 11.2, facing −x)
   precinct:       { model: 'police_station', name: 'Police Precinct', x: 11.2, z: 159.75, ry: -Math.PI / 2 },
 };
+
+/**
+ * v1.7 suburban houses (suburban_house.glb): origin = middle of the front wall at ground level, front = local +Z.
+ * North of their street ry = π (front faces −z), south ry = 0. drive = the driveway strip { x, z0, z1 } (2.8 m wide),
+ * tint = siding colour, yard = back-yard fence rectangle.
+ */
+const H_ = (id, x, z, ry, driveX, street, tint) => {
+  const front = z, back = ry === 0 ? z - 10 : z + 10, sw = ry === 0 ? z + 4 : z - 4;   // sidewalk edge is 4 m in front
+  const edge = street.z0 !== undefined ? null : null;
+  return { id, x, z, ry, street: street.name, tint,
+    drive: { x: driveX, z0: Math.min(sw, ry === 0 ? back + 2.5 : back - 2.5), z1: Math.max(sw, ry === 0 ? back + 2.5 : back - 2.5) },
+    yard: { x0: x - 7, x1: x + 7, z0: Math.min(back, ry === 0 ? back - 13 : back + 13), z1: Math.max(back, ry === 0 ? back - 13 : back + 13) },
+    walk: { x: x + (ry === 0 ? 2 : -2), z0: Math.min(front, sw), z1: Math.max(front, sw) }, sidewalk: sw };
+};
+const MAPLE = { name: 'Maple Street' }, ELM = { name: 'Elm Street' };
+export const HOUSES = [
+  H_('suburb1', -57, 17.5, Math.PI, -49, MAPLE, [0.78, 0.86, 0.95]), H_('suburb2', -74, 17.5, Math.PI, -66, MAPLE, [0.95, 0.9, 0.72]),
+  H_('suburb3', -104, 17.5, Math.PI, -112, MAPLE, [0.86, 0.95, 0.84]), H_('suburb4', -62, -5.5, 0, -52, MAPLE, [1.0, 0.84, 0.8]),
+  H_('suburb5', -110, -5.5, 0, -100, MAPLE, [0.9, 0.9, 0.92]),
+  H_('suburb6', 60, -120.5, Math.PI, 50, ELM, [0.95, 0.88, 0.8]), H_('suburb7', 74, -120.5, Math.PI, 81.5, ELM, [0.8, 0.9, 0.86]),
+  H_('suburb8', 108, -120.5, Math.PI, 117, ELM, [0.92, 0.8, 0.86]), H_('suburb9', 66, -143.5, 0, 56, ELM, [0.84, 0.88, 1.0]),
+];
+for (const h of HOUSES) ENTERABLE[h.id] = { model: 'suburban_house', name: `${h.street} house`, x: h.x, z: h.z, ry: h.ry, suburb: true };
 
 /** v1.5: the three drivable police cruisers (VehicleSystem yaw: nose = (cos yaw, −sin yaw)) */
 export const CRUISERS = [
@@ -304,15 +338,27 @@ export function streetlightSpots() {
     out.push({ x: xs * x, z: s.z + zs * (s.half + 0.6), facingZ: -zs });
   }
   // v1.4 downtown: every avenue north of z 62, every downtown street
-  for (const A of AVENUES) for (let z = 84; z < A.z1 - 3; z += 22) for (const side of [-1, 1]) {
+  for (const A of DT_AVENUES) for (let z = 84; z < A.z1 - 3; z += 22) for (const side of [-1, 1]) {
     const zz = z + (side > 0 ? 11 : 0);
     if (zz < A.z0 + 12 || zz > A.z1 - 3 || nearStreet(zz, 1)) continue;
     out.push({ x: side < 0 ? A.x0 - 0.6 : A.x1 + 0.6, z: zz, facing: -side });
   }
-  for (const s of STREETS.slice(2)) for (const x0 of [17, 39, 76]) for (const xs of [-1, 1]) for (const zs of [-1, 1]) {
+  for (const s of DT_STREETS) for (const x0 of [17, 39, 76]) for (const xs of [-1, 1]) for (const zs of [-1, 1]) {
     const x = xs * (x0 + (zs > 0 ? 3 : 0));
     if (nearAvenue(x, 1) || ALLEYS.some((a) => a.z1 - a.z0 > 100 && x > a.x0 - 1 && x < a.x1 + 1)) continue;
     out.push({ x, z: s.z + zs * (s.half + 0.6), facingZ: -zs });
+  }
+  // v1.7 suburbs: a lamp every ~24 m, alternating sides, clear of driveways and the cross lanes
+  const drives = HOUSES.map((h) => h.drive.x);
+  for (const s of STREETS.filter((q) => q.suburb)) for (let x = s.x0 + 9, k = 0; x < s.x1 - 6; x += 24, k++) {
+    const zs = k % 2 ? 1 : -1;
+    if (nearAvenue(x, 2) || drives.some((d) => Math.abs(d - x) < 3)) continue;
+    out.push({ x, z: s.z + zs * (s.half + 0.6), facingZ: -zs });
+  }
+  for (const A of AVENUES.filter((q) => q.suburb)) for (let z = A.z0 + 10, k = 0; z < A.z1 - 6; z += 24, k++) {
+    if (nearStreet(z, 2)) continue;
+    const side = k % 2 ? 1 : -1;
+    out.push({ x: side < 0 ? A.x0 - 0.6 : A.x1 + 0.6, z, facing: -side });
   }
   return out;
 }
@@ -347,7 +393,7 @@ export function streetlightStates() {
 export function trafficLightSpots() {
   const out = [];
   for (const s of STREETS.slice(0, 2)) for (const xs of [-1, 1]) for (const zs of [-1, 1]) out.push({ x: xs * (AVENUE.x1 + 0.9), z: s.z + zs * (s.half + 0.9), xs, zs });
-  for (const s of STREETS.slice(2)) for (const A of AVENUES) for (const xs of [-1, 1]) for (const zs of [-1, 1]) {
+  for (const s of DT_STREETS) for (const A of DT_AVENUES) for (const xs of [-1, 1]) for (const zs of [-1, 1]) {
     if (A !== AVENUE && zs < 0 && xs > 0) continue;   // T-junctions: three corners
     out.push({ x: xs < 0 ? A.x0 - 0.9 : A.x1 + 0.9, z: s.z + zs * (s.half + 0.9), xs, zs, w: A.x1 - A.x0 });
   }
@@ -365,7 +411,13 @@ export function barricadeSpots() {
   const lineZ = (z0, z1, x, jitter = 0.15) => { for (let z = z0 + 1.5; z <= z1 - 1.4; z += 3.05) out.push({ x: x + (rnd() - 0.5) * jitter, z, ry: Math.PI / 2 + (rnd() - 0.5) * 0.08 }); };
   lineX(AVENUE.x0 - SIDEWALK, AVENUE.x1 + SIDEWALK, AVENUE.z1 - 1.2);          // north end of Main Avenue (v1.4: downtown edge)
   lineX(AVENUE.x0 - SIDEWALK, AVENUE.x1 + SIDEWALK, AVENUE.z0 + 1.2);          // south end
-  for (const s of STREETS.slice(0, 2)) for (const xs of [-1, 1]) lineZ(s.z - s.half - SIDEWALK, s.z + s.half + SIDEWALK, xs * (DISTRICT.x1 - 1.2));   // street ends
+  for (const s of STREETS.slice(0, 2)) for (const xs of [-1, 1]) {   // street ends (v1.7: 1st Street west / Mill Street east now open onto the suburbs)
+    if ((s.name === '1st Street' && xs < 0) || (s.name === 'Mill Street' && xs > 0)) continue;
+    lineZ(s.z - s.half - SIDEWALK, s.z + s.half + SIDEWALK, xs * (DISTRICT.x1 - 1.2));
+  }
+  // v1.7: the suburbs' own dead ends
+  for (const s of STREETS.filter((q) => q.suburb)) lineZ(s.z - s.half - SIDEWALK, s.z + s.half + SIDEWALK, s.x0 < 0 ? s.x0 + 1.2 : s.x1 - 1.2);
+  for (const A of AVENUES.filter((q) => q.suburb)) { lineX(A.x0 - SIDEWALK, A.x1 + SIDEWALK, A.z1 - 1.2); lineX(A.x0 - SIDEWALK, A.x1 + SIDEWALK, A.z0 + 1.2); }
   for (const a of ALLEYS.filter((q) => q.name === 'West Alley' || q.name === 'East Alley')) { lineX(a.x0, a.x1, a.z1 - 1.2); lineX(a.x0, a.x1, a.z0 + 1.2); }
   lineZ(-74, -70, DISTRICT.x1 - 1.2);                                             // depot lane
   lineZ(LOTS.gasHeart.z0, LOTS.gasHeart.z1, LOTS.gasHeart.x0 + 0.4);              // behind the gas-station heart
@@ -375,15 +427,15 @@ export function barricadeSpots() {
   // the depot gate: barriers along the sidewalk with an opening in the middle
   lineZ(LOTS.depot.z0, -76, LOTS.depot.x0 + 0.5, 0.05); lineZ(-66, LOTS.depot.z1, LOTS.depot.x0 + 0.5, 0.05);
   // v1.4 downtown: side avenues' north ends, the Harbor Lane dead ends
-  for (const A of AVENUES.slice(1)) lineX(A.x0 - SIDEWALK, A.x1 + SIDEWALK, A.z1 - 1.2);
-  for (const s of STREETS.slice(2)) for (const xs of [-1, 1]) lineZ(s.z - s.half - SIDEWALK, s.z + s.half + SIDEWALK, xs < 0 ? s.x0 + 1.2 : s.x1 - 1.2);
+  for (const A of DT_AVENUES.slice(1)) lineX(A.x0 - SIDEWALK, A.x1 + SIDEWALK, A.z1 - 1.2);
+  for (const s of DT_STREETS) for (const xs of [-1, 1]) lineZ(s.z - s.half - SIDEWALK, s.z + s.half + SIDEWALK, xs < 0 ? s.x0 + 1.2 : s.x1 - 1.2);
   return out;
 }
 
 /** cone + sawhorse dressing near the barricades and the depot gate */
 export function coneSpots() {
   return [[-5.5, 243.5], [-2, 244.2], [3.5, 243.8], [6.2, 243], [-4.5, -201.5], [0.5, -202.2], [5.2, -201.8],
-    [41.5, 3], [41.2, 9.5], [-41.4, 2.6], [-41.8, 9.8], [41.5, -135], [-41.6, -129], [11.6, -77.5], [11.4, -64.6], [12.6, -78.4],
+    [41.5, 3], [41.2, 9.5], [-41.6, -129], [-127.4, 2.4], [127.2, -128.6],   // v1.7: the old 1st St west / Mill St east ends are open [11.6, -77.5], [11.4, -64.6], [12.6, -78.4],
     [-11.5, -2.8], [-11.8, -22.6], [2.2, -128], [-3.2, -136.4],
     // v1.4 downtown
     [-62, 244], [-58.5, 243.2], [58, 244.4], [61.8, 243.6], [78.4, 137], [78, 143.5], [-78.2, 207], [-78.6, 213.2],
@@ -435,7 +487,7 @@ export function parkedCarSpots() {
       }
     }
   }
-  for (const s of STREETS.slice(2)) for (const zs of [-1, 1]) {
+  for (const s of DT_STREETS) for (const zs of [-1, 1]) {
     for (let x = -78 + r() * 6; x < 78; x += 6.4 + r() * 16) {
       if (!clearX(x) || !clearX(x - 3) || !clearX(x + 3) || r() < 0.3) continue;
       out.push({ x, z: s.z + zs * 3.2 + (r() - 0.5) * 0.3, ry: (zs > 0 ? 0 : Math.PI) + (r() - 0.5) * 0.16 });
@@ -452,14 +504,21 @@ export function parkedCarSpots() {
     ...policeCarSpots().map((p) => [p.x, p.z, 5.6]), ...fixed.map((p) => [p.x, p.z, 5.4])];
   const kept = out.filter((c) => !avoid.some(([x, z, d]) => Math.hypot(c.x - x, c.z - z) < d));
   out.length = 0; out.push(...kept, ...fixed);
+  // v1.7: a wreck in most suburban driveways (rusted_car.glb faces +x: ry ±π/2 points it along the driveway)
+  HOUSES.forEach((h, i) => { if (i % 4 !== 3) out.push({ x: h.drive.x, z: (h.drive.z0 + h.drive.z1) / 2 + (h.ry === 0 ? -1 : 1), ry: (h.ry === 0 ? 1 : -1) * Math.PI / 2 + (i % 3 - 1) * 0.06 }); });
   return out;
 }
 
 /** invisible boundary walls (keep everyone inside the city): [{ x0, x1, z0, z1 }] */
 export function boundaryWalls() {
   const t = 1.5, D = DISTRICT, T = DOWNTOWN;
+  const W = WEST_SUBURB, E = EAST_SUBURB, gap = 7.6;   // v1.7: openings where 1st Street / Mill Street run on into the suburbs
   return [
-    { x0: D.x0 - t, x1: D.x0, z0: D.z0 - t, z1: D.z1 }, { x0: D.x1, x1: D.x1 + t, z0: D.z0 - t, z1: D.z1 },   // district sides
+    { x0: D.x0 - t, x1: D.x0, z0: D.z0 - t, z1: 6 - gap }, { x0: D.x0 - t, x1: D.x0, z0: 6 + gap, z1: D.z1 },   // district west side (1st St gap)
+    { x0: D.x1, x1: D.x1 + t, z0: D.z0 - t, z1: -132 - gap }, { x0: D.x1, x1: D.x1 + t, z0: -132 + gap, z1: D.z1 },   // east side (Mill St gap)
+    // Maple Heights (west) and Elm Park (east) outer walls
+    { x0: W.x0 - t, x1: W.x0, z0: W.z0 - t, z1: W.z1 + t }, { x0: W.x0, x1: W.x1, z0: W.z1, z1: W.z1 + t }, { x0: W.x0, x1: W.x1, z0: W.z0 - t, z1: W.z0 },
+    { x0: E.x1, x1: E.x1 + t, z0: E.z0 - t, z1: E.z1 + t }, { x0: E.x0, x1: E.x1, z0: E.z1, z1: E.z1 + t }, { x0: E.x0, x1: E.x1, z0: E.z0 - t, z1: E.z0 },
     { x0: D.x0, x1: D.x1, z0: D.z0 - t, z1: D.z0 },                                                         // south edge
     { x0: T.x0 - t, x1: T.x0 - t + t, z0: T.z0 - t, z1: T.z1 + t }, { x0: T.x1, x1: T.x1 + t, z0: T.z0 - t, z1: T.z1 + t },   // downtown sides
     { x0: T.x0, x1: T.x1, z0: T.z1, z1: T.z1 + t },                                                         // north edge

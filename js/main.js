@@ -5,7 +5,7 @@ import { PostFX, CameraFeel } from './PostFX.js';
 import { SettingsMenu } from './SettingsMenu.js';
 import * as CITY from './CityLayout.js';
 import { CityProps } from './CityProps.js';
-import { InteriorSystem } from './InteriorSystem.js';
+import { InteriorSystem, INTERIOR_SPECS } from './InteriorSystem.js';
 import { ElevatorSystem } from './ElevatorSystem.js';
 
 import { ModelLoader } from './ModelLoader.js';
@@ -330,6 +330,9 @@ const ZOMBIE_SPAWNS = [[-4, 32], [5, -22], [-3, -48], [28, 22], [-20, 6], [28, -
   [-28, 40], [16, -132]];
 if (!Q.extraZombies) ZOMBIE_SPAWNS.splice(3, 3);
 ZOMBIE_SPAWNS.push(...[[0, 100], [-60, 120], [60, 180], [28, 150], [-28, 200], [-4, 225], [40, 70], [-45, 140]].slice(0, Q.extraZombies ? 8 : 4));
+// v1.7 street hordes in Maple Heights / Elm Park
+ZOMBIE_SPAWNS.push(...[[-70, 6], [-89, -18], [70, -132], [89, -152], [-118, 8], [110, -134]].slice(0, Q.extraZombies ? 6 : 4));
+const SUBURB_IDS = CITY.HOUSES.map((h) => h.id);
 const TOWER_IDS = ['officeTower', 'apartmentTower'];
 let vehicle = null, outpost = null, saves = null, mobile = null;
 let weather = null, siege = null, cheats = null;
@@ -487,12 +490,39 @@ async function placeModels() {
     scene.add(inst.scene); inst.scene.updateMatrixWorld(true); controller.addColliders(inst.scene);
     indoorCrates.push({ obj: inst.scene, id });
   }
+  // ---- v1.7 suburban houses: one GLB, nine clones (shared GPU data), siding tinted per house ------------------------
+  setStatus('Loading models… the suburbs', 0.879);
+  const suburbInst = await Promise.all(CITY.HOUSES.map(() => load('./models/suburban_house.glb')));
+  const suburbs = [], suburbCrates = [], sidingTint = new Map();
+  CITY.HOUSES.forEach((h, i) => {
+    const inst = suburbInst[i]; if (!inst) return;
+    INTERIOR_SPECS[h.id] ??= { ...INTERIOR_SPECS.suburban, name: `${h.street} house` };
+    const r = inst.scene;
+    r.position.set(h.x, groundHeight(h.x, h.z + (h.ry === 0 ? -5 : 5)), h.z); r.rotation.y = h.ry;
+    r.traverse((o) => {
+      if (!o.isMesh || o.material?.name !== 'Siding') return;
+      const key = h.tint.join(',');
+      if (!sidingTint.has(key)) { const m = o.material.clone(); m.color.setRGB(...h.tint); sidingTint.set(key, m); }
+      o.material = sidingTint.get(key);
+    });
+    scene.add(r); r.updateMatrixWorld(true);
+    interior.add(h.id, r);
+    exclusions.push(rectOf(r, 0.3));
+    exclusions.push({ x0: h.drive.x - 1.5, x1: h.drive.x + 1.5, z0: h.drive.z0, z1: h.drive.z1 });
+    suburbs.push(r);
+  });
+  for (const id of SUBURB_IDS) for (const sp of interior.crateSpots(id)) {
+    const inst = await load(crateUrl); if (!inst) continue;
+    inst.scene.position.copy(sp.pos); inst.scene.rotation.y = sp.yaw;
+    scene.add(inst.scene); inst.scene.updateMatrixWorld(true); controller.addColliders(inst.scene);
+    suburbCrates.push(inst.scene);
+  }
   setStatus('Building the city blocks…', 0.88);
   cityProps = await new CityProps({ scene, loader: models, quality: Q, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m), shadowSplit: SHADOW_SPLIT, shadowNear: SHADOW_NEAR }).build();
   cityProps.setCullDistance(renderDist);
   for (const r of cityProps.footprints()) exclusions.push(r);
-  for (const c of [car, locker, ...crates.map((x) => ({ scene: x })), ...gasCrates.map((x) => ({ scene: x })), ...indoorCrates.map((x) => ({ scene: x.obj })), ...precinctCrates.map((x) => ({ scene: x }))]) addCullRoot(c?.scene);
-  return { exclusions, crates, blockers: [car?.scene, ...cityProps.colliders].filter(Boolean), enterRoots: [house?.scene, store?.scene, clinic?.scene, shed?.scene, gas?.scene, house2?.scene, apart?.scene, ...towers].filter(Boolean), cruisers, precinctCrates, house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene, gas: gas?.scene, gasCrates, indoorCrates };
+  for (const c of [...suburbCrates.map((x) => ({ scene: x })), car, locker, ...crates.map((x) => ({ scene: x })), ...gasCrates.map((x) => ({ scene: x })), ...indoorCrates.map((x) => ({ scene: x.obj })), ...precinctCrates.map((x) => ({ scene: x }))]) addCullRoot(c?.scene);
+  return { exclusions, crates, blockers: [car?.scene, ...cityProps.colliders].filter(Boolean), enterRoots: [house?.scene, store?.scene, clinic?.scene, shed?.scene, gas?.scene, house2?.scene, apart?.scene, ...towers, ...suburbs].filter(Boolean), suburbCrates, cruisers, precinctCrates, house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene, gas: gas?.scene, gasCrates, indoorCrates };
 }
 
 // -------------------------------------------------------------------------------------
@@ -503,7 +533,7 @@ async function boot() {
   await env.build();
   for (const r of env.colliderRoots) controller.addColliders(r);
   setStatus('Loading models…', 0.5);
-  const { exclusions, crates, blockers, enterRoots, house, car, locker, truck, shed, gas, gasCrates, indoorCrates, cruisers, precinctCrates } = await placeModels();
+  const { exclusions, crates, blockers, enterRoots, house, car, locker, truck, shed, gas, gasCrates, indoorCrates, cruisers, precinctCrates, suburbCrates } = await placeModels();
   setStatus('Growing grass…', 0.9);
   await nextFrame();
   env.buildGrass(exclusions);
@@ -676,11 +706,16 @@ async function boot() {
   }
   const LABEL = { food: 'the shelves', materials: 'the stock', meds: 'the cabinet', mixed: 'the shelves' };
   LABEL.armory = 'the armory';
-  for (const b of interior.buildings) if (b.id !== 'precinct') for (const l of b.loot) scavenge.add(l.node, { bias: l.bias, label: LABEL[l.bias] });
+  for (const b of interior.buildings) if (b.id !== 'precinct' && !b.spec.suburb) for (const l of b.loot) scavenge.add(l.node, { bias: l.bias, label: LABEL[l.bias] });
   for (const c of indoorCrates) scavenge.add(c.obj, { premium: true });
   for (const l of interior.buildings.find((b) => b.id === 'precinct')?.loot ?? []) scavenge.add(l.node, { bias: l.bias, label: LABEL[l.bias] });
   for (const c of precinctCrates) scavenge.add(c, { premium: true });
-  for (const id of ['store', 'clinic', 'gas', 'house2', 'apartment', ...TOWER_IDS, 'precinct']) {
+  // v1.7: suburban kitchens / bedrooms / closets and their crates come last, so v1.6 saves keep their crate indices
+  LABEL.food = 'the kitchen';
+  for (const b of interior.buildings) if (b.spec.suburb) for (const l of b.loot) scavenge.add(l.node, { bias: l.bias, label: l.bias === 'food' ? 'the kitchen' : l.bias === 'meds' ? 'the nightstand' : l.bias === 'materials' ? 'the closet' : 'the drawers' });
+  LABEL.food = 'the shelves';
+  for (const c of suburbCrates) scavenge.add(c, { premium: true });
+  for (const id of ['store', 'clinic', 'gas', 'house2', 'apartment', ...TOWER_IDS, 'precinct', ...SUBURB_IDS]) {
     const sp = interior.spawns(id);
     if (sp.sleepers.length) await zombies.addSleepers(sp.sleepers);
     if (sp.walker && Q.extraZombies) await zombies.addSpecial('walker', sp.walker);
@@ -739,6 +774,11 @@ async function boot() {
       if (roof) elevators?.ensurePower(id);
       p = t.pos; yaw = t.yaw; name = t.name;
     }
+    else if (name === 'suburbs') {   // v1.7: alternates Maple Heights / Elm Park
+      suburbCycle = (suburbCycle + 1) % 2;
+      const [x, z, yw, nm] = suburbCycle ? [70, -132, -Math.PI / 2, 'Elm Park'] : [-58, 6, Math.PI / 2, 'Maple Heights'];
+      p = new THREE.Vector3(x, groundHeight(x, z), z); yaw = yw; name = nm;
+    }
     else if (name === 'boss') {   // v1.6
       const z = bosses?.nextAlive(); if (!z) { hud.toast('No Juggernauts left'); return; }
       const a = Math.atan2(controller.position.x - z.pos.x, controller.position.z - z.pos.z);
@@ -761,7 +801,7 @@ async function boot() {
     hud.toast(`Teleported: ${name}`);
   };
   const cheatSt = {}, mapSt = {}, tradeSt = {};
-  let teleportCycle = -1, towerCycle = -1, cruiserCycle = -1;
+  let teleportCycle = -1, towerCycle = -1, cruiserCycle = -1, suburbCycle = -1;
   cheats = new CheatMenu({
     game, controller, touch: TOUCH,
     actions: {
@@ -799,8 +839,10 @@ async function boot() {
   const pois = [{ name: 'Safehouse', kind: 'home', x: HOUSE.x, z: HOUSE.z }, { name: 'Depot', kind: 'outpost', x: OUTPOST.x, z: OUTPOST.z }, { name: 'Gas Station', kind: 'gas', x: GAS.x, z: GAS.z }];
   for (const sh of interior.mapShapes()) if (!sh.home && sh.id !== 'gas' && sh.id !== 'outpost') {
     const cx = sh.inner.reduce((a, q) => a + q[0], 0) / 4, cz = sh.inner.reduce((a, q) => a + q[1], 0) / 4;
-    pois.push({ name: sh.name, kind: TOWER_IDS.includes(sh.id) ? 'tower' : sh.id === 'precinct' ? 'precinct' : 'enter', x: cx, z: cz });
+    pois.push({ name: sh.name, kind: TOWER_IDS.includes(sh.id) ? 'tower' : sh.id === 'precinct' ? 'precinct' : SUBURB_IDS.includes(sh.id) ? 'house' : 'enter', x: cx, z: cz });
   }
+  // v1.7 neighbourhood labels
+  pois.push({ name: CITY.WEST_SUBURB.name, kind: 'area', x: -88, z: 30 }, { name: CITY.EAST_SUBURB.name, kind: 'area', x: 88, z: -100 });
   map = new MapSystem({
     scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: outpost ? [outpost] : [], pois, heightAt: groundHeight, touch: TOUCH, city: CITY,
     enterables: interior.mapShapes(),
