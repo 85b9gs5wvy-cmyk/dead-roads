@@ -20,12 +20,34 @@ function instanceModel(root, matrices, { only = null, castShadow = true, receive
     if (only) { let ok = false; for (let p = o; p; p = p.parent) if (p.name === only) { ok = true; break; } if (!ok) return; }
     const base = o.matrixWorld.clone();               // part transform inside the model (root sits at the origin)
     const im = new THREE.InstancedMesh(o.geometry, o.material, matrices.length);
-    matrices.forEach((M, i) => im.setMatrixAt(i, _m.multiplyMatrices(M, base)));
-    if (colorFor) { const c = new THREE.Color(); let any = false; matrices.forEach((M, i) => { const v = colorFor(o.material?.name, i, c); if (v) { im.setColorAt(i, c); any = true; } else im.setColorAt(i, c.setRGB(1, 1, 1)); }); if (!any) im.instanceColor = null; }
+    const finals = [];
+    const origins = [];
+    matrices.forEach((M, i) => {
+      const final = new THREE.Matrix4().multiplyMatrices(M, base);
+      finals.push(final);
+      origins.push(new THREE.Vector3().setFromMatrixPosition(M));
+      im.setMatrixAt(i, final);
+    });
+    let storedColors = null;
+    if (colorFor) {
+      const c = new THREE.Color(); let any = false;
+      storedColors = [];
+      matrices.forEach((M, i) => {
+        const v = colorFor(o.material?.name, i, c);
+        const copy = c.clone();
+        if (!v) copy.setRGB(1, 1, 1);
+        storedColors.push(copy);
+        im.setColorAt(i, copy);
+        if (v) any = true;
+      });
+      if (!any) { im.instanceColor = null; storedColors = null; }
+    }
     im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true;
     im.computeBoundingSphere();
     im.castShadow = castShadow; im.receiveShadow = receiveShadow;
     im.name = `${name}_${o.material?.name ?? 'part'}_NoCol`;
+    im.userData.cull = { mats: finals, origins, colors: storedColors };
+    im.frustumCulled = false;   // v1.5.6: distance cull rewrites `count`; the city-wide bounds would hide the rest
     out.push(im);
   });
   return out;
@@ -41,6 +63,8 @@ export class CityProps {
     Object.assign(this, { scene, loader, quality, heightAt, addCollider });
     this.colliders = [];        // invisible collider meshes (also blockers / bullet world)
     this.lightMats = [];        // police lightbar materials (blink)
+    this.cullables = [];        // instanced visuals distance-culled in update()
+    this.cullDist = 240;
     this.low = quality.post === false;
   }
 
@@ -56,7 +80,13 @@ export class CityProps {
 
   async build() {
     const [sf, pc, dm, bar, car] = await Promise.all(['storefront', 'police_car', 'dumpster', 'street_barricade', 'rusted_car'].map((n) => this.#load(`./models/${n}.glb`)));
-    const add = (list) => { for (const m of list) this.scene.add(m); return list; };
+    const add = (list) => {
+      for (const m of list) {
+        this.scene.add(m);
+        if (m.userData?.cull) this.cullables.push(m);
+      }
+      return list;
+    };
 
     // ---- storefront blocks ----------------------------------------------------------------
     const slots = CITY.buildingSlots();
@@ -124,8 +154,34 @@ export class CityProps {
     return this;
   }
 
+  /** v1.5.6: hide prop instances past the render-distance slider (colliders stay). */
+  setCullDistance(d) { this.cullDist = Math.max(20, d); }
+
+  cull(px, pz) {
+    if (!this.cullables.length) return;
+    const d2 = this.cullDist * this.cullDist;
+    for (const im of this.cullables) {
+      const pack = im.userData.cull; if (!pack) continue;
+      const { mats, origins, colors } = pack;
+      let n = 0;
+      for (let i = 0; i < origins.length; i++) {
+        const o = origins[i];
+        const dx = o.x - px, dz = o.z - pz;
+        if (dx * dx + dz * dz > d2) continue;
+        im.setMatrixAt(n, mats[i]);
+        if (colors) im.setColorAt(n, colors[i]);
+        n++;
+      }
+      im.count = n;
+      im.visible = n > 0;
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+    }
+  }
+
   /** blink the cruisers' lightbars (cheap: two shared materials) */
-  update(dt, t) {
+  update(dt, t, focus = null) {
+    if (focus) this.cull(focus.x, focus.z);
     if (this.low || !this.lightMats.length) return;
     const phase = Math.floor(t * 3.2) % 4;   // red, off, blue, off – a dying battery's slow strobe
     for (const m of this.lightMats) {
