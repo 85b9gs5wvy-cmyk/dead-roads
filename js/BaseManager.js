@@ -5,6 +5,25 @@
 //   • rucksack weight: slower movement and faster stamina drain until deposited
 import * as THREE from 'three';
 
+/**
+ * v2.2a – the ONE source of truth for the starting safehouse: out of town, beside Highway 12 (south of the perimeter
+ * loop). CityLayout (the building + its level yard), main.js (safehouse.glb, the new-game spawn, the map's home icon)
+ * and the cheat menu's safehouse teleport all read these numbers. The house's front (local +Z) faces the highway (+x).
+ *   x, z  – the house origin (footprint centre) · ry – its rotation · door – front door, local z · out – metres
+ *   outside the door where a new game starts
+ */
+export const STARTING_SAFEHOUSE_POS = Object.freeze({ x: -33, z: -378, ry: Math.PI / 2, door: 4.0, out: 6, name: 'Safehouse (Highway 12)' });
+/** world point `lz` m along the house's local +Z (front) axis, `lx` across it */
+export function safehouseLocal(lx, lz) {
+  const S = STARTING_SAFEHOUSE_POS, c = Math.cos(S.ry), s = Math.sin(S.ry);
+  return { x: S.x + lx * c + lz * s, z: S.z - lx * s + lz * c };
+}
+/** where a NEW GAME starts: ~6 m outside the front door, on the ground, facing the house (and the road behind you) */
+export function startingSpawn(heightAt = () => 0) {
+  const S = STARTING_SAFEHOUSE_POS, p = safehouseLocal(0, S.door + S.out);
+  return { pos: new THREE.Vector3(p.x, heightAt(p.x, p.z), p.z), yaw: S.ry };   // forward (−sin yaw, −cos yaw) → the front door
+}
+
 export const FACILITIES = {
   sleeping: {
     name: 'Sleeping Area', costs: [4, 8, 14],

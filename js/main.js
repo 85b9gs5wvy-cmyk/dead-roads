@@ -21,7 +21,7 @@ import { DayNightCycle, ReflectionProbe } from './Environment.js';
 import { AudioDirector } from './AudioDirector.js';
 import { FlashlightSystem } from './FlashlightSystem.js';
 import { CommunityManager, TRAITS } from './CommunityManager.js';
-import { BaseManager, FACILITIES, CRAFTS, HOME_BASES } from './BaseManager.js';
+import { BaseManager, FACILITIES, CRAFTS, HOME_BASES, STARTING_SAFEHOUSE_POS, startingSpawn } from './BaseManager.js';
 import { VehicleSystem, VehicleFleet, CRUISER, CFG as TRUCK_CFG } from './VehicleSystem.js';
 import { STYLIZED, adapt as adaptStylized } from './StylizedVehicles.js';   // v2.1
 import { Furnishing, UtilitySystem, FURNISH_ALIAS } from './Furnishing.js';      // v2.1 Stage B
@@ -287,7 +287,7 @@ const postfx = new PostFX({ renderer, scene, camera, quality: Q, qualityName: qN
 // -------------------------------------------------------------------------------------
 // World + models
 // -------------------------------------------------------------------------------------
-const HOUSE = { x: CITY.ENTERABLE.safehouse.x, z: CITY.ENTERABLE.safehouse.z, ry: CITY.ENTERABLE.safehouse.ry };
+const HOUSE = { x: STARTING_SAFEHOUSE_POS.x, z: STARTING_SAFEHOUSE_POS.z, ry: STARTING_SAFEHOUSE_POS.ry };   // v2.2a: one source of truth (BaseManager)
 addFlatPad(HOUSE.x, HOUSE.z, 22, 34, levelHere(HOUSE.x, HOUSE.z));   // v2.2: out of town – a wide level yard (fortifications, watchtower, guards, the truck)
 const STORE = CITY.ENTERABLE.store, CLINIC = CITY.ENTERABLE.clinic;
 const HOUSE2 = CITY.ENTERABLE.house2, APART = CITY.ENTERABLE.apartment;
@@ -321,7 +321,8 @@ const models = new ModelLoader({
   mobile: IS_MOBILE,
 });
 
-const SPAWN = new THREE.Vector3(1.6, 0, 21), SPAWN_YAW = 0.28;
+// v2.2a: a new game starts ~6 m outside the countryside safehouse's front door, facing it (was a downtown street corner)
+const { pos: SPAWN, yaw: SPAWN_YAW } = startingSpawn(groundHeight);
 const controller = new FirstPersonController(camera, renderer.domElement, {
   heightAt: groundHeight, spawn: SPAWN, yaw: SPAWN_YAW,
 });
@@ -922,8 +923,8 @@ async function boot() {
     if (vehicle?.driving) vehicle.exit();
     let p, yaw = controller.yaw;
     if (name === 'safehouse') { p = base.spawn.clone(); yaw = base.spawnYaw; }
-    else if (name === 'start') {   // v2.2: the starting safehouse out of town (even when home has moved elsewhere)
-      const S = base.sites.safehouse; p = S.spawn.clone(); yaw = S.spawnYaw; name = CITY.START_HOME.name;
+    else if (name === 'start') {   // v2.2a: outside the starting safehouse's front door (BaseManager.STARTING_SAFEHOUSE_POS), even when home has moved
+      const s = startingSpawn(groundHeight); p = s.pos; yaw = s.yaw; name = STARTING_SAFEHOUSE_POS.name;
     }
     else if (name === 'downtown') {   // v2.2: Main Avenue at Union Street, between the towers
       p = new THREE.Vector3(-3.5, 0, 128); p.y = groundHeight(p.x, p.z); yaw = 0; name = 'Downtown Plaza';
@@ -1061,7 +1062,7 @@ async function boot() {
   vehicle?.addEventListener('enter', () => followers.onVehicleEnter());
   vehicle?.addEventListener('exit', () => followers.onVehicleExit());
   const V = (x, y, z) => new THREE.Vector3(x, y, z);
-  const mapPois = [{ name: 'Safehouse', kind: 'home', x: HOUSE.x, z: HOUSE.z }, { name: 'Depot', kind: 'outpost', x: OUTPOST.x, z: OUTPOST.z }, { name: 'Gas Station', kind: 'gas', x: GAS.x, z: GAS.z }];
+  const mapPois = [{ name: base.homeName, kind: 'home', x: base.center.x, z: base.center.z }, { name: 'Depot', kind: 'outpost', x: OUTPOST.x, z: OUTPOST.z }, { name: 'Gas Station', kind: 'gas', x: GAS.x, z: GAS.z }];
   for (const sh of interior.mapShapes()) if (!sh.home && sh.id !== 'gas' && sh.id !== 'outpost') {
     const cx = sh.inner.reduce((a, q) => a + q[0], 0) / 4, cz = sh.inner.reduce((a, q) => a + q[1], 0) / 4;
     mapPois.push({ name: sh.name, kind: TOWER_IDS.includes(sh.id) ? 'tower' : sh.id === 'precinct' ? 'precinct' : SUBURB_IDS.includes(sh.id) ? 'house' : 'enter', x: cx, z: cz });
@@ -1080,7 +1081,7 @@ async function boot() {
   for (const f of CITY.FIELDS) mapPois.push({ name: f.name, kind: 'area', x: (f.x0 + f.x1) / 2, z: (f.z0 + f.z1) / 2 });
   // v1.7 neighbourhood labels
   mapPois.push({ name: CITY.WEST_SUBURB.name, kind: 'area', x: -88, z: 30 }, { name: CITY.EAST_SUBURB.name, kind: 'area', x: 88, z: -100 });
-  map = new MapSystem({
+  map = new MapSystem({ base,   // v2.2a: home icon follows BaseManager
     scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: [outpost, ...ruralOutposts].filter(Boolean), pois: mapPois, heightAt: groundHeight, touch: TOUCH, city: CITY,
     enterables: interior.mapShapes(),
     canOpen: () => !!community && controller.enabled && !hud.menuOpen && !kiaOpen && !cheats?.isOpen && !radio?.isTrading && !game.dead,
@@ -1172,7 +1173,8 @@ async function boot() {
   if (outer) { const u0 = outer.onUnloaded; outer.onUnloaded = (id) => { u0?.(id); furnishing.unfurnish(id); }; }
   utility.onChange = () => saves?.saveNow('utility');
   saves.utility = utility;
-  saves.isValidPos = (x, z, y = 0) => CITY.isValidStandPoint(x, z) && interior.standOk(x, z, y);
+  // v2.2a: a save made in the old 1st Street safehouse yard (the house has moved out of town) wakes you at home instead
+  saves.isValidPos = (x, z, y = 0) => CITY.isValidStandPoint(x, z) && interior.standOk(x, z, y) && !CITY.inZone(CITY.LOTS.safehouse, x, z, 1);
   saves.relocate = (what) => {
     if (what === 'vehicle') vehicle?.placeAt(TRUCK.x, TRUCK.z, TRUCK.yaw);
     else placeAtBase();
@@ -1182,8 +1184,12 @@ async function boot() {
     if (!saves.apply(SaveSystem.load())) hud.toast('Save could not be restored — starting fresh');
     else {
       zombies.resetAll(); hud.toast(`Welcome back, ${community.active.name}. Day ${dayNight.day}.`);
-      if (saves.relocated) setTimeout(() => hud.banner('Route 9 has changed', ['The road has become a city district – you wake at the safehouse on 1st & Main.', 'Your community, supplies and progress are all intact.']), 1500);
+      if (saves.relocated) setTimeout(() => hud.banner('The map has changed', ['You wake at your home base.', 'Your community, supplies and progress are all intact.']), 1500);
     }
+  } else {   // v2.2a: NEW GAME – outside the countryside safehouse's front door, facing it, on the ground
+    const s = startingSpawn(groundHeight);
+    controller.position.copy(s.pos); controller.velocity.set(0, 0, 0); controller.yaw = s.yaw; controller.pitch = 0;
+    controller._eyeY = controller.position.y + controller.eyeHeight;
   }
 
   setStatus('Preparing city…', 0.998);

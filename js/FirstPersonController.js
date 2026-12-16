@@ -5,6 +5,7 @@
 // v1.6: crouch (toggleCrouch – C / the mobile Crouch button): eye eases down 0.62 m, 45 % walk speed, softer head-bob;
 // sprinting or jumping stands you back up. ZombieManager / main.js read `crouched` for sight, wake range and footsteps.
 import * as THREE from 'three';
+import { startingSpawn } from './BaseManager.js';   // v2.2a: no hard-coded origin spawn
 
 const _v = new THREE.Vector3(), _l = new THREE.Vector3(), _m3 = new THREE.Matrix3();
 
@@ -23,7 +24,9 @@ export function rampHeight(c, x, z) {
 }
 
 export class FirstPersonController {
-  constructor(camera, domElement, { heightAt = () => 0, spawn = new THREE.Vector3(), yaw = 0 } = {}) {
+  constructor(camera, domElement, { heightAt = () => 0, spawn = null, yaw = null } = {}) {
+    if (!spawn) { const s = startingSpawn(heightAt); spawn = s.pos; yaw ??= s.yaw; }   // v2.2a: default = outside the countryside safehouse
+    yaw ??= 0;
     this.camera = camera;
     this.dom = domElement;
     this.heightAt = heightAt;

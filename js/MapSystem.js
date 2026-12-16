@@ -539,6 +539,9 @@ export class MapSystem {
   // ------------------------------------------------------------------ per frame
   update(dt) {
     const t = performance.now() / 1000;
+    // v2.2a: the home icon (full map, minimap, compass) always sits on BaseManager's live home – the countryside
+    // safehouse (STARTING_SAFEHOUSE_POS) at the start, wherever you relocate later
+    if (this.base?.center) { const hp = (this._homePoi ??= this.pois.find((q) => q.kind === 'home')); if (hp) { hp.x = this.base.center.x; hp.z = this.base.center.z; hp.name = this.base.homeName ?? hp.name; } }
     if (this.waypoint) {
       this._beamMat.uniforms.uTime.value = t;
       const k = 1 + 0.35 * ((t * 0.8) % 1); this._ring.scale.setScalar(k); this._ring.material.opacity = 0.65 * (1 - ((t * 0.8) % 1));

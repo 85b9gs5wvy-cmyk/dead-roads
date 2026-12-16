@@ -12,6 +12,7 @@
 //                    Center / Union / Harbor Street at z = 70 / 140 / 210, mid-block cut-throughs, parked wrecks,
 //                    the office tower (Main & Center) and the apartment tower (Main & Union)
 
+import { STARTING_SAFEHOUSE_POS } from './BaseManager.js';   // v2.2a: the starting safehouse's single source of truth
 export const CURB = 0.15, ROAD_LIFT = 0.03, SIDEWALK = 3;
 export const DISTRICT = { x0: -45, x1: 45, z0: -206, z1: 62 };          // the original v1.1 district (south)
 // v1.4: the dense downtown core north of the district (towers, three avenues, three cross streets)
@@ -273,7 +274,7 @@ export const LOTS = {
  */
 export const ENTERABLE = {
   // v2.2: the starting safehouse stands out of town, beside Highway 12 south of the perimeter loop (START_HOME)
-  safehouse: { model: 'safehouse', name: 'Safehouse', x: -33, z: -378, ry: Math.PI / 2 },
+  safehouse: { model: 'safehouse', name: 'Safehouse', x: STARTING_SAFEHOUSE_POS.x, z: STARTING_SAFEHOUSE_POS.z, ry: STARTING_SAFEHOUSE_POS.ry },   // v2.2a: BaseManager.STARTING_SAFEHOUSE_POS
   store:     { model: 'corner_store', name: 'Corner Market', x: 10.2, z: -8, ry: -Math.PI / 2 },
   clinic:    { model: 'clinic_interior', name: 'Clinic', x: -10.2, z: -71, ry: Math.PI / 2 },
   // v1.3: the house sits 2 m back from the sidewalk behind a little front yard; the apartment's balcony overhangs it
@@ -348,7 +349,7 @@ export function quayAt(x, z) { return inZone(QUAY, x, z) || inZone(PIER, x, z); 
 /** the map's "city" view: the whole central city */
 export const CENTRAL = { name: 'Central City', x0: -294, x1: 214, z0: -396, z1: 484 };   // v2.2: reaches south to the starting safehouse
 /** v2.2: the starting safehouse – outside the city, on open ground beside Highway 12 (levelled pad, clear perimeter) */
-export const START_HOME = { name: 'Safehouse (Highway 12)', x: -33, z: -378, ry: Math.PI / 2, clear: 34 };
+export const START_HOME = { ...STARTING_SAFEHOUSE_POS, clear: 34 };   // v2.2a: the same object as BaseManager's
 export function nearStartHome(x, z, m = 0) { return Math.hypot(x - START_HOME.x, z - START_HOME.z) < START_HOME.clear + m; }
 export function districtAt(x, z, m = 0) { return CITY_DISTRICTS.find((D) => x >= D.x0 - m && x <= D.x1 + m && z >= D.z0 - m && z <= D.z1 + m) ?? null; }
 export function inZone(Z, x, z, m = 0) { return x >= Z.x0 - m && x <= Z.x1 + m && z >= Z.z0 - m && z <= Z.z1 + m; }
