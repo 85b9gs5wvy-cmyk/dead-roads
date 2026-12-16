@@ -997,27 +997,27 @@ async function boot() {
   vehicle?.addEventListener('enter', () => followers.onVehicleEnter());
   vehicle?.addEventListener('exit', () => followers.onVehicleExit());
   const V = (x, y, z) => new THREE.Vector3(x, y, z);
-  const pois = [{ name: 'Safehouse', kind: 'home', x: HOUSE.x, z: HOUSE.z }, { name: 'Depot', kind: 'outpost', x: OUTPOST.x, z: OUTPOST.z }, { name: 'Gas Station', kind: 'gas', x: GAS.x, z: GAS.z }];
+  const mapPois = [{ name: 'Safehouse', kind: 'home', x: HOUSE.x, z: HOUSE.z }, { name: 'Depot', kind: 'outpost', x: OUTPOST.x, z: OUTPOST.z }, { name: 'Gas Station', kind: 'gas', x: GAS.x, z: GAS.z }];
   for (const sh of interior.mapShapes()) if (!sh.home && sh.id !== 'gas' && sh.id !== 'outpost') {
     const cx = sh.inner.reduce((a, q) => a + q[0], 0) / 4, cz = sh.inner.reduce((a, q) => a + q[1], 0) / 4;
-    pois.push({ name: sh.name, kind: TOWER_IDS.includes(sh.id) ? 'tower' : sh.id === 'precinct' ? 'precinct' : SUBURB_IDS.includes(sh.id) ? 'house' : 'enter', x: cx, z: cz });
+    mapPois.push({ name: sh.name, kind: TOWER_IDS.includes(sh.id) ? 'tower' : sh.id === 'precinct' ? 'precinct' : SUBURB_IDS.includes(sh.id) ? 'house' : 'enter', x: cx, z: cz });
   }
   // v1.7 countryside: the farm (streamed – markers stay), the lookout, the fields, the woods
-  for (const L of CITY.OUTER_LANDMARKS) pois.push({ name: L.name, kind: L.dist && /suburban|house_2/.test(L.model) ? 'house' : 'enter', x: L.x + Math.sin(L.ry) * 4, z: L.z + Math.cos(L.ry) * 4 });
+  for (const L of CITY.OUTER_LANDMARKS) mapPois.push({ name: L.name, kind: L.dist && /suburban|house_2/.test(L.model) ? 'house' : 'enter', x: L.x + Math.sin(L.ry) * 4, z: L.z + Math.cos(L.ry) * 4 });
   // v2.1 Stage D: district names; v2.1: the countryside points of interest (rural sheds are bases once claimed)
-  for (const D of CITY.CITY_DISTRICTS) pois.push({ name: D.name, kind: 'area', x: (D.x0 + D.x1) / 2, z: D.id === 'park' ? 30 : (D.z0 + D.z1) / 2 });
-  pois.push({ name: CITY.QUAY.name, kind: 'area', x: 206, z: -226 });
-  for (const P of CITY.POIS) if (P.kind === 'roadblock' || P.kind === 'shed') pois.push({ name: P.name, kind: P.kind, x: P.x, z: P.z, ref: ruralOutposts.find((o) => o.name === P.name) ?? null });
-  pois.push({ name: CITY.INDUSTRIAL.name, kind: 'area', x: 60, z: -280 }, { name: CITY.COMMERCIAL.name, kind: 'area', x: 186, z: 36 });   // v2.0 Stage D
-  pois.push({ name: CITY.OAKRIDGE.name, kind: 'area', x: -330, z: 90 }, { name: 'Log Yard', kind: 'area', x: -376, z: 84 }, { name: 'Oakridge Plague Heart', kind: 'area', x: -300, z: 182 });   // v2.0
-  pois.push({ name: CITY.MILLBROOK.name, kind: 'area', x: 300, z: -100 }, { name: 'Millbrook Pier', kind: 'area', x: 232, z: -78 }, { name: 'Millbrook Plague Heart', kind: 'area', x: 322, z: -106 });   // v2.0
-  pois.push({ name: CITY.PINE_CREEK.name, kind: 'area', x: -46, z: 700 }, { name: 'Pine Creek Plague Heart', kind: 'area', x: -30, z: 760 });
-  pois.push({ name: CITY.LOOKOUT.name, kind: 'area', x: CITY.LOOKOUT.x + 6, z: CITY.LOOKOUT.z }, { name: 'The Deep Woods', kind: 'area', x: -100, z: 580 }, { name: 'Route 9 North', kind: 'area', x: -24, z: 268 });
-  for (const f of CITY.FIELDS) pois.push({ name: f.name, kind: 'area', x: (f.x0 + f.x1) / 2, z: (f.z0 + f.z1) / 2 });
+  for (const D of CITY.CITY_DISTRICTS) mapPois.push({ name: D.name, kind: 'area', x: (D.x0 + D.x1) / 2, z: D.id === 'park' ? 30 : (D.z0 + D.z1) / 2 });
+  mapPois.push({ name: CITY.QUAY.name, kind: 'area', x: 206, z: -226 });
+  for (const P of CITY.POIS) if (P.kind === 'roadblock' || P.kind === 'shed') mapPois.push({ name: P.name, kind: P.kind, x: P.x, z: P.z, ref: ruralOutposts.find((o) => o.name === P.name) ?? null });
+  mapPois.push({ name: CITY.INDUSTRIAL.name, kind: 'area', x: 60, z: -280 }, { name: CITY.COMMERCIAL.name, kind: 'area', x: 186, z: 36 });   // v2.0 Stage D
+  mapPois.push({ name: CITY.OAKRIDGE.name, kind: 'area', x: -330, z: 90 }, { name: 'Log Yard', kind: 'area', x: -376, z: 84 }, { name: 'Oakridge Plague Heart', kind: 'area', x: -300, z: 182 });   // v2.0
+  mapPois.push({ name: CITY.MILLBROOK.name, kind: 'area', x: 300, z: -100 }, { name: 'Millbrook Pier', kind: 'area', x: 232, z: -78 }, { name: 'Millbrook Plague Heart', kind: 'area', x: 322, z: -106 });   // v2.0
+  mapPois.push({ name: CITY.PINE_CREEK.name, kind: 'area', x: -46, z: 700 }, { name: 'Pine Creek Plague Heart', kind: 'area', x: -30, z: 760 });
+  mapPois.push({ name: CITY.LOOKOUT.name, kind: 'area', x: CITY.LOOKOUT.x + 6, z: CITY.LOOKOUT.z }, { name: 'The Deep Woods', kind: 'area', x: -100, z: 580 }, { name: 'Route 9 North', kind: 'area', x: -24, z: 268 });
+  for (const f of CITY.FIELDS) mapPois.push({ name: f.name, kind: 'area', x: (f.x0 + f.x1) / 2, z: (f.z0 + f.z1) / 2 });
   // v1.7 neighbourhood labels
-  pois.push({ name: CITY.WEST_SUBURB.name, kind: 'area', x: -88, z: 30 }, { name: CITY.EAST_SUBURB.name, kind: 'area', x: 88, z: -100 });
+  mapPois.push({ name: CITY.WEST_SUBURB.name, kind: 'area', x: -88, z: 30 }, { name: CITY.EAST_SUBURB.name, kind: 'area', x: 88, z: -100 });
   map = new MapSystem({
-    scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: [outpost, ...ruralOutposts].filter(Boolean), pois, heightAt: groundHeight, touch: TOUCH, city: CITY,
+    scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: [outpost, ...ruralOutposts].filter(Boolean), pois: mapPois, heightAt: groundHeight, touch: TOUCH, city: CITY,
     enterables: interior.mapShapes(),
     canOpen: () => !!community && controller.enabled && !hud.menuOpen && !kiaOpen && !cheats?.isOpen && !radio?.isTrading && !game.dead,
     onOpen: () => { overlayOpen(mapSt); hud.prompt(null); },
