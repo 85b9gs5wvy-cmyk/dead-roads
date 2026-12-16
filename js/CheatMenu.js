@@ -2,7 +2,7 @@
 // Toggles live in game.cheats (session only – never saved). Quick actions call into the game systems.
 
 const CSS = `
-#cheatmenu { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 36; width: min(380px, 94vw); max-height: 90vh; overflow: auto;
+#cheatmenu { position: fixed; top: 14px; left: 50%; transform: translateX(-50%); z-index: 36; width: min(440px, 96vw); max-height: 88vh; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; overflow: auto;
   background: rgba(16,14,12,.94); border: 1px solid rgba(233,225,210,.18); border-top: 3px solid #5fb36b; color: #e9e1d2;
   font-family: "Segoe UI", system-ui, sans-serif; display: none; }
 #cheatmenu.show { display: block; }
@@ -19,14 +19,18 @@ const CSS = `
 #cheatmenu .sw::after { content: ''; position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: #e9e1d2; transition: left .15s; }
 #cheatmenu .tog.on .sw { background: #4f9a5b; } #cheatmenu .tog.on .sw::after { left: 20px; }
 #cheatmenu .row { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 6px; }
+#cheatmenu .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(108px, 1fr)); gap: 6px; }
+#cheatmenu .note { font-size: 10px; line-height: 1.4; color: rgba(233,225,210,.45); }
 #cheatmenu .lbl { font-size: 10px; letter-spacing: .2em; text-transform: uppercase; color: rgba(233,225,210,.5); margin-top: 4px; }
 #cheatmenu .b { cursor: pointer; padding: 8px 6px; background: rgba(233,225,210,.06); border: 1px solid rgba(233,225,210,.2); color: #e9e1d2;
   font: 600 10px "Segoe UI", system-ui, sans-serif; letter-spacing: .12em; text-transform: uppercase; }
 #cheatmenu .b:hover, #cheatmenu .b:active { background: rgba(95,179,107,.25); border-color: #5fb36b; }
 #cheatmenu .b.on { background: rgba(95,179,107,.3); border-color: #5fb36b; }
 #cheatmenu .foot { padding: 8px 14px 12px; font-size: 10px; color: rgba(233,225,210,.4); }
-#devbtn { position: fixed; z-index: 10; top: 12px; right: calc(3% + 58px); height: 30px; padding: 0 9px; border-radius: 8px; border: 1px solid rgba(143,213,154,.45);
-  background: rgba(20,17,14,.4); color: #8fd59a; font: 700 10px ui-monospace, monospace; letter-spacing: .15em; touch-action: none; }
+#devbtn { position: fixed; z-index: 10; top: 12px; right: calc(3% + 56px); height: 34px; min-width: 52px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(143,213,154,.6);
+  background: rgba(20,17,14,.55); color: #8fd59a; font: 700 11px ui-monospace, monospace; letter-spacing: .15em; touch-action: none; cursor: pointer; }
+#devbtn.desk { top: 210px; right: 14px; height: 28px; font-size: 10px; }   /* v2.2: desktop too, under the minimap */
+#devbtn:active { background: rgba(95,179,107,.35); }
 #cheatbadge { position: fixed; z-index: 7; left: 50%; bottom: 8px; transform: translateX(-50%); font: 700 9px ui-monospace, monospace; letter-spacing: .2em;
   color: #8fd59a; opacity: .75; pointer-events: none; display: none; }
 `;
@@ -43,35 +47,41 @@ export class CheatMenu {
     const tog = (key, title, sub) => `<div class="tog" data-cheat="${key}"><div>${title}<small>${sub}</small></div><div class="sw"></div></div>`;
     el.innerHTML = `
       <header><span>Dev / cheat menu</span><button data-close title="Close (F9)">×</button></header>
-      <details open><summary>Survival</summary><div class="body">
+      <details open><summary>Player &amp; arsenal</summary><div class="body">
         ${tog('god', 'God mode', 'No damage, no trauma')}
-        ${tog('infStamina', 'Infinite stamina', 'Sprint and swing forever')}
+        ${tog('infAmmo', 'Infinite ammo & fuel', 'Magazine never empties · tanks stay full')}
+        ${tog('infStamina', 'Max stamina / no fatigue', 'Sprint and swing forever · fatigue stays at 0')}
         ${tog('ghost', 'Ghost mode', 'Zombies ignore you – free roam & inspect')}
-        ${tog('infAmmo', 'Infinite ammo & fuel', 'Magazine never empties · truck tank stays full')}
+        <div class="grid"><button class="b" data-act="unlockArsenal" title="All 29 arsenal guns + 600 Ammo · 4 / Q to cycle">Unlock all 29 weapons</button><button class="b" data-act="add500">+500 Materials · Fuel · Ammo · Meds</button><button class="b" data-act="killNearby">Kill nearby zombies</button><button class="b" data-act="dayNight">Toggle day / night</button></div>
       </div></details>
-      <details open><summary>Performance</summary><div class="body">
+      <details open><summary>Vehicle spawner</summary><div class="body">
+        <div class="grid"><button class="b" data-spawn="pickup">Pickup truck</button><button class="b" data-spawn="cruiser">Police cruiser</button><button class="b" data-spawn="car2">Hatchback</button><button class="b" data-spawn="jeep2">Jeep 4×4</button><button class="b" data-spawn="microbus4">Microbus</button><button class="b" data-spawn="sedan1">Sedan</button><button class="b" data-spawn="sportcar2">Sports car</button></div>
+        <div class="row"><button class="b" data-act="clearVehicles">Clear spawned vehicles</button></div>
+        <div class="note">~6 m ahead of you, facing your way · full tank, trunk, ENTER prompt · up to 6 (the oldest makes room) · not saved</div>
+      </div></details>
+      <details open><summary>Quick teleports</summary><div class="body">
+        <div class="grid"><button class="b" data-tp="start" title="v2.2 – the starting safehouse beside Highway 12, south of the city">Starting safehouse (outside city)</button><button class="b" data-tp="downtown">Downtown plaza</button><button class="b" data-tp="suburbs" title="Each press: Maple Heights → Elm Park → Westfield → Northgate">Suburbs ▸</button><button class="b" data-tp="industrial">Industrial rail yard</button><button class="b" data-tp="town">Pine Creek</button><button class="b" data-tp="millbrook">Millbrook</button><button class="b" data-tp="oakridge">Oakridge</button><button class="b" data-tp="heart:nearest">Nearest Plague Heart</button></div>
+      </div></details>
+      <details><summary>World &amp; performance</summary><div class="body">
         ${tog('perf', 'FPS & draw-call counter', 'Frame time, draw calls, triangles, memory – bottom-left')}
-      </div></details>
-      <details open><summary>World</summary><div class="body">
         <div class="lbl">Time of day</div>
         <div class="row"><button class="b" data-time="day">Day</button><button class="b" data-time="dusk">Dusk</button><button class="b" data-time="night">Night</button></div>
         <div class="lbl">Weather</div>
         <div class="row"><button class="b" data-weather="clear">Clear</button><button class="b" data-weather="rain">Rain</button><button class="b" data-weather="storm">Storm</button></div>
       </div></details>
-      <details open><summary>Quick actions</summary><div class="body">
-        <div class="row"><button class="b" data-act="addAll">+10 all resources</button><button class="b" data-act="refuel">Refill truck fuel</button></div>
-        <div class="row"><button class="b" data-act="killNearby">Kill nearby zombies</button><button class="b" data-act="siege">Trigger base siege</button></div>
-        <div class="row"><button class="b" data-act="radio">Trigger radio call</button><button class="b" data-act="quest">Personal quest call</button><button class="b" data-act="repairTruck">Repair truck</button></div>
-        <div class="row"><button class="b" data-act="giveGear">Give shotgun &amp; throwables</button><button class="b" data-act="unlockArsenal" title="v2.1 – all 29 arsenal guns + 600 Ammo">Unlock All Weapons</button><button class="b" data-act="maxFort" title="v1.6 – armoured door, steel window shutters, 10 metal spike barricades, watchtower + guard">Max Base Fortifications</button></div>
+      <details><summary>More actions</summary><div class="body">
+        <div class="grid"><button class="b" data-act="addAll">+10 all resources</button><button class="b" data-act="refuel">Refuel every vehicle</button><button class="b" data-act="repairTruck">Repair every vehicle</button><button class="b" data-act="siege">Trigger base siege</button><button class="b" data-act="radio">Trigger radio call</button><button class="b" data-act="quest">Personal quest call</button><button class="b" data-act="giveGear">Give shotgun &amp; throwables</button><button class="b" data-act="maxFort" title="v1.6 – armoured door, steel window shutters, 10 metal spike barricades, watchtower + guard">Max base fortifications</button></div>
+      </div></details>
+      <details><summary>More teleports</summary><div class="body">
         <div class="lbl">Teleport</div>
-        <div class="row"><button class="b" data-tp="safehouse">Safehouse</button><button class="b" data-tp="outpost">Outpost</button><button class="b" data-tp="gas">Gas station</button></div>
-        <div class="row"><button class="b" data-tp="heart">Next Plague Heart</button><button class="b" data-tp="industrial" title="v2.0 – Yard Road in the Industrial &amp; Rail Yard, south of the city">Teleport: Industrial Yard</button><button class="b" data-tp="oakridge" title="v2.0 – the ranger station in Oakridge, up the west ridges">Teleport: Oakridge</button><button class="b" data-tp="millbrook" title="v2.0 – Mill Valley Road in Millbrook, across the Bramble River">Teleport: Millbrook</button><button class="b" data-tp="town" title="v1.7 – Creek Street, Pine Creek (end of Route 9)">Teleport: Tiny Town</button><button class="b" data-tp="farmhouse" title="v1.7 – the Ridge Farmhouse porch, Route 9 North">Teleport: Farmhouse</button><button class="b" data-tp="suburbs" title="v1.7 – each press: Maple Heights (west) / Elm Park (east)">Teleport: New Suburbs ▸</button><button class="b" data-tp="boss" title="v1.6 – each press: 12 m from the next living Juggernaut, facing it">Teleport to Juggernaut ▸</button></div>
+        <div class="grid"><button class="b" data-tp="safehouse">Current home base</button><button class="b" data-tp="outpost">Outpost</button><button class="b" data-tp="gas">Gas station</button></div>
+        <div class="grid"><button class="b" data-tp="heart">Next Plague Heart</button><button class="b" data-tp="industrial" title="v2.0 – Yard Road in the Industrial &amp; Rail Yard, south of the city">Teleport: Industrial Yard</button><button class="b" data-tp="oakridge" title="v2.0 – the ranger station in Oakridge, up the west ridges">Teleport: Oakridge</button><button class="b" data-tp="millbrook" title="v2.0 – Mill Valley Road in Millbrook, across the Bramble River">Teleport: Millbrook</button><button class="b" data-tp="town" title="v1.7 – Creek Street, Pine Creek (end of Route 9)">Teleport: Tiny Town</button><button class="b" data-tp="farmhouse" title="v1.7 – the Ridge Farmhouse porch, Route 9 North">Teleport: Farmhouse</button><button class="b" data-tp="suburbs" title="v1.7 – each press: Maple Heights (west) / Elm Park (east)">Teleport: New Suburbs ▸</button><button class="b" data-tp="boss" title="v1.6 – each press: 12 m from the next living Juggernaut, facing it">Teleport to Juggernaut ▸</button></div>
         <div class="lbl">Teleport to enterable building</div>
-        <div class="row"><button class="b" data-tp="dist:dtw" title="v2.1 – Westgate Avenue in Downtown West (high-rises)">Teleport: Downtown West</button><button class="b" data-tp="dist:med" title="v2.1 – Mercy Avenue, the Medical Quarter (pharmacies, diners, gas)">Teleport: Medical Quarter</button><button class="b" data-tp="dist:eside" title="v2.1 – 1st Street East, the Eastside commercial strip">Teleport: Eastside Strip</button><button class="b" data-tp="dist:wf" title="v2.1 – Westfield Drive (cul-de-sacs)">Teleport: Westfield Suburbs</button><button class="b" data-tp="dist:ng" title="v2.1 – Northgate Lane, the north suburbs">Teleport: Northgate</button><button class="b" data-tp="dist:rw" title="v2.1 – Yard Road West, the West Rail Yard">Teleport: West Rail Yard</button><button class="b" data-tp="docks" title="v2.1 – the river quay and pier east of the yard">Teleport: Rail Yard Docks</button><button class="b" data-tp="dist:park" title="v2.1 – Westfield Park">Teleport: Westfield Park</button></div>
-        <div class="row"><button class="b" data-tp="poi:next" title="v2.1 – each press: the next of the 14 countryside spots (farms, highway gas stations, police roadblocks, rural sheds), standing on its road">Teleport: Countryside Spot ▸</button><button class="b" data-tp="poi:farm" title="v2.1 – each press: the next farm">Farm ▸</button><button class="b" data-tp="poi:roadblock" title="v2.1 – each press: the next police roadblock">Roadblock ▸</button><button class="b" data-tp="poi:shed" title="v2.1 – each press: the next claimable rural shed">Rural Shed ▸</button><button class="b" data-tp="poi:gas" title="v2.1 – each press: the next highway gas station">Highway Gas ▸</button></div>
-        <div class="row"><button class="b" data-tp="enter:next" title="Each press: the next one – safehouse, market, clinic, garage, gas station, house, Miller Building">Next enterable building ▸</button></div>
-        <div class="row"><button class="b" data-tp="tower:next" title="v1.4 – each press: office tower lobby → its rooftop → apartment tower lobby → its rooftop (the lift gets power)">Teleport to High-Rise / Rooftop ▸</button></div>
-        <div class="row"><button class="b" data-tp="precinct" title="v1.5 – outside the downtown Police Precinct">Teleport to Police Precinct</button><button class="b" data-tp="cruiser" title="v1.5 – each press: the next drivable cruiser (beside its driver door)">Teleport to Police Cruiser ▸</button></div>
+        <div class="grid"><button class="b" data-tp="dist:dtw" title="v2.1 – Westgate Avenue in Downtown West (high-rises)">Teleport: Downtown West</button><button class="b" data-tp="dist:med" title="v2.1 – Mercy Avenue, the Medical Quarter (pharmacies, diners, gas)">Teleport: Medical Quarter</button><button class="b" data-tp="dist:eside" title="v2.1 – 1st Street East, the Eastside commercial strip">Teleport: Eastside Strip</button><button class="b" data-tp="dist:wf" title="v2.1 – Westfield Drive (cul-de-sacs)">Teleport: Westfield Suburbs</button><button class="b" data-tp="dist:ng" title="v2.1 – Northgate Lane, the north suburbs">Teleport: Northgate</button><button class="b" data-tp="dist:rw" title="v2.1 – Yard Road West, the West Rail Yard">Teleport: West Rail Yard</button><button class="b" data-tp="docks" title="v2.1 – the river quay and pier east of the yard">Teleport: Rail Yard Docks</button><button class="b" data-tp="dist:park" title="v2.1 – Westfield Park">Teleport: Westfield Park</button></div>
+        <div class="grid"><button class="b" data-tp="poi:next" title="v2.1 – each press: the next of the 14 countryside spots (farms, highway gas stations, police roadblocks, rural sheds), standing on its road">Teleport: Countryside Spot ▸</button><button class="b" data-tp="poi:farm" title="v2.1 – each press: the next farm">Farm ▸</button><button class="b" data-tp="poi:roadblock" title="v2.1 – each press: the next police roadblock">Roadblock ▸</button><button class="b" data-tp="poi:shed" title="v2.1 – each press: the next claimable rural shed">Rural Shed ▸</button><button class="b" data-tp="poi:gas" title="v2.1 – each press: the next highway gas station">Highway Gas ▸</button></div>
+        <div class="grid"><button class="b" data-tp="enter:next" title="Each press: the next one – safehouse, market, clinic, garage, gas station, house, Miller Building">Next enterable building ▸</button></div>
+        <div class="grid"><button class="b" data-tp="tower:next" title="v1.4 – each press: office tower lobby → its rooftop → apartment tower lobby → its rooftop (the lift gets power)">Teleport to High-Rise / Rooftop ▸</button></div>
+        <div class="grid"><button class="b" data-tp="precinct" title="v1.5 – outside the downtown Police Precinct">Teleport to Police Precinct</button><button class="b" data-tp="cruiser" title="v1.5 – each press: the next drivable cruiser (beside its driver door)">Teleport to Police Cruiser ▸</button></div>
       </div></details>
       <div class="foot">F9 or \` to close · cheats are not saved</div>`;
     document.body.appendChild(el);
@@ -83,13 +93,15 @@ export class CheatMenu {
     press('[data-weather]', (b) => actions.weather?.(b.dataset.weather));
     press('[data-act]', (b) => actions[b.dataset.act]?.());
     press('[data-tp]', (b) => { actions.teleport?.(b.dataset.tp); this.close(); });
+    press('[data-spawn]', (b) => { this.close(); actions.spawnVehicle?.(b.dataset.spawn); });   // v2.2: close first so you see it arrive
     el.querySelector('[data-close]').addEventListener('click', () => this.close());
 
     window.addEventListener('keydown', (e) => {
       if (e.code === 'F9' || e.code === 'Backquote') { e.preventDefault(); this.toggle(); }
     });
-    if (touch) {
-      const b = document.createElement('button'); b.id = 'devbtn'; b.textContent = 'DEV';
+    {   // v2.2: the DEV button on every device (desktop: under the minimap; touch: by the menu button)
+      const b = document.createElement('button'); b.id = 'devbtn'; b.textContent = 'DEV'; b.title = 'Dev / cheat menu (F9)';
+      if (!touch) b.classList.add('desk');
       b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); this.toggle(); });
       document.body.appendChild(b);
     }

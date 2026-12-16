@@ -22,7 +22,7 @@ import { AudioDirector } from './AudioDirector.js';
 import { FlashlightSystem } from './FlashlightSystem.js';
 import { CommunityManager, TRAITS } from './CommunityManager.js';
 import { BaseManager, FACILITIES, CRAFTS, HOME_BASES } from './BaseManager.js';
-import { VehicleSystem, VehicleFleet, CRUISER } from './VehicleSystem.js';
+import { VehicleSystem, VehicleFleet, CRUISER, CFG as TRUCK_CFG } from './VehicleSystem.js';
 import { STYLIZED, adapt as adaptStylized } from './StylizedVehicles.js';   // v2.1
 import { Furnishing, UtilitySystem, FURNISH_ALIAS } from './Furnishing.js';      // v2.1 Stage B
 import { FarTerrain } from './FarTerrain.js';                     // v2.1 Stage C
@@ -288,11 +288,11 @@ const postfx = new PostFX({ renderer, scene, camera, quality: Q, qualityName: qN
 // World + models
 // -------------------------------------------------------------------------------------
 const HOUSE = { x: CITY.ENTERABLE.safehouse.x, z: CITY.ENTERABLE.safehouse.z, ry: CITY.ENTERABLE.safehouse.ry };
-addFlatPad(HOUSE.x, HOUSE.z, 8.5, 12);
+addFlatPad(HOUSE.x, HOUSE.z, 22, 34, levelHere(HOUSE.x, HOUSE.z));   // v2.2: out of town – a wide level yard (fortifications, watchtower, guards, the truck)
 const STORE = CITY.ENTERABLE.store, CLINIC = CITY.ENTERABLE.clinic;
 const HOUSE2 = CITY.ENTERABLE.house2, APART = CITY.ENTERABLE.apartment;
 const OUTPOST = { x: 16, z: -72, ry: -Math.PI / 2 };
-const TRUCK = { x: -5.4, z: -14, yaw: Math.PI / 2 };
+const TRUCK = { x: -10, z: -366, yaw: 0 };   // v2.2: on the safehouse drive, nose to Highway 12
 addFlatPad(OUTPOST.x, OUTPOST.z, 7, 11);
 const GAS = { x: -22.4, z: -150, ry: Math.PI / 2 };
 addFlatPad(GAS.x + 3, GAS.z, 13, 18);
@@ -362,7 +362,8 @@ ZOMBIE_SPAWNS.push(...[[-330, 100], [-376, 150], [-310, 140], [-348, 176]].slice
 ZOMBIE_SPAWNS.push(...[[268, -90], [300, -50], [262, -45], [330, -86]].slice(0, Q.extraZombies ? 4 : 3));   // v2.0 Millbrook
 ZOMBIE_SPAWNS.push(...[[-12, 700], [30, 726], [-44, 722], [8, 760]].slice(0, Q.extraZombies ? 4 : 3));   // v1.7 Pine Creek
 // v2.1 Stage D: the new districts (on their streets)
-ZOMBIE_SPAWNS.push(...[[-140, 140], [-112, 210], [-176, 70], [150, 140], [120, 210], [150, 90], [96, 6], [110, -72], [140, -196], [-150, -132], [-225, -110], [-130, -160], [-140, 300], [-200, 346], [-100, -252], [-220, -252]].slice(0, Q.extraZombies ? 16 : 9));
+// v2.2 balance: one roamer per neighbourhood (two in the busier ones), spread out – the buildings bring their own sleepers
+ZOMBIE_SPAWNS.push(...[[-140, 140], [150, 140], [110, -72], [-150, -132], [-140, 300], [-100, -252], [-176, 210], [120, 210], [-225, -110], [140, -196]].slice(0, Q.extraZombies ? 10 : 6));
 ZOMBIE_SPAWNS.push(...[[4, 290], [-60, 330], [86, 318], [30, 420], [-70, 420], [2, 560], [-40, 600], [60, 620]].slice(0, Q.extraZombies ? 8 : 5));
 const TOWER_IDS = ['officeTower', 'apartmentTower'];
 let vehicle = null, outpost = null, saves = null, mobile = null;
@@ -589,6 +590,8 @@ async function boot() {
   particles = new Particles(scene, { heightAt: groundHeight });
   zombies = new ZombieManager({ scene, loader: models, game, controller, heightAt: groundHeight, blockers: [...blockers, ...env.colliderRoots] });
   zombies.cullDist = Math.min(Q.cullDist ?? 150, renderDist);   // v1.5.7: never past the render distance
+  // v2.2 density budget: fewer zombies may be up around you at once on phones / low settings (respawns wait their turn)
+  Object.assign(zombies.density, IS_MOBILE || !Q.extraZombies ? { nearCap: 14, stackMax: 3 } : { nearCap: 22, stackMax: 4 });
   if (SHADOW_SPLIT) zombies.shadowDist = SHADOW_NEAR;
   zombies.snap = (p) => { const [x, z] = CITY.snapWalkable(p.x, p.z); p.x = x; p.z = z; };
   Object.assign(interior, { hud, zombies, game });
@@ -823,8 +826,17 @@ async function boot() {
   for (const c of towns?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);
   for (const c of districts?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);   // v2.1 Stage D street crates
   for (const c of pois?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);    // v2.1 countryside POI crates (by key)   // v2.0: industrial yard + strip crates (saved by key)
+  // v2.2: the 35 district buildings share a sleeper budget (1–2 each, 16 in all on phones / 28 elsewhere); only every
+  // third one brings a walker – the countryside and town landmarks keep their full residents
+  let districtSleepers = 0; const districtSleeperCap = IS_MOBILE || !Q.extraZombies ? 16 : 28;
+  const sleeperFilter = (it, list) => {
+    if (!it.dist) return list;
+    const want = it.dist === 'rw' || /clinic|corner/.test(it.model) ? 2 : 1, n = Math.max(0, Math.min(want, list.length, districtSleeperCap - districtSleepers));
+    districtSleepers += n; return list.slice(0, n);
+  };
+  const walkerFilter = (it) => !it.dist || [...it.id].reduce((a, c) => a + c.charCodeAt(0), 0) % 3 === 0;
   outer = new LandmarkLoader({ scene, loader: models, interior, controller, scavenge, zombies, heightAt: groundHeight, world: weapon.world, extraZombies: Q.extraZombies,
-    labels: { food: 'the pantry', meds: 'the medicine cabinet', materials: 'the tools', mixed: 'the drawers', fuel: 'the fuel cans' } });
+    labels: { food: 'the pantry', meds: 'the medicine cabinet', materials: 'the tools', mixed: 'the drawers', fuel: 'the fuel cans' }, sleeperFilter, walkerFilter });
   INTERIOR_SPECS.store2 ??= { ...INTERIOR_SPECS.store, name: 'Pine Creek General' };   // v1.7: the same corner_store.glb
   INTERIOR_SPECS.mb_diner ??= { ...INTERIOR_SPECS.diner, name: 'Dockside Diner' };          // v2.0 Millbrook reuses models
   INTERIOR_SPECS.mb_store ??= { ...INTERIOR_SPECS.store, name: 'Millbrook Grocer' };
@@ -872,10 +884,57 @@ async function boot() {
   weapon.onShellIn = () => audio.shellIn();
   game.addResource('ammo', 12);
 
+  // ---- v2.2 cheat vehicle spawner: any driveable car ~6.5 m ahead of you, facing your way, on the ground, full tank.
+  // Model clones share the cached geometry; pickups / cruisers borrow the fleet's shared headlight pair (no new lights,
+  // so no shader recompiles). Soft cap of 6 – the oldest one you are not driving makes room. Never saved.
+  const spawnedVehicles = [];
+  const removeSpawned = (v) => {
+    vehicle?.remove(v);
+    const ci = cullRoots.findIndex((c) => c.vehicle === v); if (ci >= 0) cullRoots.splice(ci, 1);
+    const si = spawnedVehicles.indexOf(v); if (si >= 0) spawnedVehicles.splice(si, 1);
+  };
+  let spawning = false;
+  const spawnVehicle = async (kind) => {
+    if (!vehicle) { hud.toast('Vehicles are not loaded'); return; }
+    if (vehicle.driving) { hud.toast('Get out of the vehicle first'); return; }
+    if (interior.enclosed) { hud.toast('Step outside first'); return; }
+    if (spawning) return; spawning = true;
+    try {
+      while (spawnedVehicles.length >= 6) { const old = spawnedVehicles.find((v) => !v.driving); if (!old) { hud.toast('Spawn cap reached (6)'); return; } removeSpawned(old); }
+      let model, cfg, name;
+      if (kind === 'pickup') { model = (await models.load('./models/pickup_truck.glb')).scene; cfg = { ...TRUCK_CFG, sharedLights: true }; name = 'Pickup truck'; }
+      else if (kind === 'cruiser') { model = (await models.load('./models/police_cruiser.glb')).scene; cfg = { ...CRUISER, sharedLights: true }; name = 'Police cruiser'; }
+      else {
+        const spec = STYLIZED.find((q) => q.id === kind); if (!spec) return;
+        ({ model, cfg } = adaptStylized((await models.load(spec.model)).scene, spec)); name = spec.label;
+      }
+      scene.add(model);
+      const v = new VehicleSystem({ scene, model, camera, controller, game, hud, audio, zombies, particles, heightAt: groundHeight, base, cfg, name });
+      const yaw = controller.yaw, fx = -Math.sin(yaw), fz = -Math.cos(yaw), P = controller.position;
+      v.spawned = true; v.touch = TOUCH; v.fuel = 100; v.health = 100;
+      v.placeAt(P.x + fx * 6.5, P.z + fz * 6.5, yaw + Math.PI / 2);   // nose (cos yaw, −sin yaw) = your forward
+      vehicle.add(v); addCullRoot(v.root, { vehicle: v }); spawnedVehicles.push(v);
+      hud.toast(`${name} spawned ahead · full tank (${spawnedVehicles.length}/6)`);
+    } catch (e) { console.warn('spawn failed', e); hud.toast('Could not spawn that vehicle'); }
+    finally { spawning = false; }
+  };
   const teleportTo = (name) => {
     if (vehicle?.driving) vehicle.exit();
     let p, yaw = controller.yaw;
     if (name === 'safehouse') { p = base.spawn.clone(); yaw = base.spawnYaw; }
+    else if (name === 'start') {   // v2.2: the starting safehouse out of town (even when home has moved elsewhere)
+      const S = base.sites.safehouse; p = S.spawn.clone(); yaw = S.spawnYaw; name = CITY.START_HOME.name;
+    }
+    else if (name === 'downtown') {   // v2.2: Main Avenue at Union Street, between the towers
+      p = new THREE.Vector3(-3.5, 0, 128); p.y = groundHeight(p.x, p.z); yaw = 0; name = 'Downtown Plaza';
+    }
+    else if (name === 'heart:nearest') {   // v2.2
+      const pos = controller.position; let best = null, bd = Infinity;
+      for (const h of hearts?.markers?.() ?? []) { if (h.dead) continue; const d = Math.hypot(h.x - pos.x, h.z - pos.z); if (d < bd) { bd = d; best = h; } }
+      if (!best) { hud.toast('No Plague Hearts left'); return; }
+      const a = Math.atan2(pos.x - best.x, pos.z - best.z), [sx, sz] = CITY.snapWalkable(best.x + Math.sin(a) * 12, best.z + Math.cos(a) * 12);
+      p = new THREE.Vector3(sx, 0, sz); p.y = groundHeight(sx, sz); yaw = Math.atan2(p.x - best.x, p.z - best.z); name = `${best.name} Plague Heart`;
+    }
     else if (name === 'outpost' && shed) { p = shed.localToWorld(new THREE.Vector3(0, 0, 6.5)); yaw = -Math.PI / 2; }
     else if (name === 'gas' && gas) { p = gas.localToWorld(new THREE.Vector3(0, 0, 13)); yaw = Math.PI / 2; }
     else if (name.startsWith('enter:')) {
@@ -932,9 +991,9 @@ async function boot() {
     else if (name === 'farmhouse') {   // v1.7: on the drive in front of the Ridge Farmhouse porch
       p = new THREE.Vector3(-37.5, 0, 487.5); p.y = groundHeight(p.x, p.z); yaw = Math.PI / 2; name = 'Ridge Farmhouse';
     }
-    else if (name === 'suburbs') {   // v1.7: alternates Maple Heights / Elm Park
-      suburbCycle = (suburbCycle + 1) % 2;
-      const [x, z, yw, nm] = suburbCycle ? [70, -132, -Math.PI / 2, 'Elm Park'] : [-58, 6, Math.PI / 2, 'Maple Heights'];
+    else if (name === 'suburbs') {   // v1.7: Maple Heights / Elm Park; v2.2: + Westfield and Northgate
+      suburbCycle = (suburbCycle + 1) % 4;
+      const [x, z, yw, nm] = [[-58, 6, Math.PI / 2, 'Maple Heights'], [70, -132, -Math.PI / 2, 'Elm Park'], [-176, -128, Math.PI / 2, 'Westfield'], [-150, 304, Math.PI / 2, 'Northgate']][suburbCycle];
       p = new THREE.Vector3(x, groundHeight(x, z), z); yaw = yw; name = nm;
     }
     else if (name === 'boss') {   // v1.6
@@ -973,6 +1032,11 @@ async function boot() {
       quest: () => { const r = quests?.offerByRadio(); hud.toast(r ? 'Radio: a survivor needs a favour' : quests?.active ? 'A personal quest is already active' : 'Nobody is resting at base to ask'); },
       radio: async () => { const kind = await radio.trigger(); hud.toast(kind === 'trader' ? 'Radio: a trader is on the air' : 'Radio: distress call'); },
       teleport: teleportTo,
+      // v2.2 test kit
+      add500: () => { for (const k of ['materials', 'fuel', 'ammo', 'meds']) game.addResource(k, 500); hud.toast('+500 Materials · Fuel · Ammo · Meds'); },
+      dayNight: () => { const night = dayNight.hour >= 19.5 || dayNight.hour < 5.5; dayNight.hour = night ? 12 : 23; dayNight.skip(0); env.refreshStreetlights?.(camera); reflections?.update(0, { sky, dayNight, weather, force: true }); hud.toast(night ? 'Time → day' : 'Time → night'); },
+      spawnVehicle: (kind) => spawnVehicle(kind),
+      clearVehicles: () => { const n = spawnedVehicles.length; while (spawnedVehicles.length) removeSpawned(spawnedVehicles[0]); hud.toast(n ? `Removed ${n} spawned vehicle${n === 1 ? '' : 's'}` : 'No spawned vehicles'); },
       unlockArsenal: () => { const n = weapon.unlockAll(); game.addResource('ammo', 600); hud.toast(n ? `All 29 weapons unlocked (+600 Ammo) — 4 / Q to cycle` : 'You already have every weapon'); saves?.saveNow('arsenal'); },   // v2.1
       giveGear: () => {
         game.addItem('shotgun', 1); game.addItem('molotov', 5); game.addItem('firecracker', 5); game.addItem('toolkit', 2);
@@ -1422,7 +1486,7 @@ function loop() {
   }
   if (game) {
     const ch = game.cheats;
-    if (ch.infStamina) { controller.stamina = controller.maxStamina; controller.exhausted = false; }
+    if (ch.infStamina) { controller.stamina = controller.maxStamina; controller.exhausted = false; if (community?.active) community.active.fatigue = 0; }   // v2.2: no fatigue either
     if (ch.infAmmo && vehicle) for (const v of vehicle.list ?? [vehicle]) v.fuel = 100;
     if (zombies) zombies.ignorePlayer = ch.ghost;
     if (!!ch.perf !== !!postfx.perfOn) postfx.showPerf(!!ch.perf);

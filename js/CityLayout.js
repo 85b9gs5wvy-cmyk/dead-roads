@@ -155,6 +155,8 @@ ROADS.push(
   { id: 'yard_w', name: 'Yard Road West', half: 4.0, shoulder: 1.4, lots: true, pts: [[0, -252], [-280, -252]] },
 );
 ROADS.find((r) => r.id === 'commerce').lots = true;   // the strip's road gets shops where there is room
+// v2.2: the starting safehouse's gravel drive off Highway 12 (the house faces the highway, +x)
+ROADS.push({ id: 'home_drive', name: 'Safehouse Drive', dirt: true, half: 2.6, shoulder: 0.8, pts: [[-3, -366], [-14, -366], [-22, -368]] });   // the strip's road gets shops where there is room
 
 // every road resampled every 2 m: [x, z, cumulative length]
 for (const r of ROADS) {
@@ -270,7 +272,8 @@ export const LOTS = {
  * house centre (safehouse); ry turns the model's +Z front toward the avenue.
  */
 export const ENTERABLE = {
-  safehouse: { model: 'safehouse', name: 'Safehouse', x: -19, z: -9, ry: Math.PI / 2 },
+  // v2.2: the starting safehouse stands out of town, beside Highway 12 south of the perimeter loop (START_HOME)
+  safehouse: { model: 'safehouse', name: 'Safehouse', x: -33, z: -378, ry: Math.PI / 2 },
   store:     { model: 'corner_store', name: 'Corner Market', x: 10.2, z: -8, ry: -Math.PI / 2 },
   clinic:    { model: 'clinic_interior', name: 'Clinic', x: -10.2, z: -71, ry: Math.PI / 2 },
   // v1.3: the house sits 2 m back from the sidewalk behind a little front yard; the apartment's balcony overhangs it
@@ -343,7 +346,10 @@ export const QUAY = { name: 'Rail Yard Docks', x0: 196, x1: 219, z0: -248, z1: -
 export const PIER = { x0: 219, x1: 229, z0: -243, z1: -237 };
 export function quayAt(x, z) { return inZone(QUAY, x, z) || inZone(PIER, x, z); }
 /** the map's "city" view: the whole central city */
-export const CENTRAL = { name: 'Central City', x0: -294, x1: 214, z0: -296, z1: 484 };
+export const CENTRAL = { name: 'Central City', x0: -294, x1: 214, z0: -396, z1: 484 };   // v2.2: reaches south to the starting safehouse
+/** v2.2: the starting safehouse – outside the city, on open ground beside Highway 12 (levelled pad, clear perimeter) */
+export const START_HOME = { name: 'Safehouse (Highway 12)', x: -33, z: -378, ry: Math.PI / 2, clear: 34 };
+export function nearStartHome(x, z, m = 0) { return Math.hypot(x - START_HOME.x, z - START_HOME.z) < START_HOME.clear + m; }
 export function districtAt(x, z, m = 0) { return CITY_DISTRICTS.find((D) => x >= D.x0 - m && x <= D.x1 + m && z >= D.z0 - m && z <= D.z1 + m) ?? null; }
 export function inZone(Z, x, z, m = 0) { return x >= Z.x0 - m && x <= Z.x1 + m && z >= Z.z0 - m && z <= Z.z1 + m; }
 
@@ -704,9 +710,7 @@ export function barricadeSpots() {
   const lineZ = (z0, z1, x, jitter = 0.15) => { for (let z = z0 + 1.5; z <= z1 - 1.4; z += 3.05) out.push({ x: x + (rnd() - 0.5) * jitter, z, ry: Math.PI / 2 + (rnd() - 0.5) * 0.08 }); };
   // v2.1 Stage D: every street-end, dead-end and district-edge barricade line is gone – the streets run on into the new
   // districts. What is left are fortifications: the safehouse yard and the depot gate.
-  // the safehouse yard: fortified with barriers along 1st Street and the south fence line
-  lineX(LOTS.safehouse.x0, LOTS.safehouse.x1 - 2.5, LOTS.safehouse.z1 - 0.6, 0.05);
-  lineX(LOTS.safehouse.x0, LOTS.safehouse.x1 - 2.5, LOTS.safehouse.z0 + 0.6, 0.05);
+  // v2.2: the safehouse moved out of town – its old 1st Street yard is an empty lot now (no barricade lines)
   // the depot gate: barriers along the sidewalk with an opening in the middle
   lineZ(LOTS.depot.z0, -76, LOTS.depot.x0 + 0.5, 0.05); lineZ(-66, LOTS.depot.z1, LOTS.depot.x0 + 0.5, 0.05);
   return out;

@@ -75,8 +75,9 @@ export class LandmarkLoader {
       if (!it.spawned && this.zombies) {   // the residents only move in once
         it.spawned = true;
         const sp = this.interior.spawns(it.id);
-        if (sp.sleepers.length) await this.zombies.addSleepers(sp.sleepers);
-        if (sp.walker && this.extraZombies) await this.zombies.addSpecial('walker', sp.walker);
+        const sl = this.sleeperFilter ? this.sleeperFilter(it, sp.sleepers) : sp.sleepers;   // v2.2: optional density budget (main.js)
+        if (sl.length) await this.zombies.addSleepers(sl);
+        if (sp.walker && this.extraZombies && (!this.walkerFilter || this.walkerFilter(it))) await this.zombies.addSpecial('walker', sp.walker);
       }
       this.onLoaded?.(it.id, r);
     } catch (e) {

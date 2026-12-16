@@ -10,7 +10,7 @@
 import * as THREE from 'three';
 import { WORLD_BOUNDS, surfaceAt, roadQuery } from './CityLayout.js';   // v1.9: the whole map – suburbs, Route 9 North, the farm, Pine Creek
 
-const CFG = {
+export const CFG = {
   label: 'Truck', noun: 'bed', id: 'truck',
   maxSpeed: 21, reverseMax: 6, accel: 7.5, brake: 15, handbrake: 20, reverseAccel: 4.5,
   drag: 0.28, roll: 1.4, wheelbase: 3.05, track: 1.64, maxSteer: 0.55, steerRate: 2.6,
@@ -113,6 +113,18 @@ export class VehicleSystem extends EventTarget {
   get speedKmh() { return Math.abs(this.speed) * 3.6; }
 
   placeAt(x, z, yaw) { this.pos.set(x, 0, z); this.yaw = yaw; this.speed = 0; this.#settle(1); this.#sync(); }
+
+  /** v2.2: take a (cheat-spawned) vehicle out of the world: collider, scene graph and its own cloned materials.
+   *  The model's geometry is shared with the ModelLoader cache and the other copies, so it is never disposed here. */
+  dispose() {
+    if (this.driving) this.exit();
+    const i = this.controller.colliders.indexOf(this.collider); if (i >= 0) this.controller.colliders.splice(i, 1);
+    this.root.removeFromParent?.() ?? this.scene.remove(this.root);
+    for (const m of [...this.lensMats, ...this.barMats]) m.dispose?.();
+    for (const sk of this.sacks) { sk.material.dispose?.(); }
+    this.sacks[0]?.geometry.dispose?.();
+    this.disposed = true;
+  }
 
   // ---------------------------------------------------------------------------------
   toggleLights() { this.lights = !this.lights; this.audio?.click(); }
@@ -535,16 +547,26 @@ export class VehicleFleet extends EventTarget {
   constructor(list, { scene }) {
     super();
     this.list = list; this.active = list[0];
-    for (const v of list) {
-      for (const type of ['enter', 'exit', 'crash', 'roadkill', 'trunk', 'wrecked', 'repaired', 'siren']) {
-        v.addEventListener(type, (e) => { if (type === 'enter') this.active = v; this.dispatchEvent(new CustomEvent(type, { detail: e.detail })); });
-      }
-    }
+    for (const v of list) this.#wire(v);
     // one shared flashing light for whichever siren is closest (constant light count: no shader recompiles)
     this.flash = new THREE.PointLight(0xff2020, 0, 26, 1.6); this.flash.castShadow = false; this.flash.name = 'SirenLight';
     scene.add(this.flash);
     // v2.1: one shared headlight pair for the stylized cars (constant light count)
     this.shared = [-0.7, 0.7].map((z) => { const s = new THREE.SpotLight(0xfff2d8, 0, 55, 0.5, 0.45, 1.4); s.name = 'SharedHeadlight'; s._z = z; scene.add(s, s.target); return s; });
+  }
+  #wire(v) {
+    for (const type of ['enter', 'exit', 'crash', 'roadkill', 'trunk', 'wrecked', 'repaired', 'siren']) {
+      v.addEventListener(type, (e) => { if (type === 'enter') this.active = v; if (v.disposed) return; this.dispatchEvent(new CustomEvent(type, { detail: e.detail })); });
+    }
+  }
+  /** v2.2: cheat-spawned vehicles join the fleet at the end (never saved – see serialize) */
+  add(v) { this.list.push(v); this.#wire(v); return v; }
+  remove(v) {
+    const i = this.list.indexOf(v); if (i <= 0) return false;   // the pickup always stays
+    if (v.driving) v.exit();
+    this.list.splice(i, 1); v.dispose();
+    if (this.active === v) this.active = this.truck;
+    return true;
   }
   get truck() { return this.list[0]; }
   get cruisers() { return this.list.filter((v) => v.cfg.siren); }
@@ -596,7 +618,8 @@ export class VehicleFleet extends EventTarget {
   /** plain JSON. The pickup's own fields stay at the top level (older saves / relocation checks read x / z). */
   serialize() {
     const t = this.truck.serialize();
-    return { ...t, fleet: this.list.slice(1).map((v) => v.serialize()), active: Math.max(0, this.list.indexOf(this.active)) };
+    const kept = this.list.filter((v) => !v.spawned);   // v2.2: cheat-spawned vehicles are not part of the save
+    return { ...t, fleet: kept.slice(1).map((v) => v.serialize()), active: Math.max(0, kept.indexOf(this.active)) };
   }
   restore(d) {
     if (!d) return;

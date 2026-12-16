@@ -214,6 +214,7 @@ export function terrainHeight(x, z) {
 /** v2.0: true when (x, z) is at least m metres off every county road and out of the river */
 export function clearOfRoads(x, z, m = 8) {
   if (CITY.districtAt(x, z, m * 0.5)) return false;   // v2.1 Stage D: nothing wild grows in the new districts
+  if (CITY.nearStartHome?.(x, z, m)) return false;     // v2.2: the safehouse yard stays clear
   const q = CITY.roadQuery(x, z); if (q && q.d < q.road.half + q.road.shoulder + m) return false;
   if (Math.abs(x - CITY.riverX(z)) < CITY.RIVER.half + m * 0.6) return false;
   return CITY.highwayDist(x, z) > CITY.HIGHWAY.half + m || z < CITY.HIGHWAY.z0 - 4;

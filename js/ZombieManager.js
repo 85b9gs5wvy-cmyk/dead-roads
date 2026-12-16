@@ -116,6 +116,11 @@ export class ZombieManager {
     // Phase 8 performance: zombies beyond cullDist are hidden and not animated; beyond shadowDist they cast no shadow
     this.cullDist = 150; this.shadowDist = 40;
     this.viewDist = Infinity;  // v1.5.7: main.js narrows this while the player is inside an enclosed building
+    // v2.2 density budget: a respawn waits while `nearCap` zombies are already up within `nearR` m of the player, and
+    // a spawn point is skipped while `stackMax` are standing within `stackR` m of it (no horde stacking on one corner).
+    // Far, idle zombies (hidden past the cull distance, not hunting) think 4× less often.
+    this.density = { nearR: 90, nearCap: 22, stackR: 28, stackMax: 4, retry: 1.5 };
+    this._nearCount = 0; this._frame = 0;
     this.snap = null;          // v1.1: (Vector3) => void – moves a spawn point onto walkable city ground
     // v1.2: InteriorSystem – route(from, to) through doorways round furniture, canReach(a, b), bang(door, zombie)
     this.nav = null;
@@ -437,7 +442,10 @@ export class ZombieManager {
   }
 
   #spawnOk(p) {
-    return !this.safeZones.some((s) => Math.hypot(p.x - s.x, p.z - s.z) < s.r);
+    if (this.safeZones.some((s) => Math.hypot(p.x - s.x, p.z - s.z) < s.r)) return false;
+    const D = this.density; let n = 0;   // v2.2: no stacking – leave a spot alone while a few are already standing there
+    for (const o of this.zombies) if (o.state !== STATE.DEAD && !o.pooled && !o.cfg.boss && Math.abs(o.pos.x - p.x) < D.stackR && Math.abs(o.pos.z - p.z) < D.stackR && Math.hypot(o.pos.x - p.x, o.pos.z - p.z) < D.stackR && ++n >= D.stackMax) return false;
+    return true;
   }
 
   /** Phase 6: shared physics for NPCs – ground height (terrain + walkable tops) and box push-out. */
@@ -639,7 +647,9 @@ export class ZombieManager {
   update(dt, playerPos) {
     if (this.mobileCap > 0) this.#fillVisuals(playerPos);
     const eye = _l.set(playerPos.x, playerPos.y + 1.6, playerPos.z).clone();
-    for (const z of this.zombies) {
+    const dt0 = dt, nr2 = this.density.nearR ** 2; let near = 0; this._frame++;
+    for (let zi = 0; zi < this.zombies.length; zi++) {
+      const z = this.zombies[zi]; dt = dt0;
       if (z.pooled && !z.root.visible) continue;    // hidden siege reserve
       // Phase 8: distance culling (lost in the fog anyway) + shadow LOD – each zombie is ~20 draw calls
       const ddx = playerPos.x - z.pos.x, ddz = playerPos.z - z.pos.z, d2 = ddx * ddx + ddz * ddz;
@@ -647,7 +657,14 @@ export class ZombieManager {
       const culled = d2 > vd * vd, shadow = d2 < this.shadowDist * this.shadowDist;
       if (culled !== !!z.culled) { z.culled = culled; for (const m of z.meshes) m.visible = !culled; }
       if (shadow !== z.shadowOn) { z.shadowOn = shadow; for (const m of z.meshes) m.castShadow = shadow; }
-      this._t = (this._t ?? 0) + dt / this.zombies.length;
+      if (d2 < nr2 && z.state !== STATE.DEAD && z.state !== STATE.SLEEP) near++;
+      // v2.2: far + idle → every 4th frame, with the time it missed (hunting / attacking / siege / thrown ones never wait)
+      if (culled && z.state !== STATE.CHASE && z.state !== STATE.ATTACK && !z.hold && !z.fly && !z.rush) {
+        z._acc = (z._acc ?? 0) + dt0;
+        if (((this._frame + zi) & 3) !== 0) continue;
+        dt = Math.min(z._acc, 0.25); z._acc = 0;
+      } else if (z._acc) { dt = Math.min(dt0 + z._acc, 0.25); z._acc = 0; }
+      this._t = (this._t ?? 0) + dt0 / this.zombies.length;
       if (!culled) { z.mixer?.update(dt); this.#posture(z, this._t); }
       if (z.state === STATE.DEAD) { this.#updateDead(z, dt, playerPos); continue; }
       if (z.state === STATE.SLEEP) { this.#updateSleeper(z, dt, playerPos); continue; }
@@ -671,6 +688,7 @@ export class ZombieManager {
       if (z.state === STATE.DEAD) continue;
       this.#move(z, dt);
     }
+    this._nearCount = near;
     this.#separate(playerPos);
   }
 
@@ -894,6 +912,9 @@ export class ZombieManager {
     if (z.deadT < z.cfg.respawnAfter) return;
     // respawn at the spawn point farthest from the player, only if the corpse is off-screen-ish
     if (Math.hypot(player.x - z.pos.x, player.z - z.pos.z) < 25) return;
+    // v2.2: try at most every `retry` s, and not while the neighbourhood is already busy
+    z._tryT = (z._tryT ?? 0) - dt; if (z._tryT > 0) return; z._tryT = this.density.retry;
+    if (this._nearCount >= this.density.nearCap) return;
     if (z.sleeper) {
       if (Math.hypot(player.x - z.sleeper.pos.x, player.z - z.sleeper.pos.z) < 25 || !this.#spawnOk(z.sleeper.pos)) return;
       return this.#respawn(z, z.sleeper.pos);

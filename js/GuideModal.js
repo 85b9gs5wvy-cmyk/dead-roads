@@ -127,6 +127,9 @@ const GUIDE = `
 <h3>The county: loop highway &amp; outer towns</h3>
 <p>A two-lane <b>Perimeter Loop</b> circles the whole county – drive it end to end with no dead ends. <b>County Road 1</b> leaves Main Avenue's south end for the south crossroads, <b>Yard Road</b> runs through the <b>Industrial &amp; Rail Yard</b> (warehouse, boxcars, container stacks – the best Materials in the city), and <b>Commerce Avenue</b> leaves downtown's Center Street for the <b>Commercial Strip</b> (County Pharmacy, Strip Mart, two apartment blocks) and on to Mill Valley Road.</p>
 <p><b>Millbrook</b> lies east over the Bramble River bridge: the brick Mill Warehouse, a river pier, the Dockside Diner, a grocer and a river house. <b>Oakridge</b> sits up the western pine ridges on Oakridge Hill Road: the Ranger Station with a climbable <b>fire tower</b> (the best perch in the county), cabins and a log yard. Far buildings load as you approach – headlights help on the dark ridge roads.</p>
+<h3>Your starting safehouse</h3>
+<p>You start <b>outside the city</b>, at the safehouse beside <b>Highway 12</b>, just south of the perimeter loop. Your pickup is parked on the gravel drive, and the yard is level and clear, with room for the spike lines, the watchtower and your guards. Head north up the highway to reach the city. You can still move home to the Precinct, the Waterfront Warehouse, the Ranger Station or the Ridge Farmhouse from the base menu.</p>
+<div class="tip"><b>Fewer, better-spaced zombies in town:</b> a neighbourhood that already has plenty of zombies up and about makes respawns wait. They also stop piling onto one street corner, and each district building brings only one or two sleepers.</div>
 <h3>The city (three times bigger)</h3>
 <p>The old grid now sits in the middle of a city about <b>three times the size</b>, open on every side. The perimeter walls and the street-end barricades are gone, so every street runs on into a new district:</p>
 <ul>

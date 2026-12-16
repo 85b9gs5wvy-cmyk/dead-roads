@@ -39,7 +39,7 @@ export const CRAFTS = {
 
 // v1.7: where home is. Moving costs Materials and needs enough living survivors to hold the bigger place.
 export const HOME_BASES = {
-  safehouse: { name: 'Safehouse', materials: 0, survivors: 0, desc: 'The original safehouse on 1st Street — fortifications and the watchtower live here' },
+  safehouse: { name: 'Safehouse', materials: 0, survivors: 0, desc: 'The starting safehouse beside Highway 12, south of the city — fortifications and the watchtower live here' },
   precinct: { name: 'Police Precinct', materials: 45, survivors: 3, desc: 'Downtown, brick walls and an armoury next door' },
   waterfront: { name: 'Waterfront Warehouse', building: 'mill', materials: 40, survivors: 4, desc: 'The Millbrook mill on the Bramble River — big, solid, a long way from downtown' },   // v2.0
   ranger: { name: 'Ranger Station', building: 'ranger', materials: 40, survivors: 4, desc: 'Oakridge, up in the pines — the fire tower sees everything coming' },   // v2.0
