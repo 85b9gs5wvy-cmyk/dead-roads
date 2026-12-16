@@ -77,6 +77,7 @@ export class SaveManager {
       fort: this.fort?.serialize() ?? null,             // v1.6
       cratesKeyed: this.scavenge?.serializeKeyed?.() ?? {},
       homeBase: base.homeId ?? 'safehouse',
+      utility: this.utility?.serialize() ?? null,          // v2.1: generators / switches / fuse boxes / cellars / the keypad code
       quests: this.quests?.serialize() ?? null,             // v1.8: personal quest, morale, influence                  // v1.7: relocated home   // v1.7: countryside / streamed-landmark loot by key
       bosses: this.bosses?.serialize() ?? null,         // v1.6
     };
@@ -140,6 +141,7 @@ export class SaveManager {
     this.fort?.restore(d.fort);             // v1.6: door armour first, so the saved door hp fits the reinforced maximum
     this.bosses?.restore(d.bosses);
     this.quests?.restore(d.quests);           // v1.8
+    this.utility?.restore(d.utility);         // v2.1
     this.interior?.restore(d.interiors);
     this.elevators?.restore(d.elevators);   // v1.4: cab floors + power first, so the player's Y lands on the right cab
     // v1.1: a save from the old rural map (or any spot that is now inside a building / off the map) is moved

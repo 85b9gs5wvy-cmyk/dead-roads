@@ -76,6 +76,36 @@ export function millY() {
   if (_millY === undefined) { _rawMill = true; const P = CITY.MILLBROOK; let a = 0, c = 0; for (let x = P.x0; x <= P.x1; x += 14) for (let z = P.z0; z <= P.z1; z += 13) { a += baseHeight(x, z); c++; } _millY = a / c; _rawMill = false; }
   return _millY;
 }
+/** v1.4 ground tint (straw patches, city dirt) – v2.1: shared by the core grid and the far-terrain chunks */
+export function groundColor(x, z, out, o) {
+  const dry = smoothstep(0.45, 0.7, fbm2D(x * 0.025, z * 0.025, 4, 51));
+  const city = CITY.cityMask(x, z, 6);
+  const v = 0.85 + 0.3 * fbm2D(x * 0.12, z * 0.12, 3, 61);
+  let r = 1 + 0.25 * dry, g = 1 + 0.08 * dry, b = 1 - 0.15 * dry;
+  r -= 0.12 * city; g -= 0.28 * city; b -= 0.2 * city;
+  const far = smoothstep(0, 400, CITY.outsideCounty(x, z));                 // v2.1: greener meadows, darker on the pine ridges
+  if (far > 0) { const ridge = ridgeMask(x, z) * far; r -= 0.08 * far + 0.18 * ridge; g += 0.04 * far - 0.06 * ridge; b -= 0.05 * far + 0.08 * ridge; }
+  out[o] = r * v; out[o + 1] = g * v; out[o + 2] = b * v;
+}
+/** v2.1: 0…1 – where the far land rises into pine ridges */
+export function ridgeMask(x, z) { return smoothstep(0.52, 0.72, fbm2D(x * 0.0011 + 7.3, z * 0.0011 - 2.1, 3, 83)); }
+let _noPads = false;
+/** v2.1: the natural ground height at (x, z), ignoring flat pads – what a POI pad should level to */
+export function levelHere(x, z) { _noPads = true; const h = baseHeight(x, z); _noPads = false; return h; }
+/** v2.1 far land: broad meadows, rolling hills and pine ridges, faded in over 300 m outside the county (the county itself is untouched) */
+function farLand(x, z) {
+  const w = smoothstep(0, 300, CITY.outsideCounty(x, z)); if (w <= 0) return 0;
+  const rolling = 14 * (fbm2D(x * 0.0016, z * 0.0016, 4, 91) - 0.5) + 7 * (fbm2D(x * 0.006, z * 0.006, 3, 92) - 0.5);
+  const rm = ridgeMask(x, z), ridge = 1 - Math.abs(fbm2D(x * 0.0035, z * 0.0035, 3, 93) * 2 - 1);
+  return w * (rolling + rm * (18 + 26 * ridge * ridge));
+}
+function ashCut(x, z) {
+  const A = CITY.ASH_RIVER, d = Math.abs(z - CITY.ashZ(x)); if (d > A.half + 26) return 0;
+  return A.depth * (1 - smoothstep(A.half, A.half + 26, d)) * smoothstep(0, 200, CITY.outsideCounty(x, z));
+}
+/** v2.1: the Ash River's water level at x */
+export function ashWaterY(x) { const z = CITY.ashZ(x); return baseHeight(x, z) - CITY.ASH_RIVER.depth + 1.4; }
+
 /** v2.0: terrain before the river and the county roads cut into it */
 function baseHeight(x, z) {
   const ax = Math.abs(x);
@@ -98,14 +128,17 @@ function baseHeight(x, z) {
     const P = CITY.MILLBROOK, d = Math.hypot(Math.max(P.x0 - x, 0, x - P.x1), Math.max(P.z0 - z, 0, z - P.z1));
     const k = 1 - smoothstep(0, 16, d); h = h * (1 - k) + millY() * k;
   }
-  for (const Z of CITY.FLAT_ZONES) if (CITY.inZone(Z, x, z, 16)) {                 // v2.0 Stage D: industrial yard / commercial strip, level with the city
-    const d = Math.hypot(Math.max(Z.x0 - x, 0, x - Z.x1), Math.max(Z.z0 - z, 0, z - Z.z1)); h *= smoothstep(0, 16, d);
-  }
-  if (x < -200) h += 26 * smoothstep(-200, -330, x) * (0.55 + 0.45 * fbm2D(x * 0.012, z * 0.012, 3, 41)) * (1 - CITY.cityMask(x, z));   // v2.0: Oakridge pine ridges
+  let flat = 1;                                                                      // v2.1 Stage D: how far out of every level district
+  for (const Z of CITY.FLAT_ZONES) { const B = Z.blend ?? 16; if (CITY.inZone(Z, x, z, B)) {   // v2.0 Stage D: industrial yard / commercial strip; v2.1: the new districts – level with the city
+    const d = Math.hypot(Math.max(Z.x0 - x, 0, x - Z.x1), Math.max(Z.z0 - z, 0, z - Z.z1)), k = smoothstep(0, B, d); h *= k; flat = Math.min(flat, k);
+  } }
+  if (x < -200) h += 26 * smoothstep(-200, -330, x) * (0.55 + 0.45 * fbm2D(x * 0.012, z * 0.012, 3, 41)) * (1 - CITY.cityMask(x, z)) * flat;   // v2.0: Oakridge pine ridges
   if (!_rawOak && CITY.inOakridge(x, z, 16)) {                                       // v2.0 Oakridge: a level shelf in the ridges
     const P = CITY.OAKRIDGE, d = Math.hypot(Math.max(P.x0 - x, 0, x - P.x1), Math.max(P.z0 - z, 0, z - P.z1));
     const k = 1 - smoothstep(0, 16, d); h = h * (1 - k) + oakY() * k;
   }
+  h += farLand(x, z);                                                             // v2.1 the open world
+  if (_noPads) return h;
   for (const p of pads) { const f = smoothstep(p.r0, p.r1, Math.hypot(x - p.x, z - p.z)); if (f < 1) h = p.y + (h - p.y) * f; }
   return h;
 }
@@ -139,10 +172,11 @@ function roadProfile2(r) {
   const lock = new Uint8Array(n);
   for (let i = 0; i < n; i++) { const k = levelK(S[i][0], S[i][1]); if (k >= 0.999) { ys[i] = townLevelAt(S[i][0], S[i][1]); lock[i] = 1; } else if (k > 0) ys[i] = ys[i] * (1 - k) + townLevelAt(S[i][0], S[i][1]) * k; }
   lock[0] = lock[n - 1] = 1;
-  const G = 0.08 * 2;
-  for (let rep = 0; rep < 4; rep++) {   // grade limit, ends and town samples held
-    for (let i = 1; i < n; i++) if (!lock[i]) ys[i] = Math.min(ys[i - 1] + G, Math.max(ys[i - 1] - G, ys[i]));
-    for (let i = n - 2; i >= 0; i--) if (!lock[i]) ys[i] = Math.min(ys[i + 1] + G, Math.max(ys[i + 1] - G, ys[i]));
+  // grade limit per metre of real spacing (corner smoothing pulls samples closer than 2 m) – v2.1: dirt tracks may climb 12 %
+  const grade = r.dirt ? 0.115 : 0.078, gap = (i) => grade * Math.hypot(S[i][0] - S[i - 1][0], S[i][1] - S[i - 1][1]);
+  for (let rep = 0; rep < 4; rep++) {   // ends and town samples held
+    for (let i = 1; i < n; i++) if (!lock[i]) { const G = gap(i); ys[i] = Math.min(ys[i - 1] + G, Math.max(ys[i - 1] - G, ys[i])); }
+    for (let i = n - 2; i >= 0; i--) if (!lock[i]) { const G = gap(i + 1); ys[i] = Math.min(ys[i + 1] + G, Math.max(ys[i + 1] - G, ys[i])); }
   }
   return (r.prof = ys);
 }
@@ -151,10 +185,10 @@ export function roadQueryHeight(q) { const P = roadProfile2(q.road), i = q.i; re
 export function countyRoadHeight(road, i) { return roadProfile2(road)[i]; }
 /** v2.0: 1 inside a levelled town (Pine Creek, Millbrook), fading to 0 over 16 m outside it */
 function levelK(x, z) {
-  const k = (P) => { const d = Math.hypot(Math.max(P.x0 - x, 0, x - P.x1), Math.max(P.z0 - z, 0, z - P.z1)); return 1 - smoothstep(0, 16, d); };
+  const k = (P) => { const d = Math.hypot(Math.max(P.x0 - x, 0, x - P.x1), Math.max(P.z0 - z, 0, z - P.z1)); return 1 - smoothstep(0, P.blend ?? 16, d); };
   return Math.max(k(CITY.MILLBROOK), k(CITY.PINE_CREEK), k(CITY.OAKRIDGE), ...CITY.FLAT_ZONES.map(k));
 }
-function townLevelAt(x, z) { return CITY.inMillbrook(x, z, 16) ? millY() : CITY.inOakridge(x, z, 16) ? oakY() : CITY.FLAT_ZONES.some((Z) => CITY.inZone(Z, x, z, 16)) ? 0 : townY(); }
+function townLevelAt(x, z) { return CITY.inMillbrook(x, z, 16) ? millY() : CITY.inOakridge(x, z, 16) ? oakY() : CITY.FLAT_ZONES.some((Z) => CITY.inZone(Z, x, z, Z.blend ?? 16)) ? 0 : townY(); }
 function inSpan(q, pad = 0) { return q.road.bridges.some((b) => Math.abs(q.s - b.s) < b.span / 2 + pad); }
 function riverCut(x, z) {
   const R = CITY.RIVER, d = Math.abs(x - CITY.riverX(z));
@@ -168,7 +202,7 @@ export function riverWaterY(z) {
 }
 
 export function terrainHeight(x, z) {
-  let h = baseHeight(x, z) - riverCut(x, z) * (1 - levelK(x, z));   // the river bank stops at a town's edge
+  let h = baseHeight(x, z) - riverCut(x, z) * (1 - levelK(x, z)) - ashCut(x, z);   // the river bank stops at a town's edge
   const q = CITY.roadQuery(x, z);
   if (q && q.d < 18 && !inSpan(q, -1)) {
     const w = 1 - smoothstep(q.road.half + q.road.shoulder, 18, q.d);
@@ -179,6 +213,7 @@ export function terrainHeight(x, z) {
 
 /** v2.0: true when (x, z) is at least m metres off every county road and out of the river */
 export function clearOfRoads(x, z, m = 8) {
+  if (CITY.districtAt(x, z, m * 0.5)) return false;   // v2.1 Stage D: nothing wild grows in the new districts
   const q = CITY.roadQuery(x, z); if (q && q.d < q.road.half + q.road.shoulder + m) return false;
   if (Math.abs(x - CITY.riverX(z)) < CITY.RIVER.half + m * 0.6) return false;
   return CITY.highwayDist(x, z) > CITY.HIGHWAY.half + m || z < CITY.HIGHWAY.z0 - 4;
@@ -188,6 +223,7 @@ export function clearOfRoads(x, z, m = 8) {
 export const ROAD_HALF = CITY.AVENUE.x1;
 export function groundHeight(x, z) {
   if (CITY.dockAt(x, z)) return millY() + 0.15;   // v2.0 Millbrook pier
+  if (CITY.quayAt(x, z)) return 0.15;              // v2.1 Stage D: the rail-yard quay and pier
   const q = CITY.roadQuery(x, z);   // v2.0: bridge decks
   if (q && q.d <= q.road.half + q.road.shoulder + 0.3 && inSpan(q)) return roadQueryHeight(q) + 0.03;
   return terrainHeight(x, z) + CITY.surfaceLift(x, z);
@@ -257,11 +293,13 @@ export class Environment {
       const v = [];
       for (let x = -limit; x < -fine; x += coarseStep) v.push(x);
       for (let x = -fine; x < fine; x += fineStep) v.push(x);
-      for (let x = fine; x <= limit; x += coarseStep) v.push(x);
+      for (let x = fine; x < limit - 0.01; x += coarseStep) v.push(x);
+      v.push(limit);
       return v;
     };
-    const xs = axis(420, 92, 1.25, 5);   // v1.4: fine grid over the district and downtown
-    const zs = []; for (let z = -420; z < -225; z += 5) zs.push(z); for (let z = -225; z < 268; z += 1.5) zs.push(z); for (let z = 268; z <= 860; z += 4) zs.push(z);   // v1.7: out past Pine Creek
+    // v2.1: the detailed core is exactly x −400…400, z −400…880 so the streamed far-terrain chunks (160 m) meet it edge to edge
+    const xs = axis(400, 92, 1.25, 5);   // v1.4: fine grid over the district and downtown
+    const zs = []; for (let z = -400; z < -225; z += 5) zs.push(z); for (let z = -225; z < 268; z += 1.5) zs.push(z); for (let z = 268; z <= 880; z += 4) zs.push(z);   // v1.7: out past Pine Creek
     const nx = xs.length, nz = zs.length;
     const pos = new Float32Array(nx * nz * 3), uv = new Float32Array(nx * nz * 2), col = new Float32Array(nx * nz * 3);
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
@@ -269,14 +307,7 @@ export class Environment {
       const surf = CITY.surfaceAt(x, z), paved = surf === 'street' || surf === 'alley';
       const y = terrainHeight(x, z) - (paved ? 0.05 : 0);
       pos.set([x, y, z], k * 3); uv.set([x / 7, -z / 7], k * 2);
-      // macro colour variation: dry straw patches; inside the city the lots are trampled dirt and rubble
-      const dry = smoothstep(0.45, 0.7, fbm2D(x * 0.025, z * 0.025, 4, 51));
-      const city = CITY.cityMask(x, z, 6);
-      const v = 0.85 + 0.3 * fbm2D(x * 0.12, z * 0.12, 3, 61);
-      let r = 1, g = 1, b = 1;
-      r += 0.25 * dry; g += 0.08 * dry; b -= 0.15 * dry;
-      r -= 0.12 * city; g -= 0.28 * city; b -= 0.2 * city;              // brown-grey city dirt
-      col.set([r * v, g * v, b * v], k * 3);
+      groundColor(x, z, col, k * 3);
     }
     const idx = [];
     for (let j = 0; j < nz - 1; j++) for (let i = 0; i < nx - 1; i++) {
@@ -290,6 +321,7 @@ export class Environment {
     geo.setIndex(idx); geo.computeVertexNormals();
 
     const mat = this.#mat(this.tex.grass, { vertexColors: true, bumpScale: 1.5 });
+    this.groundMat = mat;   // v2.1: shared with the streamed far-terrain chunks
     // break up tiling: blend in a second, rotated & larger sample of the same texture
     mat.onBeforeCompile = (sh) => {
       sh.fragmentShader = sh.fragmentShader.replace('#include <map_fragment>', `

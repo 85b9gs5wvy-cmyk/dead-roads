@@ -10,7 +10,7 @@ import { ElevatorSystem } from './ElevatorSystem.js';
 
 import { ModelLoader } from './ModelLoader.js';
 import { FirstPersonController } from './FirstPersonController.js';
-import { Environment, terrainHeight, groundHeight, addFlatPad, townY, millY, oakY } from './Environment.js';
+import { Environment, terrainHeight, groundHeight, addFlatPad, townY, millY, oakY, levelHere } from './Environment.js';
 import { GameState } from './GameState.js';
 import { HUD } from './HUD.js';
 import { Particles } from './Particles.js';
@@ -23,6 +23,11 @@ import { FlashlightSystem } from './FlashlightSystem.js';
 import { CommunityManager, TRAITS } from './CommunityManager.js';
 import { BaseManager, FACILITIES, CRAFTS, HOME_BASES } from './BaseManager.js';
 import { VehicleSystem, VehicleFleet, CRUISER } from './VehicleSystem.js';
+import { STYLIZED, adapt as adaptStylized } from './StylizedVehicles.js';   // v2.1
+import { Furnishing, UtilitySystem, FURNISH_ALIAS } from './Furnishing.js';      // v2.1 Stage B
+import { FarTerrain } from './FarTerrain.js';                     // v2.1 Stage C
+import { POIs } from './POIs.js';
+import { Districts } from './Districts.js';                       // v2.1 Stage D
 import { OutpostSystem } from './OutpostSystem.js';
 import { SaveSystem, SaveManager } from './SaveSystem.js';
 import { MobileControls } from './MobileControls.js';
@@ -327,6 +332,9 @@ let game = null, hud = null, particles = null, zombies = null, weapon = null, sc
 const audio = new AudioDirector();
 env.audio = audio;
 const interior = new InteriorSystem({ scene, controller, camera, audio, quality: Q, touch: TOUCH });
+// v2.1: every building that InteriorSystem takes in gets furnished – queued until the loot / utility systems exist
+let furnishing = null, utility = null; const _toFurnish = [];
+{ const add0 = interior.add.bind(interior); interior.add = (id, root) => { const b = add0(id, root); if (furnishing) furnishing.furnish(id, root); else _toFurnish.push([id, root]); return b; }; }
 interior.setViewDistance(renderDist);
 interior.setIndoorView(INDOOR_VIEW);
 interior.setShadowNear(SHADOW_SPLIT ? SHADOW_NEAR : 0);
@@ -344,10 +352,17 @@ ZOMBIE_SPAWNS.push(...[[-70, 6], [-89, -18], [70, -132], [89, -152], [-118, 8], 
 const SUBURB_IDS = CITY.HOUSES.map((h) => h.id);
 // v1.7 Route 9 North: along the highway, the fields and the woods
 ZOMBIE_SPAWNS.push(...[[0, -262], [-150, -296], [160, -302], [346, 120], [-352, 420], [200, -96], [-170, 40]].slice(0, Q.extraZombies ? 7 : 4));   // v2.0 county roads
+// v2.1: every countryside point of interest gets a horde (the farm / gas / shed pads are levelled first)
+for (const P of CITY.POIS) {
+  if (P.kind !== 'roadblock') addFlatPad(P.x, P.z, P.kind === 'farm' ? 54 : 16, P.kind === 'farm' ? 78 : 30, levelHere(P.x, P.z));
+  ZOMBIE_SPAWNS.push([P.x + 16, P.z + 10]);
+}
 ZOMBIE_SPAWNS.push(...[[60, -232], [150, -262], [130, 30], [170, -45], [100, -246]].slice(0, Q.extraZombies ? 5 : 3));   // v2.0 industrial yard + strip
 ZOMBIE_SPAWNS.push(...[[-330, 100], [-376, 150], [-310, 140], [-348, 176]].slice(0, Q.extraZombies ? 4 : 3));   // v2.0 Oakridge
 ZOMBIE_SPAWNS.push(...[[268, -90], [300, -50], [262, -45], [330, -86]].slice(0, Q.extraZombies ? 4 : 3));   // v2.0 Millbrook
 ZOMBIE_SPAWNS.push(...[[-12, 700], [30, 726], [-44, 722], [8, 760]].slice(0, Q.extraZombies ? 4 : 3));   // v1.7 Pine Creek
+// v2.1 Stage D: the new districts (on their streets)
+ZOMBIE_SPAWNS.push(...[[-140, 140], [-112, 210], [-176, 70], [150, 140], [120, 210], [150, 90], [96, 6], [110, -72], [140, -196], [-150, -132], [-225, -110], [-130, -160], [-140, 300], [-200, 346], [-100, -252], [-220, -252]].slice(0, Q.extraZombies ? 16 : 9));
 ZOMBIE_SPAWNS.push(...[[4, 290], [-60, 330], [86, 318], [30, 420], [-70, 420], [2, 560], [-40, 600], [60, 620]].slice(0, Q.extraZombies ? 8 : 5));
 const TOWER_IDS = ['officeTower', 'apartmentTower'];
 let vehicle = null, outpost = null, saves = null, mobile = null;
@@ -359,7 +374,8 @@ let cityProps = null;
 let elevators = null;
 let fort = null, bosses = null;   // v1.6
 let streamer = null;              // v1.7: landmark GPU streaming
-let country = null, outer = null, quests = null, roads = null, towns = null;   // v2.0: roads   // v1.8: quests // v1.7: Route 9 North props, lazily streamed outer landmarks
+let country = null, outer = null, quests = null, roads = null, towns = null, far = null, pois = null, districts = null;   // v2.1: far terrain + countryside POIs
+const ruralOutposts = [];   // v2.0: roads   // v1.8: quests // v1.7: Route 9 North props, lazily streamed outer landmarks
 
 function overlayOpen(st) { st.lock = controller.enabled; st.paused = !paused; paused = true; controller.releaseLock(); }
 function overlayClose(st) { if (st.paused) paused = false; st.paused = false; if (st.lock || TOUCH) controller.requestLock(); }
@@ -542,9 +558,15 @@ async function placeModels() {
   setStatus('Paving the county roads…', 0.88);
   roads = new Roads({ scene, env, addCollider: (m) => controller.addColliders(m), shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();   // v2.0
   towns = await new Towns({ scene, loader: models, quality: Q, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m), shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();
+  setStatus('Raising the new districts…', 0.888);   // v2.1 Stage D: the 3x central city
+  districts = await new Districts({ scene, loader: models, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m), shadows: Q.shadow >= 2048 && !IS_MOBILE, shadowSplit: SHADOW_SPLIT, shadowNear: SHADOW_NEAR }).build();
+  for (const L of CITY.districtLots()) { const c = CITY.lotCorners(L); exclusions.push({ x0: Math.min(...c.map((q) => q[0])) - 0.3, x1: Math.max(...c.map((q) => q[0])) + 0.3, z0: Math.min(...c.map((q) => q[1])) - 0.3, z1: Math.max(...c.map((q) => q[1])) + 0.3 }); }
+  setStatus('Laying out the open world…', 0.89);
+  pois = await new POIs({ scene, loader: models, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m) }).build();   // v2.1
+  far = new FarTerrain({ scene, material: env.groundMat, controller, quality: Q, shadows: Q.shadow >= 2048 && !IS_MOBILE });
   country = await new Countryside({ scene, env, quality: Q, heightAt: groundHeight, townY: townY(), addCollider: (m) => controller.addColliders(m), loader: models, shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();
   for (const c of [...suburbCrates.map((x) => ({ scene: x })), car, locker, ...crates.map((x) => ({ scene: x })), ...gasCrates.map((x) => ({ scene: x })), ...indoorCrates.map((x) => ({ scene: x.obj })), ...precinctCrates.map((x) => ({ scene: x }))]) addCullRoot(c?.scene);
-  return { exclusions, crates, blockers: [car?.scene, ...cityProps.colliders].filter(Boolean), enterRoots: [house?.scene, store?.scene, clinic?.scene, shed?.scene, gas?.scene, house2?.scene, apart?.scene, ...towers, ...suburbs].filter(Boolean), suburbCrates, cruisers, precinctCrates, house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene, gas: gas?.scene, gasCrates, indoorCrates };
+  return { exclusions, crates, blockers: [car?.scene, ...(districts?.colliders ?? []), ...cityProps.colliders].filter(Boolean), enterRoots: [house?.scene, store?.scene, clinic?.scene, shed?.scene, gas?.scene, house2?.scene, apart?.scene, ...towers, ...suburbs].filter(Boolean), suburbCrates, cruisers, precinctCrates, house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene, gas: gas?.scene, gasCrates, indoorCrates };
 }
 
 // -------------------------------------------------------------------------------------
@@ -697,7 +719,18 @@ async function boot() {
       v.placeAt(spot.x, spot.z, spot.yaw); v.fuel = 55 + Math.round(Math.random() * 30); v.health = 80 + Math.round(Math.random() * 20);
       return v;
     });
-    vehicle = new VehicleFleet([pickup, ...cops], { scene });
+    // v2.1: five driveable stylized cars around the county (appended after the cruisers, so older saves keep their order)
+    const styl = [];
+    for (const spec of STYLIZED) {
+      try {
+        const { scene: sc } = await models.load(spec.model), { model, cfg } = adaptStylized(sc, spec), spot = CITY.STYLIZED_SPOTS[spec.id];
+        scene.add(model);
+        const v = new VehicleSystem({ scene, model, camera, controller, game, hud, audio, zombies, particles, heightAt: groundHeight, base, cfg, name: spec.label });
+        v.placeAt(spot.x, spot.z, spot.yaw); v.fuel = 35 + Math.round(Math.random() * 40); v.health = 70 + Math.round(Math.random() * 30);
+        styl.push(v);
+      } catch (e) { console.warn(`${spec.model} failed`, e); }
+    }
+    vehicle = new VehicleFleet([pickup, ...cops, ...styl], { scene });
     for (const v of vehicle.list) addCullRoot(v.root, { vehicle: v });   // v1.5.7
     for (const v of vehicle.list) v.touch = TOUCH;
     hud.vehicle = vehicle;
@@ -715,6 +748,13 @@ async function boot() {
   if (shed) {
     outpost = new OutpostSystem({ scene, model: shed, game, hud, zombies, controller, camera, base, audio, name: 'Route 9 Garage', cost: 6 });
     interior.gates = { outpost: () => outpost.claimed };
+    // v2.1: the five rural sheds are claimable Outposts too
+    for (const { P, model } of pois?.sheds ?? []) {
+      INTERIOR_SPECS[P.id] ??= { ...INTERIOR_SPECS.outpost, name: P.name };
+      interior.add(P.id, model);
+      const op = new OutpostSystem({ scene, model, game, hud, zombies, controller, camera, base, audio, name: P.name, cost: 5 });
+      interior.gates[P.id] = () => op.claimed; ruralOutposts.push(op);
+    }
   }
   interior.gates = { ...(interior.gates ?? {}) };
   for (const id of TOWER_IDS) interior.gates[id] = () => !!elevators?.powered(id);
@@ -722,6 +762,7 @@ async function boot() {
   base.addEventListener('deposit', () => saves.saveNow('deposit'));
   base.addEventListener('upgraded', () => saves.saveNow('upgrade'));
   outpost?.addEventListener('claimed', () => saves.saveNow('outpost'));
+  for (const op of ruralOutposts) { saves.outposts.push(op); op.addEventListener('claimed', () => saves.saveNow('outpost')); }   // v2.1 – appended, so older saves keep their order
   dayNight.addEventListener('newDay', () => saves.saveNow('dawn'));
   if (TOUCH) {
     mobile = new MobileControls({
@@ -779,13 +820,16 @@ async function boot() {
   for (const c of suburbCrates) scavenge.add(c, { premium: true });
   // v1.7 countryside crates + the streamed outer landmarks (all saved by key, so the index list above never shifts)
   for (const c of country?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);
-  for (const c of towns?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);   // v2.0: industrial yard + strip crates (saved by key)
+  for (const c of towns?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);
+  for (const c of districts?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);   // v2.1 Stage D street crates
+  for (const c of pois?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);    // v2.1 countryside POI crates (by key)   // v2.0: industrial yard + strip crates (saved by key)
   outer = new LandmarkLoader({ scene, loader: models, interior, controller, scavenge, zombies, heightAt: groundHeight, world: weapon.world, extraZombies: Q.extraZombies,
     labels: { food: 'the pantry', meds: 'the medicine cabinet', materials: 'the tools', mixed: 'the drawers', fuel: 'the fuel cans' } });
   INTERIOR_SPECS.store2 ??= { ...INTERIOR_SPECS.store, name: 'Pine Creek General' };   // v1.7: the same corner_store.glb
   INTERIOR_SPECS.mb_diner ??= { ...INTERIOR_SPECS.diner, name: 'Dockside Diner' };          // v2.0 Millbrook reuses models
   INTERIOR_SPECS.mb_store ??= { ...INTERIOR_SPECS.store, name: 'Millbrook Grocer' };
   INTERIOR_SPECS.mb_house ??= { ...INTERIOR_SPECS.house2, name: 'River House' };
+  for (const L of CITY.OUTER_LANDMARKS) if (L.spec && INTERIOR_SPECS[L.spec]) { INTERIOR_SPECS[L.id] ??= { ...INTERIOR_SPECS[L.spec], name: L.name }; FURNISH_ALIAS[L.id] = L.spec; }   // v2.1 POI buildings
   INTERIOR_SPECS.freight ??= { ...INTERIOR_SPECS.mill, name: 'Freight Warehouse' };             // v2.0 Stage D
   INTERIOR_SPECS.pharmacy ??= { ...INTERIOR_SPECS.clinic, name: 'County Pharmacy' };
   INTERIOR_SPECS.stripmart ??= { ...INTERIOR_SPECS.store, name: 'Strip Mart' };
@@ -816,9 +860,14 @@ async function boot() {
     if (kind === 'shotgun') audio.shotgun(); else audio.gunshot();
     if (Math.hypot(controller.position.x - base.center.x, controller.position.z - base.center.z) < 45) siege.addNoise(6, 'gunshots');
   };
+  weapon.onArmShot = (d) => {   // v2.1 arsenal: class-specific report, suppressors barely carry
+    audio.arsenalShot(d.cls, !!d.suppressed);
+    if (!d.suppressed && Math.hypot(controller.position.x - base.center.x, controller.position.z - base.center.z) < 45) siege.addNoise(d.cls === 'minigun' ? 2 : 6, 'gunshots');
+  };
+  scavenge.arsenal = weapon;
   weapon.onDry = () => audio.dryFire();
   weapon.onReload = () => audio.reload();
-  weapon.onSwap = (w) => { audio.weaponSwap(); flashlight?.isolateViewmodel(weapon.root); hud.toast(w === 'pistol' ? `9mm · ${weapon.mag}/${game.cheats.infAmmo ? '∞' : game.resources.ammo}` : w === 'shotgun' ? `12-gauge · ${weapon.shells} loaded` : 'Crowbar'); };
+  weapon.onSwap = (w) => { audio.weaponSwap(); flashlight?.isolateViewmodel(weapon.root); hud.toast(w === 'pistol' ? `9mm · ${weapon.mag}/${game.cheats.infAmmo ? '∞' : game.resources.ammo}` : w === 'shotgun' ? `12-gauge · ${weapon.shells} loaded` : w === 'arm' && weapon.armDef ? `${weapon.armDef.name} · ${weapon.armMags[weapon.armId] ?? 0} loaded` : 'Crowbar'); };
   weapon.onPump = () => audio.pump();
   weapon.onShellIn = () => audio.shellIn();
   game.addResource('ammo', 12);
@@ -855,6 +904,21 @@ async function boot() {
     }
     else if (name === 'industrial') {   // v2.0: Yard Road by the freight warehouse
       p = new THREE.Vector3(96, 0, -252); p.y = groundHeight(p.x, p.z); yaw = Math.PI / 2; name = 'Industrial Yard';
+    }
+    else if (name.startsWith('dist:') || name === 'docks') {   // v2.1 Stage D: the new districts
+      const at = { dtw: [-136, 146, -Math.PI / 2, 'Downtown West'], med: [154, 146, Math.PI / 2, 'Medical Quarter'], eside: [100, 9, -Math.PI / 2, 'Eastside Strip'], wf: [-176, -128, Math.PI / 2, 'Westfield'],
+        ng: [-150, 304, Math.PI / 2, 'Northgate'], rw: [-120, -249, Math.PI / 2, 'West Rail Yard'], park: [-150, 24, 0, 'Westfield Park'], docks: [204, -240, -Math.PI / 2, 'Rail Yard Docks'] }[name === 'docks' ? 'docks' : name.slice(5)];
+      if (!at) return;
+      p = new THREE.Vector3(at[0], 0, at[1]); p.y = groundHeight(p.x, p.z); yaw = at[2]; name = at[3];
+    }
+    else if (name.startsWith('poi:')) {   // v2.1: the countryside spots, standing on the nearest road, facing the spot
+      const kind = name.slice(4), list = CITY.POIS.filter((P) => kind === 'next' || P.kind === kind); if (!list.length) return;
+      poiCycle[kind] = ((poiCycle[kind] ?? -1) + 1) % list.length;
+      const P = list[poiCycle[kind]];
+      let best = null, bd = Infinity;
+      for (const r of CITY.ROADS) for (const q of r.samples) { const d = Math.hypot(q[0] - P.x, q[1] - P.z); if (d < bd && d > 10) { bd = d; best = q; } }
+      p = new THREE.Vector3(best ? best[0] : P.x + 12, 0, best ? best[1] : P.z); p.y = groundHeight(p.x, p.z);
+      yaw = Math.atan2(p.x - P.x, p.z - P.z); name = P.name;
     }
     else if (name === 'oakridge') {   // v2.0: in front of the ranger station
       p = new THREE.Vector3(-322, 0, 108.6); p.y = groundHeight(p.x, p.z); yaw = Math.PI; name = 'Oakridge';
@@ -896,6 +960,7 @@ async function boot() {
   };
   const cheatSt = {}, mapSt = {}, tradeSt = {};
   let teleportCycle = -1, towerCycle = -1, cruiserCycle = -1, suburbCycle = -1;
+  const poiCycle = {};   // v2.1
   cheats = new CheatMenu({
     game, controller, touch: TOUCH,
     actions: {
@@ -908,6 +973,7 @@ async function boot() {
       quest: () => { const r = quests?.offerByRadio(); hud.toast(r ? 'Radio: a survivor needs a favour' : quests?.active ? 'A personal quest is already active' : 'Nobody is resting at base to ask'); },
       radio: async () => { const kind = await radio.trigger(); hud.toast(kind === 'trader' ? 'Radio: a trader is on the air' : 'Radio: distress call'); },
       teleport: teleportTo,
+      unlockArsenal: () => { const n = weapon.unlockAll(); game.addResource('ammo', 600); hud.toast(n ? `All 29 weapons unlocked (+600 Ammo) — 4 / Q to cycle` : 'You already have every weapon'); saves?.saveNow('arsenal'); },   // v2.1
       giveGear: () => {
         game.addItem('shotgun', 1); game.addItem('molotov', 5); game.addItem('firecracker', 5); game.addItem('toolkit', 2);
         game.addResource('ammo', 30); weapon.shells = weapon.shellSize;
@@ -937,7 +1003,11 @@ async function boot() {
     pois.push({ name: sh.name, kind: TOWER_IDS.includes(sh.id) ? 'tower' : sh.id === 'precinct' ? 'precinct' : SUBURB_IDS.includes(sh.id) ? 'house' : 'enter', x: cx, z: cz });
   }
   // v1.7 countryside: the farm (streamed – markers stay), the lookout, the fields, the woods
-  for (const L of CITY.OUTER_LANDMARKS) pois.push({ name: L.name, kind: 'enter', x: L.x + Math.sin(L.ry) * 4, z: L.z + Math.cos(L.ry) * 4 });
+  for (const L of CITY.OUTER_LANDMARKS) pois.push({ name: L.name, kind: L.dist && /suburban|house_2/.test(L.model) ? 'house' : 'enter', x: L.x + Math.sin(L.ry) * 4, z: L.z + Math.cos(L.ry) * 4 });
+  // v2.1 Stage D: district names; v2.1: the countryside points of interest (rural sheds are bases once claimed)
+  for (const D of CITY.CITY_DISTRICTS) pois.push({ name: D.name, kind: 'area', x: (D.x0 + D.x1) / 2, z: D.id === 'park' ? 30 : (D.z0 + D.z1) / 2 });
+  pois.push({ name: CITY.QUAY.name, kind: 'area', x: 206, z: -226 });
+  for (const P of CITY.POIS) if (P.kind === 'roadblock' || P.kind === 'shed') pois.push({ name: P.name, kind: P.kind, x: P.x, z: P.z, ref: ruralOutposts.find((o) => o.name === P.name) ?? null });
   pois.push({ name: CITY.INDUSTRIAL.name, kind: 'area', x: 60, z: -280 }, { name: CITY.COMMERCIAL.name, kind: 'area', x: 186, z: 36 });   // v2.0 Stage D
   pois.push({ name: CITY.OAKRIDGE.name, kind: 'area', x: -330, z: 90 }, { name: 'Log Yard', kind: 'area', x: -376, z: 84 }, { name: 'Oakridge Plague Heart', kind: 'area', x: -300, z: 182 });   // v2.0
   pois.push({ name: CITY.MILLBROOK.name, kind: 'area', x: 300, z: -100 }, { name: 'Millbrook Pier', kind: 'area', x: 232, z: -78 }, { name: 'Millbrook Plague Heart', kind: 'area', x: 322, z: -106 });   // v2.0
@@ -947,7 +1017,7 @@ async function boot() {
   // v1.7 neighbourhood labels
   pois.push({ name: CITY.WEST_SUBURB.name, kind: 'area', x: -88, z: 30 }, { name: CITY.EAST_SUBURB.name, kind: 'area', x: 88, z: -100 });
   map = new MapSystem({
-    scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: outpost ? [outpost] : [], pois, heightAt: groundHeight, touch: TOUCH, city: CITY,
+    scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: [outpost, ...ruralOutposts].filter(Boolean), pois, heightAt: groundHeight, touch: TOUCH, city: CITY,
     enterables: interior.mapShapes(),
     canOpen: () => !!community && controller.enabled && !hud.menuOpen && !kiaOpen && !cheats?.isOpen && !radio?.isTrading && !game.dead,
     onOpen: () => { overlayOpen(mapSt); hud.prompt(null); },
@@ -1001,6 +1071,7 @@ async function boot() {
   base.addEventListener('crafted', () => saves.saveNow('craft'));
   vehicle?.addEventListener('repaired', () => saves.saveNow('repair'));
   game.addEventListener('inventory', (e) => { if (e.detail?.type === 'shotgun' && e.detail.n > 0) saves.saveNow('shotgun'); });
+  { const l0 = scavenge.onLoot; scavenge.onLoot = (k) => { l0?.(k); if (k === 'arsenal') saves.saveNow('arsenal'); }; }   // v2.1: a new gun is saved at once
 
   // ---- Phase 8: pause & settings ---------------------------------------------------------
   const pauseSt = {};
@@ -1030,6 +1101,13 @@ async function boot() {
   saves.elevators = elevators;
   saves.fort = fort; saves.bosses = bosses;   // v1.6
   saves.quests = quests;                      // v1.8
+  // ---- v2.1 Stage B: furniture + basement / utility props, power, cellars --------------------------------------------
+  utility = new UtilitySystem({ camera, controller, game, hud, audio, zombies, scavenge, quests });
+  furnishing = new Furnishing({ loader: models, controller, scavenge, utility });
+  for (const [id, root] of _toFurnish.splice(0)) furnishing.furnish(id, root);
+  if (outer) { const u0 = outer.onUnloaded; outer.onUnloaded = (id) => { u0?.(id); furnishing.unfurnish(id); }; }
+  utility.onChange = () => saves?.saveNow('utility');
+  saves.utility = utility;
   saves.isValidPos = (x, z, y = 0) => CITY.isValidStandPoint(x, z) && interior.standOk(x, z, y);
   saves.relocate = (what) => {
     if (what === 'vehicle') vehicle?.placeAt(TRUCK.x, TRUCK.z, TRUCK.yaw);
@@ -1293,6 +1371,8 @@ function updateCulling(dt, force = false) {
   country?.cull(_cam.x, _cam.z, view);   // v1.7
   roads?.cull(_cam.x, _cam.z, view);     // v2.0
   towns?.cull(_cam.x, _cam.z, view);
+  pois?.cull(_cam.x, _cam.z, view);       // v2.1
+  districts?.cull(_cam.x, _cam.z, view);  // v2.1 Stage D
   if (zombies) zombies.viewDist = indoor ? INDOOR_VIEW : Infinity;
   let roots = 0;
   for (const c of cullRoots) {
@@ -1307,7 +1387,7 @@ function updateCulling(dt, force = false) {
     const cast = !SHADOW_SPLIT || d <= SHADOW_NEAR;
     if (cast !== c.cast) { c.cast = cast; for (const m of c.casters) m.castShadow = cast; }
   }
-  window.__CULL = { indoor, view, props, env: envDrawn, roots, of: cullRoots.length, stream: `${streamer?.summary ?? ''} ${outer?.summary ?? ''}`.trim() };   // console / perf debugging
+  window.__CULL = { indoor, view, props, env: envDrawn, roots, of: cullRoots.length, stream: `${streamer?.summary ?? ''} ${outer?.summary ?? ''} ${far?.summary ?? ''}`.trim(), districts: districts?.drawn ?? 0 };   // console / perf debugging
 }
 
 const clock = new THREE.Clock();
@@ -1333,6 +1413,7 @@ function loop() {
   if (!paused) {
     zombies?.update(dt * ts, controller.position);
     if (!driving) scavenge?.update(dt);
+    utility?.update(dt, { paused, driving });   // v2.1: generators, switches, monitors, phones, cellars
     particles?.update(dt * ts);
     throwables?.update(dt * ts);
     dayNight?.update(dt);
@@ -1359,6 +1440,7 @@ function loop() {
       if (!shelterTold) { shelterTold = true; hud.toast('Shelter: you catch your breath here (slowly heals)'); }
     }
     outpost?.update(dt, t, !driving);
+    for (const op of ruralOutposts) if (Math.hypot(op.center.x - controller.position.x, op.center.z - controller.position.z) < 60) op.update(dt, t, !driving);
     followers?.update(dt, { paused, driving });
     radio?.update(dt, { paused, driving });
     if (!paused) quests?.update(dt);   // v1.8
@@ -1394,6 +1476,7 @@ function loop() {
   cityProps?.update(dt, t);
   updateCulling(dt);
   streamer?.update(_cam.x, _cam.z, renderDist + 50);   // v1.7
+  far?.update(_cam.x, _cam.z, renderDist);              // v2.1: open-world terrain chunks – every frame, at the outdoor view distance
   if (!paused) outer?.update(_cam.x, _cam.z, renderDist + 60);   // v2.0: streaming radius render distance + 60 m
   updateSun(controller.position);
   reflections?.update(dt, { sky, dayNight, weather, lamps: env.lightLevel !== undefined ? 1 - Math.min(1, env.lightLevel * 2) : 1 });

@@ -27,7 +27,13 @@ export const BOUNDS = { x0: -130, x1: 130, z0: -206, z1: 250 };           // bou
 // (Pine Creek sits at the far end). The countryside is NOT a city zone: the terrain stays hilly (cityMask = 0), but it
 // is playable – walkable, valid for saves, walled at its edges.
 export const COUNTRY = { name: 'Route 9 North', x0: -170, x1: 170, z0: 250, z1: 780 };
-export const WORLD_BOUNDS = { x0: -400, x1: 400, z0: -360, z1: 790 };     // v2.0: the whole county – loop highway, Millbrook, Oakridge
+export const COUNTY = { x0: -400, x1: 400, z0: -360, z1: 790 };           // v2.0: the county – loop highway, Millbrook, Oakridge
+export const WORLD_BOUNDS = { x0: -2600, x1: 2600, z0: -2600, z1: 2600 }; // v2.1: the open world around it
+/** v2.1: metres outside the county rect (0 inside) – the far-land terrain fades in with this */
+export function outsideCounty(x, z) { const C = COUNTY; return Math.hypot(Math.max(C.x0 - x, 0, x - C.x1), Math.max(C.z0 - z, 0, z - C.z1)); }
+// v2.1: the Ash River crosses the far south, west → east (roads ford it on causeways)
+export const ASH_RIVER = { name: 'Ash River', z: -1320, amp: 70, period: 340, half: 7, depth: 6 };
+export function ashZ(x) { return ASH_RIVER.z + ASH_RIVER.amp * Math.sin(x / ASH_RIVER.period); }
 export const HIGHWAY = { name: 'Route 9', half: 4.2, shoulder: 1.8, z0: 246, z1: 772 };
 const sstep = (a, b, x) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
 /** centre line of the country highway: straight out of downtown, two long S-bends, straight again into Pine Creek */
@@ -84,6 +90,72 @@ export const ROADS = [
   { id: 'west', name: 'Oakridge Hill Road', half: 3.6, shoulder: 1.4,
     pts: [[-129, 6], [-160, 6], [-185, 14], ...wig(-200, -300, 10, (x) => [x, 20 + (-200 - x) * 0.9 + 18 * Math.sin((-200 - x) / 22)]), [westX(120), 120]] },
 ];
+// ---- v2.1 the open world: three paved highways out of the county, dirt backroads / farm tracks / logging trails to
+// the countryside points of interest. Dirt roads are narrow, unmarked and may climb 12 %.
+const tw = (a, b, n, f) => Array.from({ length: n + 1 }, (_, i) => { const t = i / n; return f(a + (b - a) * t, t); });
+ROADS.push(
+  { id: 'hwy40', name: 'Highway 40 East', half: 3.8, shoulder: 1.6, pts: [[eastX(200), 200], [380, 206], ...tw(450, 2560, 14, (x) => [x, 250 + 50 * Math.sin(x / 420)])] },
+  { id: 'hwy12', name: 'Highway 12 South', half: 3.8, shoulder: 1.6, pts: [[0, -300], [0, -330], ...tw(-380, -2560, 14, (z) => [40 * Math.sin((z + 380) / 360), z])] },
+  { id: 'hwy9n', name: 'Highway 9 North', half: 3.8, shoulder: 1.6, pts: [[0, 772], [0, 800], ...tw(840, 2560, 12, (z) => [60 * Math.sin((z - 840) / 400), z])] },
+  // dirt: farm tracks
+  { id: 'trk_hollow', name: 'Hollow Creek Lane', dirt: true, half: 2.6, shoulder: 0.8, pts: [[720, 250 + 50 * Math.sin(720 / 420)], [726, 330], [716, 380], [722, 412]] },
+  { id: 'trk_miller', name: 'Miller Farm Road', dirt: true, half: 2.6, shoulder: 0.8, pts: [[westX(-200), -200], [-400, -196], ...tw(-460, -790, 6, (x) => [x, -190 + 14 * Math.sin(x / 60)])] },
+  { id: 'trk_sutter', name: 'Sutter Farm Road', dirt: true, half: 2.6, shoulder: 0.8, pts: [[60 * Math.sin((1400 - 840) / 400), 1400], ...tw(70, 300, 5, (x) => [x, 1400 + 10 * Math.sin(x / 50)])] },
+  // dirt: logging trails + backroads to the sheds
+  { id: 'trl_ridge', name: 'Ridge Logging Trail', dirt: true, half: 2.4, shoulder: 0.6, pts: [[westX(400), 400], ...tw(-420, -1500, 12, (x, t) => [x, 400 + 200 * t + 40 * Math.sin(x / 90)]), ...tw(-1560, -2000, 6, (x, t) => [x, 600 - 560 * t + 30 * Math.sin(x / 70)])] },
+  { id: 'trl_hunter', name: 'Hunter\'s Track', dirt: true, half: 2.4, shoulder: 0.6, pts: [[40 * Math.sin((-900 + 380) / 360), -900], ...tw(-40, -1080, 8, (x) => [x, -900 + 30 * Math.sin(x / 80)])] },
+  { id: 'trl_pump', name: 'Pump House Road', dirt: true, half: 2.6, shoulder: 0.8, pts: [[40 * Math.sin((-1150 + 380) / 360), -1150], ...tw(60, 880, 8, (x, t) => [x, -1150 - 150 * t + 20 * Math.sin(x / 70)])] },
+  { id: 'trl_orchard', name: 'Orchard Lane', dirt: true, half: 2.6, shoulder: 0.8, pts: [[1500, 250 + 50 * Math.sin(1500 / 420)], ...tw(270, 1480, 8, (z) => [1500 + 30 * Math.sin(z / 90), z])] },
+);
+
+// ---- v2.1 Stage D: the central city triples. Seven new neighbourhoods in four districts ring the old grid, all level with
+// it (y 0) and open on every side – the perimeter walls and the street-end barricades are gone. Streets are county-road
+// ribbons with sidewalks (`city`), suburban courts end in turning circles (`bulb`), and `lots` streets get buildings
+// (districtLots() at the end of this file: streamed enterable shops / houses + instanced filler blocks).
+export const CITY_DISTRICTS = [
+  { id: 'dtw', name: 'Downtown West', group: 'Downtown High-Rise Core', kind: 'downtown', x0: -200, x1: -82, z0: 62, z1: 284 },
+  { id: 'med', name: 'Medical Quarter', group: 'East Commercial & Medical Quarter', kind: 'medical', x0: 82, x1: 196, z0: 42, z1: 284 },
+  { id: 'eside', name: 'Eastside', group: 'East Commercial & Medical Quarter', kind: 'commercial', x0: 46, x1: 196, z0: -210, z1: 42 },
+  { id: 'wf', name: 'Westfield', group: 'North & West Suburbs', kind: 'suburb', x0: -290, x1: -46, z0: -210, z1: -44 },
+  { id: 'park', name: 'Westfield Park', group: 'North & West Suburbs', kind: 'park', natural: true, x0: -180, x1: -131, z0: -44, z1: 62 },   // natural ground: Oakridge Hill Road climbs through it,
+  { id: 'ng', name: 'Northgate', group: 'North & West Suburbs', kind: 'suburb', x0: -290, x1: -122, z0: 252, z1: 480, blend: 28 },
+  { id: 'rw', name: 'West Rail Yard', group: 'South Industrial Rail Yard & Docks', kind: 'industrial', x0: -290, x1: 22, z0: -276, z1: -212 },
+];
+const CR = (id, name, pts, o = {}) => ({ id, name, city: true, lots: true, half: 4.2, shoulder: 3, pts, ...o });
+const LANE = { half: 3.4, shoulder: 2.2, bulb: 9 };
+ROADS.push(
+  // Downtown West: the three downtown cross streets run on west, Westgate Avenue ties it to Maple Heights and Northgate
+  CR('dtw_center', 'Center Street West', [[-83, 70], [-198, 70]]),
+  CR('dtw_union', 'Union Street West', [[-83, 140], [-198, 140]]),
+  CR('dtw_harbor', 'Harbor Street West', [[-83, 210], [-198, 210]]),
+  CR('westgate', 'Westgate Avenue', [[-140, 8], [-140, 250], [-140, 436]], { bulb: 10 }),
+  // Northgate (north suburbs)
+  CR('ng_link', 'Northgate Road', [[-139, 268], [-60, 268], [highwayX(268) - 2, 268]], { lots: false }),
+  CR('ng_lane', 'Northgate Lane', [[-141, 300], [-272, 300]], LANE),
+  CR('ng_court', 'Juniper Court', [[-141, 346], [-230, 346]], LANE),
+  CR('ng_larch', 'Larch Court', [[-141, 396], [-272, 396]], LANE),
+  // East Commercial Strip & Medical Quarter
+  CR('med_union', 'Union Street East', [[83, 140], [194, 140]]),
+  CR('med_harbor', 'Harbor Street East', [[83, 210], [194, 210]]),
+  CR('med_ave', 'Mercy Avenue', [[146, 41], [150, 58], [150, 248]]),
+  CR('first_e', '1st Street East', [[46, 6], [104, 6], [122, -8], [152, -9]]),   // between the strip's pharmacy and strip mart
+  CR('depot_e', 'Depot Road', [[45, -72], [120, -72], [155, -76]]),
+  CR('birch_s', 'Birch Lane South', [[89, -173], [89, -196], [186, -196], [185, -260]]),
+  // Westfield (west suburbs): a long drive with five courts, and Railside Road down to the West Rail Yard
+  CR('wf_drive', 'Westfield Drive', [[-46, -132], [-276, -132]], { bulb: 10 }),
+  CR('wf_oak', 'Oak Lane South', [[-89, -43], [-89, -131]], { half: 3.4, shoulder: 2.2 }),
+  CR('wf_c1', 'Aspen Court', [[-130, -131], [-130, -84]], LANE),
+  CR('wf_c2', 'Cedar Court', [[-130, -133], [-130, -186]], LANE),
+  CR('wf_c3', 'Hawthorn Court', [[-180, -131], [-180, -84]], LANE),
+  CR('wf_c4', 'Willow Court', [[-225, -131], [-225, -84]], LANE),
+  CR('wf_c6', 'Poplar Court', [[-265, -131], [-265, -80]], LANE),
+  CR('wf_c5', 'Spruce Court', [[-225, -133], [-225, -186]], LANE),
+  CR('wf_link', 'Railside Road', [[-180, -133], [-180, -251]], { lots: false }),
+  // South Industrial: Yard Road runs on west through the new rail yard (gravel shoulders, warehouses on its north side)
+  { id: 'yard_w', name: 'Yard Road West', half: 4.0, shoulder: 1.4, lots: true, pts: [[0, -252], [-280, -252]] },
+);
+ROADS.find((r) => r.id === 'commerce').lots = true;   // the strip's road gets shops where there is room
+
 // every road resampled every 2 m: [x, z, cumulative length]
 for (const r of ROADS) {
   const out = []; let L = 0;
@@ -102,6 +174,9 @@ for (const r of ROADS) {
     if (Math.sign(a) !== Math.sign(b)) r.bridges.push({ i, s: out[i][2], span: 34, x: out[i][0], z: out[i][1] });
   }
 }
+/** v2.1 Stage D: turning circles at the ends of the suburban courts: [{ x, z, r, road }] */
+export const CUL_DE_SACS = ROADS.filter((r) => r.bulb).map((r) => { const e = r.pts[r.pts.length - 1]; return { x: e[0], z: e[1], r: r.bulb, road: r }; });
+export function inCulDeSac(x, z, m = 0) { return CUL_DE_SACS.some((b) => Math.hypot(x - b.x, z - b.z) <= b.r + m); }
 export const BRIDGES = ROADS.flatMap((r) => r.bridges.map((b) => ({ ...b, road: r.id, half: r.half + r.shoulder })));
 // spatial hash of road segments (24 m cells) for fast distance queries
 const RCELL = 24, _rh = new Map();
@@ -260,9 +335,49 @@ export const LOG_YARD = { x0: -384, x1: -368, z0: 88, z1: 172 };
 // level with the city (y 0) and reached by their own roads.
 export const INDUSTRIAL = { name: 'Industrial & Rail Yard', x0: 22, x1: 196, z0: -288, z1: -214 };
 export const COMMERCIAL = { name: 'Commercial Strip', x0: 120, x1: 200, z0: -62, z1: 42 };
-export const FLAT_ZONES = [INDUSTRIAL, COMMERCIAL];
-export const RAIL = { z: -226, x0: 24, x1: 194 };
+export const FLAT_ZONES = [INDUSTRIAL, COMMERCIAL, ...CITY_DISTRICTS.filter((d) => !d.natural)];   // v2.1 Stage D: + the new districts (the park keeps its hills)
+export const RAIL = { z: -226, x0: 24, x1: 178 };   // v2.1: shortened – Birch Lane South crosses at x 186
+/** v2.1 Stage D: the West Rail Yard's own spur (south of Yard Road West) and the river docks east of the yard */
+export const RAIL_W = { z: -271, x0: -278, x1: -12 };
+export const QUAY = { name: 'Rail Yard Docks', x0: 196, x1: 219, z0: -248, z1: -232 };
+export const PIER = { x0: 219, x1: 229, z0: -243, z1: -237 };
+export function quayAt(x, z) { return inZone(QUAY, x, z) || inZone(PIER, x, z); }
+/** the map's "city" view: the whole central city */
+export const CENTRAL = { name: 'Central City', x0: -294, x1: 214, z0: -296, z1: 484 };
+export function districtAt(x, z, m = 0) { return CITY_DISTRICTS.find((D) => x >= D.x0 - m && x <= D.x1 + m && z >= D.z0 - m && z <= D.z1 + m) ?? null; }
 export function inZone(Z, x, z, m = 0) { return x >= Z.x0 - m && x <= Z.x1 + m && z >= Z.z0 - m && z <= Z.z1 + m; }
+
+// ---- v2.1: countryside points of interest (14) between the towns, on the new highways and dirt roads.
+//   farm     – a red barn + a farmhouse (both streamed by LandmarkLoader), hay, crates, sleepers, a horde
+//   gas      – a highway gas station (streamed; gas_station.glb), crates, a horde
+//   roadblock– an abandoned police roadblock across a highway: cruisers, barricades, cones, an armoury crate, a horde
+//   shed     – a rural shed (outpost_shed.glb, always resident) you can CLAIM as an Outpost
+const hw40 = (x) => 250 + 50 * Math.sin(x / 420), hw12 = (z) => 40 * Math.sin((z + 380) / 360), hw9 = (z) => 60 * Math.sin((z - 840) / 400);
+export const POIS = [
+  // farms: house / barn offsets keep both off the farm track (it arrives from the south / east / west respectively)
+  { id: 'hollow', kind: 'farm', name: 'Hollow Creek Farm', x: 722, z: 425, house: [22, -2], barn: [-26, 20] },
+  { id: 'miller', kind: 'farm', name: 'Miller Farm', x: -812, z: -186, house: [-4, -28], barn: [-30, 22] },
+  { id: 'sutter', kind: 'farm', name: 'Sutter Farm', x: 322, z: 1404, house: [24, -4], barn: [-8, 34] },
+  { id: 'gas40', kind: 'gas', name: 'Highway 40 Gas', x: 1200, z: hw40(1200) + 26, ry: Math.PI },
+  { id: 'gas12', kind: 'gas', name: 'Highway 12 Gas', x: hw12(-1000) + 26, z: -1000, ry: -Math.PI / 2 },
+  { id: 'gas9', kind: 'gas', name: 'Highway 9 Gas', x: hw9(1300) - 26, z: 1300, ry: Math.PI / 2 },
+  { id: 'rb40', kind: 'roadblock', name: 'Highway 40 Roadblock', x: 1850, z: hw40(1850), ry: 0 },
+  { id: 'rb12', kind: 'roadblock', name: 'Highway 12 Roadblock', x: hw12(-1700), z: -1700, ry: Math.PI / 2 },
+  { id: 'rb9', kind: 'roadblock', name: 'Highway 9 Roadblock', x: hw9(2000), z: 2000, ry: Math.PI / 2 },
+  { id: 'shed_ridge', kind: 'shed', name: 'Ridge Cutters\' Shed', x: -1500, z: 588, ry: 0 },
+  { id: 'shed_ranger', kind: 'shed', name: 'West Fire Road Shed', x: -2006, z: 22, ry: 0 },
+  { id: 'shed_hunter', kind: 'shed', name: 'Hunter\'s Shed', x: -1096, z: -880, ry: Math.PI / 2 },
+  { id: 'shed_pump', kind: 'shed', name: 'Pump House', x: 896, z: -1286, ry: -Math.PI / 2 },
+  { id: 'shed_orchard', kind: 'shed', name: 'Orchard Shed', x: 1520, z: 1494, ry: Math.PI },
+];
+// v2.1: where the five driveable stylized vehicles are parked at the start (yaw: forward = (cos, 0, −sin))
+export const STYLIZED_SPOTS = {
+  car2: (() => { const h = HOUSES[0]; return { x: h.drive.x, z: (h.drive.z0 + h.drive.z1) / 2 + (h.ry === 0 ? -1 : 1), yaw: (h.ry === 0 ? 1 : -1) * Math.PI / 2, where: 'a Maple Heights driveway' }; })(),
+  sportcar2: { x: 186, z: -38, yaw: Math.PI, where: 'the Commercial Strip lot' },
+  jeep2: { x: -30, z: 494, yaw: -Math.PI / 2, where: 'Ridge Farm' },
+  microbus4: { x: 296, z: -42, yaw: 0, where: 'Millbrook, by the mill' },
+  sedan1: { x: -323, z: 150, yaw: Math.PI / 2, where: 'Oakridge' },
+};
 
 export const OUTER_LANDMARKS = [
   { id: 'farmhouse', model: 'farmhouse_base', name: 'Ridge Farmhouse', x: -44, z: 486, ry: Math.PI / 2, body: [{ x0: -6, x1: 6, z0: -9, z1: 0, h: 9 }] },
@@ -356,6 +471,7 @@ export function surfaceAt(x, z) {
     if (!inCountry(x, z, 0.5)) return 'outside';
     const ts = townSurface(x, z); if (ts) return ts;                                // v1.7 Pine Creek
     const rq = roadQuery(x, z); if (rq && rq.d <= rq.road.half) return 'street';     // v2.0 county roads
+    if (inCulDeSac(x, z)) return 'street';                                         // v2.1 turning circles
     if (z >= HIGHWAY.z0 && highwayDist(x, z) <= HIGHWAY.half) return 'street';   // v1.7 Route 9
     return 'country';
   }
@@ -586,41 +702,28 @@ export function barricadeSpots() {
   const out = _barr = [];
   const lineX = (x0, x1, z, jitter = 0.15) => { for (let x = x0 + 1.5; x <= x1 - 1.4; x += 3.05) out.push({ x, z: z + (rnd() - 0.5) * jitter, ry: (rnd() - 0.5) * 0.08 }); };
   const lineZ = (z0, z1, x, jitter = 0.15) => { for (let z = z0 + 1.5; z <= z1 - 1.4; z += 3.05) out.push({ x: x + (rnd() - 0.5) * jitter, z, ry: Math.PI / 2 + (rnd() - 0.5) * 0.08 }); };
-  // v1.7: Main Avenue's north end is open – it becomes Route 9 into the countryside
-  // v2.0: Main Avenue's south end is open too – County Road 1 to the south crossroads
-  for (const s of STREETS.slice(0, 2)) for (const xs of [-1, 1]) {   // street ends (v1.7: 1st Street west / Mill Street east now open onto the suburbs)
-    if ((s.name === '1st Street' && xs < 0) || (s.name === 'Mill Street' && xs > 0)) continue;
-    lineZ(s.z - s.half - SIDEWALK, s.z + s.half + SIDEWALK, xs * (DISTRICT.x1 - 1.2));
-  }
-  // v1.7: the suburbs' own dead ends
-  // v2.0: Maple Street runs on west (Oakridge Hill Road) and Elm Street east (Mill Valley Road) – no dead ends any more
-  for (const A of AVENUES.filter((q) => q.suburb)) { lineX(A.x0 - SIDEWALK, A.x1 + SIDEWALK, A.z1 - 1.2); lineX(A.x0 - SIDEWALK, A.x1 + SIDEWALK, A.z0 + 1.2); }
-  for (const a of ALLEYS.filter((q) => q.name === 'West Alley' || q.name === 'East Alley')) { lineX(a.x0, a.x1, a.z1 - 1.2); lineX(a.x0, a.x1, a.z0 + 1.2); }
-  lineZ(-74, -70, DISTRICT.x1 - 1.2);                                             // depot lane
-  lineZ(LOTS.gasHeart.z0, LOTS.gasHeart.z1, LOTS.gasHeart.x0 + 0.4);              // behind the gas-station heart
+  // v2.1 Stage D: every street-end, dead-end and district-edge barricade line is gone – the streets run on into the new
+  // districts. What is left are fortifications: the safehouse yard and the depot gate.
   // the safehouse yard: fortified with barriers along 1st Street and the south fence line
   lineX(LOTS.safehouse.x0, LOTS.safehouse.x1 - 2.5, LOTS.safehouse.z1 - 0.6, 0.05);
   lineX(LOTS.safehouse.x0, LOTS.safehouse.x1 - 2.5, LOTS.safehouse.z0 + 0.6, 0.05);
   // the depot gate: barriers along the sidewalk with an opening in the middle
   lineZ(LOTS.depot.z0, -76, LOTS.depot.x0 + 0.5, 0.05); lineZ(-66, LOTS.depot.z1, LOTS.depot.x0 + 0.5, 0.05);
-  // v1.4 downtown: side avenues' north ends, the Harbor Lane dead ends
-  for (const A of DT_AVENUES.slice(1)) lineX(A.x0 - SIDEWALK, A.x1 + SIDEWALK, A.z1 - 1.2);
-  for (const s of DT_STREETS) for (const xs of [-1, 1]) if (!(s.name === 'Center Street' && xs > 0)) lineZ(s.z - s.half - SIDEWALK, s.z + s.half + SIDEWALK, xs < 0 ? s.x0 + 1.2 : s.x1 - 1.2);
   return out;
 }
 
 /** cone + sawhorse dressing near the barricades and the depot gate */
 export function coneSpots() {
   return [[-9.6, 245.6], [9.4, 244.8], [-10.4, -201.5], [10.2, -201.8],   // v1.7 / v2.0: both ends of Main Avenue are open – cones pushed to the kerbs
-    [41.5, 3], [41.2, 9.5], [-41.6, -129], [-127.4, 11.8], [127.2, -138.2],   // v1.7: the old 1st St west / Mill St east ends are open [11.6, -77.5], [11.4, -64.6], [12.6, -78.4],
+    [-127.4, 11.8], [127.2, -138.2],   // v1.7: the old 1st St west / Mill St east ends are open [11.6, -77.5], [11.4, -64.6], [12.6, -78.4],
     [-11.5, -2.8], [-11.8, -22.6], [2.2, -128], [-3.2, -136.4],
     // v1.4 downtown
-    [-62, 244], [-58.5, 243.2], [58, 244.4], [61.8, 243.6], [78.4, 137], [78, 143.5], [-78.2, 207], [-78.6, 213.2],
+    [-62, 244], [-58.5, 243.2], [58, 244.4], [61.8, 243.6],   // v2.1: the Union / Harbor Street ends are open now
     [-2.6, 136.8], [1.8, 143.4], [11.2, 79.2], [11.6, 98.6], [-11.4, 149.4], [-11.2, 168.4]];
 }
 export function sawhorseSpots() {
-  return [{ x: -9.2, z: 242, ry: Math.PI / 2 }, { x: -11.2, z: -200, ry: Math.PI / 2 }, { x: 40, z: 6, ry: Math.PI / 2 }, { x: -40, z: -132, ry: Math.PI / 2 }, { x: 12, z: -71, ry: Math.PI / 2 },
-    { x: 60, z: 242.5, ry: 0.15 }, { x: 77, z: 78.2, ry: 0.1 }, { x: -77, z: 140, ry: Math.PI / 2 }];
+  return [{ x: -9.2, z: 242, ry: Math.PI / 2 }, { x: -11.2, z: -200, ry: Math.PI / 2 }, { x: 12, z: -71, ry: Math.PI / 2 },
+    { x: 60, z: 242.5, ry: 0.15 }, { x: 77, z: 78.2, ry: 0.1 }];   // v2.1: the 1st St / Mill St / Union St sawhorses are gone (open streets)
 }
 
 /** dumpsters in the alleys: [{ x, z, ry }] */
@@ -682,28 +785,165 @@ export function parkedCarSpots() {
   const kept = out.filter((c) => !avoid.some(([x, z, d]) => Math.hypot(c.x - x, c.z - z) < d));
   out.length = 0; out.push(...kept, ...fixed);
   // v1.7: a wreck in most suburban driveways (rusted_car.glb faces +x: ry ±π/2 points it along the driveway)
-  HOUSES.forEach((h, i) => { if (i % 4 !== 3) out.push({ x: h.drive.x, z: (h.drive.z0 + h.drive.z1) / 2 + (h.ry === 0 ? -1 : 1), ry: (h.ry === 0 ? 1 : -1) * Math.PI / 2 + (i % 3 - 1) * 0.06 }); });
+  // v2.1: the first Maple Heights driveway now holds a driveable stylized hatchback instead of a wreck (STYLIZED_SPOTS)
+  HOUSES.forEach((h, i) => { if (i % 4 !== 3 && i !== 0) out.push({ x: h.drive.x, z: (h.drive.z0 + h.drive.z1) / 2 + (h.ry === 0 ? -1 : 1), ry: (h.ry === 0 ? 1 : -1) * Math.PI / 2 + (i % 3 - 1) * 0.06 }); });
   return out;
 }
 
-/** invisible boundary walls (keep everyone inside the city): [{ x0, x1, z0, z1 }] */
+/** invisible boundary walls – v2.1 Stage D: the city is open on every side; the only wall left is the world's outer edge */
 export function boundaryWalls() {
-  const t = 1.5, D = DISTRICT, T = DOWNTOWN;
-  const W = WEST_SUBURB, E = EAST_SUBURB, gap = 7.6;   // v1.7: openings where 1st Street / Mill Street run on into the suburbs
+  const t = 1.5, W = WORLD_BOUNDS;
   return [
-    { x0: D.x0 - t, x1: D.x0, z0: D.z0 - t, z1: 6 - gap }, { x0: D.x0 - t, x1: D.x0, z0: 6 + gap, z1: D.z1 },   // district west side (1st St gap)
-    { x0: D.x1, x1: D.x1 + t, z0: D.z0 - t, z1: -132 - gap }, { x0: D.x1, x1: D.x1 + t, z0: -132 + gap, z1: D.z1 },   // east side (Mill St gap)
-    // Maple Heights (west) and Elm Park (east) outer walls
-    { x0: W.x0 - t, x1: W.x0, z0: W.z0 - t, z1: 6 - gap }, { x0: W.x0 - t, x1: W.x0, z0: 6 + gap, z1: W.z1 + t },   // v2.0: Oakridge Hill Road gap
+    { x0: W.x0 - t, x1: W.x0, z0: W.z0 - t, z1: W.z1 + t }, { x0: W.x1, x1: W.x1 + t, z0: W.z0 - t, z1: W.z1 + t },
     { x0: W.x0, x1: W.x1, z0: W.z1, z1: W.z1 + t }, { x0: W.x0, x1: W.x1, z0: W.z0 - t, z1: W.z0 },
-    { x0: E.x1, x1: E.x1 + t, z0: E.z0 - t, z1: -132 - gap }, { x0: E.x1, x1: E.x1 + t, z0: -132 + gap, z1: E.z1 + t },   // v2.0: Mill Valley Road gap
-    { x0: E.x0, x1: E.x1, z0: E.z1, z1: E.z1 + t }, { x0: E.x0, x1: E.x1, z0: E.z0 - t, z1: E.z0 },
-    { x0: D.x0, x1: -9.6, z0: D.z0 - t, z1: D.z0 }, { x0: 9.6, x1: D.x1, z0: D.z0 - t, z1: D.z0 },        // south edge (v2.0: County Road 1 gap)
-    { x0: T.x0 - t, x1: T.x0 - t + t, z0: T.z0 - t, z1: T.z1 + t }, { x0: T.x1, x1: T.x1 + t, z0: T.z0 - t, z1: 70 - gap }, { x0: T.x1, x1: T.x1 + t, z0: 70 + gap, z1: T.z1 + t },   // downtown sides (v2.0: Commerce Avenue gap)
-    { x0: T.x0, x1: -10.2, z0: T.z1, z1: T.z1 + t }, { x0: 10.2, x1: T.x1, z0: T.z1, z1: T.z1 + t },       // north edge (v1.7: Route 9 gap)
-    // v2.0: the county's outer edge (the old countryside side walls and downtown shoulders are gone – it's all open land)
-    { x0: WORLD_BOUNDS.x0 - t, x1: WORLD_BOUNDS.x0, z0: WORLD_BOUNDS.z0 - t, z1: WORLD_BOUNDS.z1 + t }, { x0: WORLD_BOUNDS.x1, x1: WORLD_BOUNDS.x1 + t, z0: WORLD_BOUNDS.z0 - t, z1: WORLD_BOUNDS.z1 + t },
-    { x0: WORLD_BOUNDS.x0, x1: WORLD_BOUNDS.x1, z0: WORLD_BOUNDS.z1, z1: WORLD_BOUNDS.z1 + t }, { x0: WORLD_BOUNDS.x0, x1: WORLD_BOUNDS.x1, z0: WORLD_BOUNDS.z0 - t, z1: WORLD_BOUNDS.z0 },
-    { x0: T.x0 - t, x1: D.x0, z0: T.z0 - t, z1: T.z0 }, { x0: D.x1, x1: T.x1 + t, z0: T.z0 - t, z1: T.z0 },   // downtown's southern shoulders
   ];
+}
+
+// the heavy buildings at the farms and gas stations stream like the towns (spec = which interior / furniture layout)
+for (const P of POIS) {
+  if (P.kind === 'farm') {
+    OUTER_LANDMARKS.push({ id: `${P.id}_barn`, model: 'red_barn', name: `${P.name} Barn`, poi: P.id, spec: 'barn', x: P.x + P.barn[0], z: P.z + P.barn[1], ry: Math.PI / 2, body: [{ x0: -7, x1: 7, z0: -16, z1: 0, h: 9 }] });
+    const house = P.id === 'sutter' ? { model: 'farmhouse_base', spec: 'farmhouse', body: [{ x0: -6, x1: 6, z0: -9, z1: 0, h: 9 }] }
+      : P.id === 'hollow' ? { model: 'house_2story', spec: 'house2', keep: true, body: [{ x0: -5, x1: 5, z0: -9, z1: 0, h: 8 }] }
+      : { model: 'suburban_house', spec: 'suburban', keep: true, body: [{ x0: -6, x1: 6, z0: -10, z1: 0, h: 6 }] };
+    OUTER_LANDMARKS.push({ id: `${P.id}_house`, name: `${P.name} House`, poi: P.id, x: P.x + P.house[0], z: P.z + P.house[1], ry: -Math.PI / 2, ...house });
+  } else if (P.kind === 'gas') {
+    OUTER_LANDMARKS.push({ id: P.id, model: 'gas_station', name: P.name, poi: P.id, spec: 'gas', keep: true, x: P.x, z: P.z, ry: P.ry, body: [{ x0: -4.5, x1: 4.5, z0: -7.2, z1: -0.8, h: 4 }] });
+  }
+}
+
+// ---------------------------------------------------------------------------------- v2.1 Stage D: district buildings
+/**
+ * Model footprints (local: front = +Z, origin = middle of the front wall, measured from the GLBs; h = height).
+ * Every new building reuses a model the game already ships.
+ */
+export const FOOT = {
+  storefront: { x0: -5.3, x1: 5.3, z0: -10.2, z1: 1.6, h: 9.7 },
+  office_tower: { x0: -8.3, x1: 8.3, z0: -13.3, z1: 2.2, h: 27.9 },
+  apartment_tower: { x0: -8.1, x1: 7.3, z0: -13.3, z1: 1.6, h: 19.9 },
+  suburban_house: { x0: -6.5, x1: 6.5, z0: -10.5, z1: 1.3, h: 6 },
+  house_2story: { x0: -4.9, x1: 4.9, z0: -8.6, z1: 1.0, h: 8.8 },
+  apartment_2story: { x0: -6.2, x1: 6.2, z0: -10.3, z1: 1.4, h: 7.6 },
+  corner_store: { x0: -5.7, x1: 5.7, z0: -10.3, z1: 0.4, h: 4.6 },
+  clinic_interior: { x0: -6.2, x1: 6.2, z0: -11.3, z1: 1.3, h: 4.3 },
+  diner_cafe: { x0: -7.2, x1: 7.2, z0: -11.2, z1: 0.7, h: 5.5 },
+  gas_station: { x0: -8, x1: 8, z0: -8, z1: 12, h: 7.4 },
+  mill_warehouse: { x0: -12.5, x1: 12.1, z0: -16.5, z1: 0.5, h: 18.3 },
+  hardware_store: { x0: -8.2, x1: 8.2, z0: -14.2, z1: 1.9, h: 6.2 },
+};
+const SPEC_OF = { corner_store: 'store', clinic_interior: 'clinic', apartment_2story: 'apartment', house_2story: 'house2', suburban_house: 'suburban', diner_cafe: 'diner', hardware_store: 'hardware', gas_station: 'gas', mill_warehouse: 'mill' };
+const KEEP_MODELS = new Set(['corner_store', 'clinic_interior', 'apartment_2story', 'house_2story', 'suburban_house']);   // resident since boot
+const BODY_OF = {
+  gas_station: [{ x0: -4.5, x1: 4.5, z0: -7.2, z1: -0.8, h: 4 }],
+  mill_warehouse: [{ x0: -10, x1: 10, z0: -16, z1: 0, h: 10 }, { x0: -12.4, x1: -10.4, z0: -15, z1: -13, h: 18 }],
+};
+const NAME_POOL = {
+  corner_store: ['Quick Stop', 'Corner Grocer', 'Union Grocer', 'Harbor Deli', 'Eastside Foods', 'Mercy Mart'],
+  clinic_interior: ['Mercy Pharmacy', 'Quarter Clinic', 'Mercy Medical Supply', 'Harbor Drugs', 'Eastside Pharmacy'],
+  diner_cafe: ['Night Owl Cafe', 'Blue Plate Diner', 'Harbor Grill', 'Sunny Side Diner'],
+  hardware_store: ['Eastside Tool & Supply', 'Westgate Hardware'],
+  gas_station: ['Mercy Fuel', 'Eastside Gas'],
+  apartment_2story: ['Westgate Flats', 'Union Court Apartments'],
+  mill_warehouse: ['Yard Warehouse West', 'Rail Freight Shed'],
+};
+/** what goes on the streets of each district: enterable quotas, chance a slot is one of them, towers, filler mix, setback */
+const LOT_PLAN = {
+  dtw:   { setback: 0.6, enter: { corner_store: 2, apartment_2story: 2, diner_cafe: 1, hardware_store: 1 }, p: 0.2, tower: 0.24, filler: ['storefront'] },
+  med:   { setback: 0.6, enter: { clinic_interior: 4, corner_store: 2, diner_cafe: 2, gas_station: 1 }, p: 0.32, tower: 0.1, filler: ['storefront'] },
+  eside: { setback: 0.6, enter: { corner_store: 2, gas_station: 1, diner_cafe: 1, hardware_store: 1, clinic_interior: 1 }, p: 0.45, tower: 0, filler: ['storefront'] },
+  wf:    { setback: 5, enter: { suburban_house: 6, house_2story: 3 }, p: 0.4, tower: 0, filler: ['suburban_house', 'suburban_house', 'house_2story'] },
+  ng:    { setback: 5, enter: { suburban_house: 4, house_2story: 2 }, p: 0.4, tower: 0, filler: ['suburban_house', 'house_2story'] },
+  rw:    { setback: 3, enter: { mill_warehouse: 2 }, p: 0.4, tower: 0, filler: ['mill_warehouse'], side: 1 },
+};
+/** oriented footprint helpers (three.js rotation.y: local (x, z) → (x cos + z sin, −x sin + z cos)) */
+const toWorld = (L, lx, lz) => { const c = Math.cos(L.ry), s = Math.sin(L.ry); return [L.x + lx * c + lz * s, L.z - lx * s + lz * c]; };
+const toLocal = (L, x, z) => { const c = Math.cos(L.ry), s = Math.sin(L.ry), dx = x - L.x, dz = z - L.z; return [dx * c - dz * s, dx * s + dz * c]; };
+export function lotCorners(L) { const F = FOOT[L.model]; return [toWorld(L, F.x0, F.z0), toWorld(L, F.x1, F.z0), toWorld(L, F.x1, F.z1), toWorld(L, F.x0, F.z1)]; }
+export function inLot(L, x, z, pad = 0) { const F = FOOT[L.model], [lx, lz] = toLocal(L, x, z); return lx > F.x0 - pad && lx < F.x1 + pad && lz > F.z0 - pad && lz < F.z1 + pad; }
+
+let _lots = null;
+/**
+ * Lots along every `lots` street of the new districts, both sides, facing the street. A lot must sit inside its
+ * district, clear of every road / turning circle / the river / Route 9, clear of the old grid, the strip, the yard and
+ * any landmark, and 1.2 m from its neighbours. Deterministic (the same city every run, so saves keep their keys).
+ * Each: { model, x, z, ry, dist, enter, id?, name?, tint }
+ */
+export function districtLots() {
+  if (_lots) return _lots;
+  const out = _lots = [];
+  let seed = 2101; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const quota = Object.fromEntries(Object.entries(LOT_PLAN).map(([k, v]) => [k, { ...v.enter }]));
+  const count = {};
+  const lmBoxes = OUTER_LANDMARKS.flatMap((L) => (L.body ?? []).map((b) => { const c = [toWorld(L, b.x0, b.z0), toWorld(L, b.x1, b.z1), toWorld(L, b.x0, b.z1), toWorld(L, b.x1, b.z0)]; return { x0: Math.min(...c.map((p) => p[0])), x1: Math.max(...c.map((p) => p[0])), z0: Math.min(...c.map((p) => p[1])), z1: Math.max(...c.map((p) => p[1])) }; }));
+  const keepOut = [INDUSTRIAL, COMMERCIAL, { x0: RAIL_W.x0 - 2, x1: RAIL_W.x1 + 2, z0: RAIL_W.z - 4, z1: RAIL_W.z + 4 }, QUAY, ...FIELDS, ...lmBoxes];
+  const free = (L, D) => {
+    const F = FOOT[L.model], c = lotCorners(L);
+    if (c.some(([x, z]) => !inZone(D, x, z, 1))) return false;
+    const cx = (c[0][0] + c[2][0]) / 2, cz = (c[0][1] + c[2][1]) / 2, rad = Math.hypot(F.x1 - F.x0, F.z1 - F.z0) / 2;
+    for (let lx = F.x0; lx <= F.x1 + 0.01; lx += Math.max(1, (F.x1 - F.x0) / Math.ceil((F.x1 - F.x0) / 2))) {
+      for (let lz = F.z0; lz <= F.z1 + 0.01; lz += Math.max(1, (F.z1 - F.z0) / Math.ceil((F.z1 - F.z0) / 2))) {
+        const [x, z] = toWorld(L, lx, lz);
+        const q = roadQuery(x, z); if (q && q.d < q.road.half + q.road.shoulder + 0.4) return false;
+        if (inCulDeSac(x, z, 3) || inCity(x, z, 1.5) || keepOut.some((r) => inZone(r, x, z, 1))) return false;
+        if (Math.abs(x - riverX(z)) < RIVER.half + 12) return false;
+        if (z > HIGHWAY.z0 - 6 && highwayDist(x, z) < HIGHWAY.half + HIGHWAY.shoulder + 3) return false;
+      }
+    }
+    for (const o of out) {
+      if (Math.hypot(o.cx - cx, o.cz - cz) > o.rad + rad + 1.5) continue;
+      if (c.some(([x, z]) => inLot(o, x, z, 1.2)) || o.corners.some(([x, z]) => inLot(L, x, z, 1.2)) || inLot(o, cx, cz, 1.2)) return false;
+    }
+    L.cx = cx; L.cz = cz; L.rad = rad; L.corners = c; return true;
+  };
+  let tower = 0;
+  for (const r of ROADS.filter((q) => q.lots)) {
+    for (let k = 0; k < r.pts.length - 1; k++) {
+      const [ax, az] = r.pts[k], [bx, bz] = r.pts[k + 1], len = Math.hypot(bx - ax, bz - az); if (len < 14) continue;
+      const dx = (bx - ax) / len, dz = (bz - az) / len;
+      for (const side of [-1, 1]) {
+        const nx = side * dz, nz = -side * dx, ry = Math.atan2(-nx, -nz);   // the facade looks back at the street
+        let t = 6;
+        while (t < len - 6) {
+          const px = ax + dx * t, pz = az + dz * t, D = districtAt(px + nx * 14, pz + nz * 14), plan = D && LOT_PLAN[D.id];
+          if (!plan || (plan.side && plan.side !== Math.sign(nz || nx))) { t += 4; continue; }
+          // what would we like here?  an enterable (quota left), a tower, or filler
+          const wants = [];
+          const q = quota[D.id], left = Object.keys(q).filter((m) => q[m] > 0);
+          const pick = left.length && rnd() < plan.p ? left[Math.floor(rnd() * left.length)] : null;
+          if (pick) wants.push(pick);
+          if (plan.tower && rnd() < plan.tower) wants.push((tower++ % 2) ? 'apartment_tower' : 'office_tower');
+          wants.push(plan.filler[Math.floor(rnd() * plan.filler.length)], plan.filler[0]);
+          let placed = null;
+          for (const model of wants) {
+            const F = FOOT[model], w = F.x1 - F.x0, off = r.half + r.shoulder + plan.setback + F.z1, mid = (F.x0 + F.x1) / 2;
+            const L = { model, x: px + dx * (w / 2) + nx * off - Math.cos(ry) * mid, z: pz + dz * (w / 2) + nz * off + Math.sin(ry) * mid, ry, dist: D.id };
+            if (free(L, D)) { placed = L; break; }
+          }
+          if (!placed) { t += 3; continue; }
+          const F = FOOT[placed.model];
+          placed.tint = Math.floor(rnd() * 6);
+          if (pick && placed.model === pick) {
+            q[pick]--; count[pick] = (count[pick] ?? 0) + 1;
+            placed.enter = true; placed.id = `${D.id}_${pick.split('_')[0]}${count[pick]}`;
+            const pool = NAME_POOL[pick];
+            placed.name = pool ? pool[(count[pick] - 1) % pool.length] : `${r.name} house`;
+          }
+          out.push(placed);
+          t += (F.x1 - F.x0) + 1.6 + (D.kind === 'suburb' ? 3 + rnd() * 3 : 0);
+        }
+      }
+    }
+  }
+  return out;
+}
+// the enterable lots stream like every other outer landmark (spec → interior layout + furniture)
+for (const L of districtLots()) if (L.enter) {
+  OUTER_LANDMARKS.push({ id: L.id, model: L.model, name: L.name, dist: L.dist, spec: SPEC_OF[L.model], keep: KEEP_MODELS.has(L.model) || undefined, x: L.x, z: L.z, ry: L.ry,
+    body: BODY_OF[L.model] ?? [{ x0: FOOT[L.model].x0 + 0.3, x1: FOOT[L.model].x1 - 0.3, z0: FOOT[L.model].z0 + 0.3, z1: Math.min(0, FOOT[L.model].z1), h: FOOT[L.model].h }] });
+}
+/** v2.1 Stage D: the central city's footprint (old zones + new districts), m² – shown in the guide */
+export function centralArea() {
+  let a = 0; const st = 4;
+  for (let x = CENTRAL.x0; x < CENTRAL.x1; x += st) for (let z = CENTRAL.z0; z < CENTRAL.z1; z += st) if (inCity(x, z) || FLAT_ZONES.some((Z) => inZone(Z, x, z)) || districtAt(x, z)) a += st * st;
+  return a;
 }

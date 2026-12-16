@@ -28,6 +28,12 @@ const CSS = `
 .p6-compass canvas { width: 100%; height: 100%; display: block; }
 body.touch .p6-compass { top: 78px; width: 210px; height: 24px; }
 body.touch.driving .p6-compass { top: 10px; }
+.p6-mini { position: absolute; right: 14px; top: 52px; width: 150px; height: 150px; border-radius: 50%; overflow: hidden; pointer-events: auto; cursor: pointer;
+  box-shadow: 0 0 0 2px rgba(201,162,92,.55), 0 4px 18px rgba(0,0,0,.55); background: #2b2d22; }
+.p6-mini canvas { width: 100%; height: 100%; display: block; }
+.p6-mini.off { display: none; }
+body.touch .p6-mini { right: 3%; top: 66px; width: 112px; height: 112px; }
+@media (max-height: 420px) { body.touch .p6-mini { width: 92px; height: 92px; top: 60px; } }
 `;
 
 const COL = { player: '#f2e6c8', truck: '#d9b26b', follower: '#78c98a', house: '#e3c98c', poi: '#c9a25c', crate: '#e8b04a', looted: '#6c665c',
@@ -69,6 +75,7 @@ export class MapSystem {
     this.canvas.addEventListener('contextmenu', (e) => { e.preventDefault(); this.setWaypoint(null); this.#draw(); });
     el.addEventListener('pointerdown', (e) => { if (e.target === el) this.close(); });
     window.addEventListener('keydown', (e) => {
+      if (e.code === 'KeyN' && !e.repeat && !this.isOpen && this.canOpen?.() !== false) { this.minimap = !this.minimap; try { localStorage.setItem('dr_minimap', this.minimap ? '1' : '0'); } catch { /* private mode */ } return; }   // v2.1
       if (e.code !== 'KeyM' || e.repeat) return;
       if (this.isOpen) this.close(); else if (this.canOpen?.() !== false) this.open();
     });
@@ -80,6 +87,14 @@ export class MapSystem {
     (this.hud.root ?? document.body).appendChild(this.compass);
     this.cctx = this.compass.querySelector('canvas').getContext('2d');
 
+    // ---- v2.1 Stage D: HUD minimap (north up) – tap / click it for the full map
+    this.mini = document.createElement('div'); this.mini.className = 'p6-mini'; this.mini.title = 'Map (M)';
+    this.mini.innerHTML = '<canvas></canvas>';
+    (this.hud.root ?? document.body).appendChild(this.mini);
+    this.mcv = this.mini.querySelector('canvas'); this.mctx = this.mcv.getContext('2d'); this._miniT = 0;
+    try { if (localStorage.getItem('dr_minimap') === '0') this.mini.classList.add('off'); } catch { /* private mode */ }
+    this.mini.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); if (!this.isOpen && this.canOpen?.() !== false) this.open(); });
+
     // ---- 3D beacon
     this.beacon = this.#makeBeacon(); this.scene.add(this.beacon); this.beacon.visible = false;
     this.base = null;   // pre-rendered terrain layer (built on first open)
@@ -88,7 +103,7 @@ export class MapSystem {
   /** v1.7: the map shows either the city or the whole world (the countryside is ~1 km long) */
   #setBounds() {
     const C = this.city; if (!C) return;
-    const D = this.region === 'world' && C.WORLD_BOUNDS ? C.WORLD_BOUNDS : (C.BOUNDS ?? C.DISTRICT);
+    const D = this.region === 'world' && C.WORLD_BOUNDS ? C.WORLD_BOUNDS : (C.CENTRAL ?? C.BOUNDS ?? C.DISTRICT);   // v2.1 Stage D: the whole central city
     BOUNDS = { x0: D.x0 - 14, x1: D.x1 + 14, z0: D.z0 - 8, z1: D.z1 + 8 };
   }
   setRegion(r) {
@@ -101,7 +116,7 @@ export class MapSystem {
   open() {
     if (this.isOpen) return;
     const B = this.city?.BOUNDS, p = this.controller?.position;
-    if (B && p && this.city.WORLD_BOUNDS && !this.city.inCity(p.x, p.z, 4)) this.setRegion('world');   // v2.0: anywhere out of town
+    if (B && p && this.city.WORLD_BOUNDS) { const K = this.city.CENTRAL; if (K ? !this.city.inZone(K, p.x, p.z, -10) : !this.city.inCity(p.x, p.z, 4)) this.setRegion('world'); }   // v2.0: anywhere out of town
     this.el.classList.add('show'); this.#layout(); this.#draw(); this.onOpen?.(); }
   close() { if (!this.isOpen) return; this.el.classList.remove('show'); this.onClose?.(); }
   toggle() { if (this.isOpen) this.close(); else this.open(); }
@@ -149,7 +164,7 @@ export class MapSystem {
     const poly0 = (pts, fill) => { g.beginPath(); pts.forEach(([x, z], i) => { const [px, py] = this.toMap(x, z); if (i) g.lineTo(px, py); else g.moveTo(px, py); }); g.closePath(); g.fillStyle = fill; g.fill(); };
     const text = (t, x, z, along) => { const [px, py] = this.toMap(x, z); g.save(); g.translate(px, py); g.rotate((along === 'z' ? Math.PI / 2 : 0) + this.turn); g.fillText(t, 0, 0); g.restore(); };
     g.fillStyle = '#2b2d22'; g.fillRect(0, 0, w, h);                                   // fields / hills outside
-    if (C.COUNTRY && this.region === 'world') this.#countryLayer(g, R, poly0);
+    if (C.COUNTRY) this.#countryLayer(g, R, poly0);   // v2.1 Stage D: the city view needs the districts and their streets too
     for (const z of C.ZONES ?? [C.DISTRICT]) R(z, '#3a3832');                          // lots & yards (v1.4: district + downtown)
     for (const k of Object.values(C.LOTS)) R(k, '#433f35');
     const A = C.AVENUE, AV = C.AVENUES ?? [A];
@@ -206,10 +221,11 @@ export class MapSystem {
   #countryLayer(g, R, poly) {
     const C = this.city, K = C.COUNTRY, s = this.dpr;
     // hill shading, coarse (every 6 m)
-    const WB = C.WORLD_BOUNDS, st = 8;   // v2.0: the whole county, hill-shaded
-    for (let z = WB.z0; z < WB.z1; z += st) for (let x = WB.x0; x < WB.x1; x += st) {
-      if (C.inCity(x + 4, z + 4)) continue;
-      const h = this.heightAt(x + 4, z + 4), sx = this.heightAt(x + 8, z + 4) - this.heightAt(x, z + 4);
+    const WB = C.WORLD_BOUNDS, V = { x0: Math.max(WB.x0, BOUNDS.x0), x1: Math.min(WB.x1, BOUNDS.x1), z0: Math.max(WB.z0, BOUNDS.z0), z1: Math.min(WB.z1, BOUNDS.z1) };
+    const st = Math.max(6, Math.round(Math.max(V.x1 - V.x0, V.z1 - V.z0) / 260));   // v2.0: hill-shaded; v2.1: only what is on the canvas, the step scales with it
+    for (let z = V.z0; z < V.z1; z += st) for (let x = V.x0; x < V.x1; x += st) {
+      if (C.inCity(x + 4, z + 4) || C.FLAT_ZONES?.some((Z) => C.inZone(Z, x + st / 2, z + st / 2, -st))) continue;   // v2.1: the level districts are painted over anyway
+      const h = this.heightAt(x + st / 2, z + st / 2), sx = (this.heightAt(x + st, z + st / 2) - this.heightAt(x, z + st / 2)) * 8 / st;
       const l = THREE.MathUtils.clamp(36 + h * 0.9 - sx * 3, 16, 72);
       R({ x0: x, x1: x + st + 0.4, z0: z, z1: z + st + 0.4 }, `rgb(${l * 0.82 | 0},${l * 0.9 | 0},${l * 0.6 | 0})`);
     }
@@ -219,16 +235,30 @@ export class MapSystem {
       for (let z = WB.z0; z <= WB.z1; z += 8) { const [px, py] = this.toMap(C.riverX(z), z); if (z === WB.z0) g.moveTo(px, py); else g.lineTo(px, py); }
       g.stroke();
     }
+    for (const Zn of C.FLAT_ZONES ?? []) R(Zn, 'rgba(60,58,54,.92)');
+    for (const Zn of (C.CITY_DISTRICTS ?? []).filter((d) => d.kind === 'park')) R(Zn, 'rgba(52,74,40,.75)');   // v2.0 Stage D lots; v2.1: + the new districts (under their streets)
     for (const r of C.ROADS ?? []) {
-      for (const [col, w] of [['#2a2925', (r.half + r.shoulder) * 2], ['#56534d', r.half * 2]]) {
+      const styles = r.dirt ? [['#4a3a28', (r.half + r.shoulder) * 2], ['#8a7050', r.half * 2]] : r.city ? [['#7d786d', (r.half + r.shoulder) * 2], ['#56534d', r.half * 2]] : [['#2a2925', (r.half + r.shoulder) * 2], ['#56534d', r.half * 2]];   // v2.1: dirt tracks brown, city streets with sidewalks
+      for (const [col, w] of styles) {
         g.strokeStyle = col; g.lineWidth = w * this.scale; g.lineCap = 'round'; g.lineJoin = 'round'; g.beginPath();
         r.samples.forEach(([x, z], i) => { const [px, py] = this.toMap(x, z); if (i) g.lineTo(px, py); else g.moveTo(px, py); });
         g.stroke();
       }
       for (const b of r.bridges) { const [px, py] = this.toMap(b.x, b.z); g.fillStyle = '#9a958a'; g.beginPath(); g.arc(px, py, Math.max(3, (r.half + 2) * this.scale), 0, 6.283); g.fill(); }
     }
+    for (const b of C.CUL_DE_SACS ?? []) {   // v2.1 Stage D turning circles
+      const [px, py] = this.toMap(b.x, b.z);
+      g.fillStyle = '#7d786d'; g.beginPath(); g.arc(px, py, (b.r + b.road.shoulder) * this.scale, 0, 6.283); g.fill();
+      g.fillStyle = '#56534d'; g.beginPath(); g.arc(px, py, b.r * this.scale, 0, 6.283); g.fill();
+    }
+    if (C.districtLots) {   // v2.1 Stage D buildings (streamed or not), the new rail spur and the docks
+      for (const L of C.districtLots()) poly(C.lotCorners(L), L.enter ? '#4d4234' : /tower/.test(L.model) ? '#2a3238' : '#241f1b');
+      if (C.RAIL_W) R({ x0: C.RAIL_W.x0, x1: C.RAIL_W.x1, z0: C.RAIL_W.z - 1.4, z1: C.RAIL_W.z + 1.4 }, '#6e5a4a');
+      if (C.QUAY) { R(C.QUAY, '#8a867e'); R(C.PIER, '#8a7454'); }
+    }
     g.save(); g.fillStyle = 'rgba(233,225,210,.5)'; g.font = `600 ${Math.round(9 * s)}px "Segoe UI", sans-serif`;
-    for (const [t, x, z] of [['PERIMETER LOOP', 300, -292], ['CR 1', 6, -250], ['MILL VALLEY RD', 175, -140], ['OAKRIDGE HILL RD', -235, 30], ['BRAMBLE RIVER', 250, 300], ['COMMERCE AVE', 160, -100], ['YARD RD', 150, -246]]) {
+    for (const [t, x, z] of [['PERIMETER LOOP', 300, -292], ['CR 1', 6, -250], ['MILL VALLEY RD', 175, -140], ['OAKRIDGE HILL RD', -235, 30], ['BRAMBLE RIVER', 250, 300], ['COMMERCE AVE', 160, -100], ['YARD RD', 150, -246],
+      ...(C.ROADS ?? []).filter((q) => q.city || q.dirt || /^hwy/.test(q.id) || q.id === 'yard_w').map((q) => { const m = q.samples[Math.floor(q.samples.length * (q.dirt || /^hwy/.test(q.id) ? 0.5 : 0.35))]; return [q.name.toUpperCase().replace(' STREET', ' ST').replace(' AVENUE', ' AVE'), m[0] + 2, m[1] + 1.5]; })]) {   // v2.1
       const [px, py] = this.toMap(x, z); g.save(); g.translate(px, py); g.rotate(this.turn); g.fillText(t, 0, 0); g.restore();
     }
     g.restore();
@@ -256,12 +286,7 @@ export class MapSystem {
       g.save(); g.fillStyle = 'rgba(233,225,210,.55)'; g.font = `600 ${Math.round(8 * s)}px "Segoe UI", sans-serif`;
       const [sx, sy] = this.toMap(S.x1 - 30, S.z + 1.4); g.translate(sx, sy); g.rotate(this.turn); g.fillText('CREEK ST', 0, 0); g.restore();
     }
-    for (const Zn of C.FLAT_ZONES ?? []) R(Zn, 'rgba(60,58,54,.92)');   // v2.0 Stage D: yard + strip lots, the rail spur
-    if (C.RAIL) { R({ x0: C.RAIL.x0, x1: C.RAIL.x1, z0: C.RAIL.z - 1.4, z1: C.RAIL.z + 1.4 }, '#6e5a4a'); }
-    for (const r of (C.ROADS ?? []).filter((q) => q.id === 'commerce' || q.id === 'yard')) {
-      g.strokeStyle = '#56534d'; g.lineWidth = r.half * 2 * this.scale; g.beginPath();
-      r.samples.forEach(([x, z], i) => { const [px, py] = this.toMap(x, z); if (i) g.lineTo(px, py); else g.moveTo(px, py); }); g.stroke();
-    }
+    if (C.RAIL) { R({ x0: C.RAIL.x0, x1: C.RAIL.x1, z0: C.RAIL.z - 1.4, z1: C.RAIL.z + 1.4 }, '#6e5a4a'); }   // v2.0 Stage D: the rail spur
     if (C.OAKRIDGE) {   // v2.0 Oakridge + its log yard, then its streets back on top
       R(C.OAKRIDGE, 'rgba(56,58,46,.9)'); R(C.LOG_YARD, '#6a5236');
       for (const r of (C.ROADS ?? []).filter((q) => q.id === 'west' || q.id === 'loopW')) {
@@ -344,7 +369,7 @@ export class MapSystem {
     // points of interest
     for (const p of this.pois) {
       const [x, y] = this.toMap(p.x, p.z);
-      const claimed = p.kind === 'outpost' && this.outposts?.some((o) => o.claimed);
+      const claimed = (p.kind === 'outpost' || p.kind === 'shed') && !!(p.ref ?? (p.kind === 'outpost' ? this.outposts?.[0] : null))?.claimed;   // v2.1: each outpost its own
       g.fillStyle = p.kind === 'home' ? COL.house : claimed ? '#78c98a' : COL.poi;
       g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 1.5 * s;
       const r = 6 * s;
@@ -355,6 +380,13 @@ export class MapSystem {
         continue;
       }
       else if (p.kind === 'area') { label(p.name, x, y, 'rgba(210,225,190,.75)'); continue; }   // v1.7: neighbourhood names
+      else if (p.kind === 'roadblock') {   // v2.1: police roadblock – striped barrier
+        g.fillStyle = '#1d2d5c'; g.fillRect(x - r * 1.2, y - r * 0.55, r * 2.4, r * 1.1); g.strokeRect(x - r * 1.2, y - r * 0.55, r * 2.4, r * 1.1);
+        g.fillStyle = '#e8e2d2'; for (let k = 0; k < 3; k++) g.fillRect(x - r * 1.0 + k * r * 0.8, y - r * 0.4, r * 0.4, r * 0.8);
+      }
+      else if (p.kind === 'shed') {   // v2.1: a rural shed – a claimable outpost (green once claimed)
+        g.fillStyle = claimed ? '#78c98a' : '#8a7a5a'; g.beginPath(); g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x + r * 0.8, y + r * 0.8); g.lineTo(x - r * 0.8, y + r * 0.8); g.lineTo(x - r, y); g.closePath(); g.fill(); g.stroke();
+      }
       else if (p.kind === 'enter') {   // v1.2: a doorway icon – you can go inside
         g.fillStyle = '#b98c52'; g.fillRect(x - r, y - r, r * 2, r * 2); g.strokeRect(x - r, y - r, r * 2, r * 2);
         g.fillStyle = '#1c1712'; g.fillRect(x - r * 0.38, y - r * 0.35, r * 0.76, r * 1.35);
@@ -515,6 +547,7 @@ export class MapSystem {
     }
     if (this.isOpen) { this._drawT = (this._drawT ?? 0) - dt; if (this._drawT <= 0) { this._drawT = 0.05; this.#draw(); } }
     this.#drawCompass();
+    if (this.city?.CENTRAL && !this.isOpen && !this.mini.classList.contains('off')) { this._miniT -= dt; if (this._miniT <= 0) { this._miniT = 0.1; this.#drawMini(); } }
   }
 
   #drawCompass() {
@@ -551,6 +584,57 @@ export class MapSystem {
     const home = this.pois.find((q) => q.kind === 'home');
     if (home && Math.hypot(home.x - p.x, home.z - p.z) > 25) mark(home, 'rgba(227,201,140,.75)', null);
     if (this.waypoint) mark(this.waypoint, COL.way, '◆', true);
+  }
+
+  // ------------------------------------------------------------------ v2.1 Stage D: minimap
+  set minimap(on) { this.mini.classList.toggle('off', !on); }
+  get minimap() { return !this.mini.classList.contains('off'); }
+  /** draw the static layers for `bounds` at k px / m into an offscreen canvas (same code as the full map) */
+  #renderBase(bounds, k, region) {
+    const save = { B: BOUNDS, scale: this.scale, rot: this.rot, dpr: this.dpr, region: this.region };
+    BOUNDS = bounds; this.scale = k; this.rot = false; this.dpr = 1; this.region = region;
+    let cv;
+    try { cv = this.#cityLayer(Math.ceil((bounds.x1 - bounds.x0) * k), Math.ceil((bounds.z1 - bounds.z0) * k)); }
+    finally { BOUNDS = save.B; this.scale = save.scale; this.rot = save.rot; this.dpr = save.dpr; this.region = save.region; }
+    return { cv, B: bounds, k };
+  }
+  #drawMini() {
+    const C = this.city, p = this.controller.position, K = C.CENTRAL, W = C.WORLD_BOUNDS;
+    const inCity = C.inZone(K, p.x, p.z, 30);
+    // the city base is sharp (1.4 px / m); out in the country a coarse whole-world base (0.2 px / m). Built once, on first use.
+    const base = inCity ? (this._mmCity ??= this.#renderBase({ x0: K.x0 - 60, x1: K.x1 + 60, z0: K.z0 - 60, z1: K.z1 + 60 }, 1.4, 'city'))
+      : (this._mmWorld ??= this.#renderBase({ x0: W.x0, x1: W.x1, z0: W.z0, z1: W.z1 }, 0.2, 'world'));
+    const dpr = Math.min(2, devicePixelRatio || 1), css = this.mini.clientWidth || 150, S = Math.round(css * dpr);
+    if (this.mcv.width !== S) { this.mcv.width = S; this.mcv.height = S; }
+    const g = this.mctx, R = inCity ? 120 : 520, k = S / (2 * R);   // metres from the centre to the rim, px per metre
+    const toM = (x, z) => [S / 2 + (x - p.x) * k, S / 2 + (z - p.z) * k];
+    g.fillStyle = '#2b2d22'; g.fillRect(0, 0, S, S);
+    const B = base.B, sk = base.k;
+    g.drawImage(base.cv, (p.x - R - B.x0) * sk, (p.z - R - B.z0) * sk, 2 * R * sk, 2 * R * sk, 0, 0, S, S);
+    const s = dpr * (css / 150);
+    const dot = (x, y, r, fill, stroke) => { g.beginPath(); g.arc(x, y, r, 0, 6.283); if (fill) { g.fillStyle = fill; g.fill(); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = 1.2 * s; g.stroke(); } };
+    // anything important beyond the rim is pinned to it
+    const pin = (x, z) => { let [mx, my] = toM(x, z); const dx = mx - S / 2, dy = my - S / 2, d = Math.hypot(dx, dy), lim = S / 2 - 7 * s; if (d > lim) { mx = S / 2 + dx / d * lim; my = S / 2 + dy / d * lim; return [mx, my, true]; } return [mx, my, false]; };
+    for (const pt of this.pois) {
+      if (pt.kind === 'home') { const [x, y] = pin(pt.x, pt.z); g.fillStyle = COL.house; g.strokeStyle = 'rgba(0,0,0,.7)'; g.lineWidth = 1.2 * s; const r = 4.5 * s; g.beginPath(); g.moveTo(x, y - r * 1.2); g.lineTo(x + r, y - r * 0.2); g.lineTo(x + r, y + r); g.lineTo(x - r, y + r); g.lineTo(x - r, y - r * 0.2); g.closePath(); g.fill(); g.stroke(); continue; }
+      const [x, y, edge] = pin(pt.x, pt.z); if (edge) continue;
+      if (pt.kind === 'enter' || pt.kind === 'gas' || pt.kind === 'precinct' || pt.kind === 'tower') { g.fillStyle = '#b98c52'; g.fillRect(x - 2 * s, y - 2 * s, 4 * s, 4 * s); }
+      else if (pt.kind === 'roadblock') { g.fillStyle = '#6f8bd8'; g.fillRect(x - 3.5 * s, y - 1.5 * s, 7 * s, 3 * s); }
+      else if (pt.kind === 'outpost' || pt.kind === 'shed') { const cl = !!(pt.ref ?? (pt.kind === 'outpost' ? this.outposts?.[0] : null))?.claimed; dot(x, y, 3.5 * s, cl ? '#78c98a' : '#8a7a5a', 'rgba(0,0,0,.7)'); }
+    }
+    // hordes (3+ awake within 10 m) – faint red blobs
+    const awake = this.zombies.zombies.filter((z) => z.state !== 'Dead' && z.state !== 'Sleep' && !(z.pooled && !z.root.visible) && Math.hypot(z.pos.x - p.x, z.pos.z - p.z) < R);
+    for (const z of awake) { const [x, y] = toM(z.pos.x, z.pos.z); dot(x, y, 1.8 * s, z.type === 'screamer' ? COL.screamer : 'rgba(210,68,47,.85)'); }
+    const now = performance.now() / 1000;
+    for (const h of this.hearts?.markers?.() ?? []) { if (h.dead) continue; const [x, y] = pin(h.x, h.z), pulse = Math.max(0, Math.sin(now * 5.6)) ** 4; dot(x, y, (4.5 + 2 * pulse) * s, COL.heart, 'rgba(0,0,0,.75)'); }
+    for (const b of this.bosses?.markers?.() ?? []) { if (b.dead) continue; const [x, y] = pin(b.x, b.z); dot(x, y, 5 * s, '#2b1236', b.hunting ? '#ff5a3c' : '#c9a0ff'); g.fillStyle = '#efe7d6'; g.beginPath(); g.arc(x, y - 0.6 * s, 2.6 * s, 0, 6.283); g.fill(); }
+    for (const v of this.vehicle?.list ?? []) { if (v.driving) continue; const [x, y, e] = pin(v.pos.x, v.pos.z); if (!e) { g.fillStyle = v.cfg?.siren ? '#e8e8e4' : COL.truck; g.fillRect(x - 1.8 * s, y - 1.8 * s, 3.6 * s, 3.6 * s); } }
+    if (this.waypoint) { const [x, y] = pin(this.waypoint.x, this.waypoint.z); dot(x, y, 4 * s, 'rgba(95,211,255,.25)', COL.way); }
+    // you, in the middle, and a north tick
+    g.save(); g.translate(S / 2, S / 2); g.rotate(-this.controller.yaw);
+    g.beginPath(); g.moveTo(0, -7 * s); g.lineTo(5 * s, 6 * s); g.lineTo(0, 3 * s); g.lineTo(-5 * s, 6 * s); g.closePath();
+    g.fillStyle = COL.player; g.fill(); g.strokeStyle = '#000'; g.lineWidth = 1.2 * s; g.stroke(); g.restore();
+    g.fillStyle = 'rgba(233,225,210,.8)'; g.font = `700 ${Math.round(10 * s)}px "Segoe UI", sans-serif`; g.textAlign = 'center'; g.fillText('N', S / 2, 12 * s); g.textAlign = 'left';
   }
 
   // ------------------------------------------------------------------ save / load

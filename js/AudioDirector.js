@@ -340,6 +340,52 @@ export class AudioDirector {
     this.#gun(1, false);
     this.#pistolExtras();
   }
+  /** v2.1 arsenal: one report per weapon class, built from the same #gun layers with a different weight, plus a
+   *  signature on top. Suppressed guns are a low-passed thump with the action clacking – barely any street echo. */
+  arsenalShot(cls, suppressed = false) {
+    if (!this.ready) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    if (suppressed) {
+      const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 900; const g = ctx.createGain(); g.gain.value = 0.5;
+      lp.connect(g).connect(this.sfxBus);
+      this.#noiseHit(lp, t, 0.06, 'bandpass', 700, 0.9);                       // the "phut"
+      const o = ctx.createOscillator(); o.frequency.setValueAtTime(110, t); o.frequency.exponentialRampToValueAtTime(45, t + 0.08);
+      const og = ctx.createGain(); this.#env(og.gain, t, 0.002, 0.5, 0.09); o.connect(og).connect(lp); o.start(t); o.stop(t + 0.15);
+      this.#noiseHit(this.sfxBus, t + 0.01, 0.025, 'bandpass', 3800, 0.22);    // slide / bolt clack
+      this.#noiseHit(this.sfxBus, t + 0.05, 0.02, 'bandpass', 2600, 0.12);
+      return;
+    }
+    switch (cls) {
+      case 'handgun': this.#gun(0.95, false); this.#pistolExtras(); break;
+      case 'magnum': this.#gun(1.15, true); this.#noiseHit(this.sfxBus, t, 0.012, 'highpass', 5200, 0.7); this.#ring(1700, 0.12, 0.02, 0.02); break;
+      case 'smg': {   // light, snappy, high – they come in bursts
+        const lp = ctx.createGain(); lp.gain.value = 0.62; lp.connect(this.sfxBus);
+        const save = this.sfxBus; this.sfxBus = lp; this.#gun(0.75, false); this.sfxBus = save;
+        this.#noiseHit(this.sfxBus, t, 0.01, 'highpass', 6000, 0.35); break;
+      }
+      case 'rifle': this.#gun(1.05, false); this.#noiseHit(this.sfxBus, t, 0.014, 'highpass', 4800, 0.8);   // supersonic crack + a fuller body
+        this.#noiseHit(this.sfxBus, t + 0.005, 0.09, 'bandpass', 520, 0.45); break;
+      case 'marksman': this.#gun(1.2, false); this.#noiseHit(this.sfxBus, t, 0.016, 'highpass', 5200, 0.9); this.#noiseHit(this.sfxBus, t + 0.25, 0.05, 'bandpass', 2400, 0.2); break;
+      case 'lmg': this.#gun(1.1, true); this.#noiseHit(this.sfxBus, t + 0.01, 0.03, 'bandpass', 3200, 0.3); break;   // belt link rattle
+      case 'shotgun': this.shotgun(); break;
+      case 'sniper': {   // a huge report, a long rolling echo, then the bolt
+        this.#gun(1.4, true); this.#noiseHit(this.sfxBus, t, 0.02, 'highpass', 4400, 1.1);
+        const tail = this.#src(this.brown), lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(700, t); lp.frequency.exponentialRampToValueAtTime(120, t + 2.6);
+        const tg = ctx.createGain(); tg.gain.setValueAtTime(0.0001, t); tg.gain.exponentialRampToValueAtTime(0.9, t + 0.05); tg.gain.exponentialRampToValueAtTime(0.0001, t + 2.8);
+        tail.connect(lp).connect(tg); tg.connect(this.reverb); tg.connect(this.street); tail.start(t, Math.random() * 3); tail.stop(t + 3);
+        for (const [d, f] of [[0.55, 2600], [0.7, 1900], [0.86, 3100]]) this.#noiseHit(this.sfxBus, t + d, 0.04, 'bandpass', f, 0.28);   // bolt: up, back, forward
+        break;
+      }
+      case 'minigun': {   // a buzzing roar: very short, dense shots + the motor whine
+        const g = ctx.createGain(); g.gain.value = 0.55; g.connect(this.sfxBus);
+        const save = this.sfxBus; this.sfxBus = g; this.#gun(0.6, false); this.sfxBus = save;
+        const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = rand(410, 440); const og = ctx.createGain(); this.#env(og.gain, t, 0.005, 0.05, 0.05);
+        o.connect(og).connect(this.sfxBus); o.start(t); o.stop(t + 0.08); break;
+      }
+      default: this.#gun(1, false);
+    }
+  }
+
   /** v1.8: the 9mm's own character – slide cycling and a casing bouncing off the asphalt */
   #pistolExtras() {
     const t = this.ctx.currentTime;

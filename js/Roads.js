@@ -6,7 +6,7 @@
 // Repeated bits (dashes, railing posts, reflector posts) are InstancedMesh per chunk.
 import * as THREE from 'three';
 import * as CITY from './CityLayout.js';
-import { countyRoadHeight, riverWaterY, groundHeight } from './Environment.js';
+import { countyRoadHeight, riverWaterY, groundHeight, ashWaterY } from './Environment.js';
 
 const CHUNK = 32;   // samples per chunk (2 m each → 64 m)
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _p = new THREE.Vector3(), _s = new THREE.Vector3();
@@ -19,9 +19,12 @@ export class Roads {
   build() {
     const roadMat = this.scene.getObjectByName('Road')?.material ?? new THREE.MeshStandardMaterial({ color: 0x3a3a3a, roughness: 0.9 });
     const gravel = new THREE.MeshStandardMaterial({ map: this.env?.tex?.dirt?.map ?? null, color: 0x9a9080, roughness: 1 });
+    const dirt = new THREE.MeshStandardMaterial({ map: this.env?.tex?.dirt?.map ?? null, color: 0x8a7458, roughness: 1, polygonOffset: true, polygonOffsetFactor: -1 });   // v2.1 backroads
+    const verge = new THREE.MeshStandardMaterial({ map: this.env?.tex?.dirt?.map ?? null, color: 0x6f6a4a, roughness: 1, polygonOffset: true, polygonOffsetFactor: -1 });
     const paint = (c) => new THREE.MeshBasicMaterial({ color: c, fog: true, polygonOffset: true, polygonOffsetFactor: -2 });
     const white = paint(0xd8d4c8), yellow = paint(0xd6a640);
     const concrete = new THREE.MeshStandardMaterial({ color: 0x8c8880, roughness: 0.92 });
+    const sidewalk = new THREE.MeshStandardMaterial({ map: this.env?.tex?.dirt?.map ?? null, color: 0xb4b0a6, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -1 });   // v2.1 Stage D city streets
     const metal = new THREE.MeshStandardMaterial({ color: 0x9a9c9e, roughness: 0.45, metalness: 0.75 });
     const dash = new THREE.PlaneGeometry(0.14, 3); dash.rotateX(-Math.PI / 2);
     const post = new THREE.BoxGeometry(0.12, 1.1, 0.12), rail = new THREE.BoxGeometry(0.07, 0.3, 1);
@@ -44,8 +47,15 @@ export class Roads {
           if (g.attributes.normal.getY(0) < 0) { g.setIndex(idx.map((v, k) => idx[k - (k % 3) + 2 - (k % 3)])); g.computeVertexNormals(); }
           const m = new THREE.Mesh(g, mat); m.name = name; m.receiveShadow = true; grp.add(m); return m;
         };
+        if (r.dirt) {   // v2.1: packed earth with grassy verges – no paint
+          ribbon(-r.half, r.half, 0.03, dirt, 'DirtRoad');
+          ribbon(-r.half - r.shoulder, -r.half, 0.02, verge, 'DirtVerge_NoCol'); ribbon(r.half, r.half + r.shoulder, 0.02, verge, 'DirtVerge_NoCol');
+          const mid = S[(c0 + c1) >> 1]; this.scene.add(grp); this.chunks.push({ obj: grp, x: mid[0], z: mid[1], r: CHUNK + 8 });
+          continue;
+        }
         ribbon(-r.half, r.half, 0.04, roadMat, 'CountyRoad');
-        ribbon(-r.half - r.shoulder, -r.half, 0.03, gravel, 'CountyShoulder_NoCol'); ribbon(r.half, r.half + r.shoulder, 0.03, gravel, 'CountyShoulder_NoCol');
+        const sh = r.city ? sidewalk : gravel, shName = r.city ? 'CitySidewalk_NoCol' : 'CountyShoulder_NoCol';   // v2.1: city streets get sidewalks
+        ribbon(-r.half - r.shoulder, -r.half, 0.03, sh, shName); ribbon(r.half, r.half + r.shoulder, 0.03, sh, shName);
         for (const s of [-1, 1]) ribbon(s * (r.half - 0.3) - 0.06, s * (r.half - 0.3) + 0.06, 0.05, white, 'EdgeLine_NoCol');
         // dashes every 9 m (a solid pair over bridges)
         const items = [];
@@ -98,6 +108,15 @@ export class Roads {
         this.scene.add(grp); this.chunks.push({ obj: grp, x: b.x, z: b.z, r: 30 });
       }
     }
+    // v2.1 Stage D: turning circles at the ends of the suburban courts (asphalt disc, sidewalk ring)
+    const disc = roadMat.clone(); disc.polygonOffset = true; disc.polygonOffsetFactor = -1;
+    for (const b of CITY.CUL_DE_SACS) {
+      const y = countyRoadHeight(b.road, b.road.samples.length - 1), grp = new THREE.Group(); grp.name = `CulDeSac_${b.road.id}`;
+      const a = new THREE.Mesh(new THREE.CircleGeometry(b.r, 32).rotateX(-Math.PI / 2), disc); a.position.set(b.x, y + 0.045, b.z); a.name = 'CulDeSac_NoCol'; a.receiveShadow = true; grp.add(a);
+      const w = new THREE.Mesh(new THREE.RingGeometry(b.r, b.r + (b.road.city ? b.road.shoulder : 1.4), 32).rotateX(-Math.PI / 2), b.road.city ? sidewalk : gravel); w.position.set(b.x, y + 0.035, b.z); w.name = 'CulDeSacWalk_NoCol'; w.receiveShadow = true; grp.add(w);
+      const island = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.6, 0.3, 20), concrete); island.position.set(b.x, y + 0.15, b.z); island.name = 'CulDeSacIsland_NoCol'; grp.add(island);   // low kerbed island, drive over it
+      this.scene.add(grp); this.chunks.push({ obj: grp, x: b.x, z: b.z, r: b.r + 4 });
+    }
     this.#river();
     return this;
   }
@@ -118,6 +137,21 @@ export class Roads {
       if (g.attributes.normal.getY(0) < 0) { g.setIndex(idx.map((v, k) => idx[k - (k % 3) + 2 - (k % 3)])); g.computeVertexNormals(); }
       const m = new THREE.Mesh(g, mat); m.name = 'River_NoCol'; m.renderOrder = 2; m.receiveShadow = true;
       this.scene.add(m); this.chunks.push({ obj: m, x: CITY.riverX((z0 + z1) / 2), z: (z0 + z1) / 2, r: 40 });
+    }
+    // v2.1: the Ash River, west → east across the far south (only outside the county)
+    const A = CITY.ASH_RIVER;
+    for (let x0 = W.x0; x0 < W.x1; x0 += 64) {
+      const x1 = Math.min(W.x1, x0 + 64); if (CITY.outsideCounty((x0 + x1) / 2, CITY.ashZ((x0 + x1) / 2)) < 150) continue;
+      const pos = [], idx = [];
+      for (let x = x0, k = 0; x <= x1 + 0.01; x += 4, k++) {
+        const z = CITY.ashZ(x), y = ashWaterY(x);
+        pos.push(x, y, z + A.half + 3, x, y, z - A.half - 3);
+        if (k) { const a = (k - 1) * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
+      }
+      const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setIndex(idx); g.computeVertexNormals();
+      if (g.attributes.normal.getY(0) < 0) { g.setIndex(idx.map((v, k) => idx[k - (k % 3) + 2 - (k % 3)])); g.computeVertexNormals(); }
+      const m = new THREE.Mesh(g, mat); m.name = 'River_NoCol'; m.renderOrder = 2;
+      this.scene.add(m); this.chunks.push({ obj: m, x: (x0 + x1) / 2, z: CITY.ashZ((x0 + x1) / 2), r: 40 });
     }
   }
 

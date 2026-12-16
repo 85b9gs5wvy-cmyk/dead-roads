@@ -8,7 +8,7 @@
 //   Phase 7: condition can hit 0 % (wrecked – the engine won't start). Hold E at the front hood with a Vehicle Toolkit
 //   (crafted at the Workshop) to repair it to 100 %.
 import * as THREE from 'three';
-import { WORLD_BOUNDS } from './CityLayout.js';   // v1.9: the whole map – suburbs, Route 9 North, the farm, Pine Creek
+import { WORLD_BOUNDS, surfaceAt, roadQuery } from './CityLayout.js';   // v1.9: the whole map – suburbs, Route 9 North, the farm, Pine Creek
 
 const CFG = {
   label: 'Truck', noun: 'bed', id: 'truck',
@@ -73,10 +73,11 @@ export class VehicleSystem extends EventTarget {
     // headlights: two spots + faint beams in the fog
     this.spots = [];
     for (const z of [-0.7, 0.7]) {
-      const s = new THREE.SpotLight(0xfff2d8, 0, 55, 0.5, 0.45, 1.4);
-      s.position.set(cfg.lamp[0], cfg.lamp[1], z * cfg.lamp[2] / 0.7); s.target.position.set(14, -0.4, z * 1.4);
-      model.add(s, s.target);
-      const b = beam(10, 0.42); b.position.copy(s.position); b.rotation.set(0, -z * 0.04, -0.04); model.add(b);
+      // v2.1: stylized cars (cfg.sharedLights) carry no SpotLights of their own – VehicleFleet lends the one shared pair
+      // to whichever of them you drive, so the scene's light count (and every shader) never changes
+      const s = cfg.sharedLights ? null : new THREE.SpotLight(0xfff2d8, 0, 55, 0.5, 0.45, 1.4);
+      if (s) { s.position.set(cfg.lamp[0], cfg.lamp[1], z * cfg.lamp[2] / 0.7); s.target.position.set(14, -0.4, z * 1.4); model.add(s, s.target); }
+      const b = beam(10, 0.42); b.position.set(cfg.lamp[0], cfg.lamp[1], z * cfg.lamp[2] / 0.7); b.rotation.set(0, -z * 0.04, -0.04); model.add(b);
       this.spots.push({ s, b });
     }
     // rucksacks visible in the bed
@@ -296,11 +297,21 @@ export class VehicleSystem extends EventTarget {
 
     // longitudinal
     let v = this.speed;
-    const vmax = this.cfg.maxSpeed * (0.55 + 0.45 * this.health / 100);
+    // v2.1 off-road: what's under the tyres (sampled ~5×/s). Grass and meadow are slow and draggy; dirt roads in between;
+    // the Jeep (cfg.offroad) shrugs most of it off.
+    this._surfT = (this._surfT ?? 0) - dt;
+    if (this._surfT <= 0) {
+      this._surfT = 0.2;
+      const q = roadQuery(this.pos.x, this.pos.z), sf = surfaceAt(this.pos.x, this.pos.z);
+      this._surf = q && q.d <= q.road.half + q.road.shoulder ? (q.road.dirt ? 'dirt' : 'road') : sf === 'street' || sf === 'sidewalk' || sf === 'alley' || sf === 'lot' ? 'road' : 'grass';
+    }
+    const OFF = this.cfg.offroad ? { road: 1, dirt: 0.97, grass: 0.9 } : { road: 1, dirt: 0.86, grass: 0.66 };
+    this.surfFactor = OFF[this._surf ?? 'road'];
+    const vmax = this.cfg.maxSpeed * (0.55 + 0.45 * this.health / 100) * this.surfFactor;
     if (gas) v += (v < -0.3 ? this.cfg.brake : this.cfg.accel * Math.max(0, 1 - Math.max(0, v) / vmax)) * dt;
     if (rev) { if (v > 0.5) v -= this.cfg.brake * dt; else if (engine) v = Math.max(-this.cfg.reverseMax, v - this.cfg.reverseAccel * dt); }
     if (brake) v -= Math.sign(v) * Math.min(Math.abs(v), this.cfg.handbrake * dt);
-    const resist = v * this.cfg.drag * dt + Math.sign(v) * (gas || rev ? 0.2 : this.cfg.roll) * dt;
+    const resist = v * (this.cfg.drag + (this._surf === 'grass' ? (this.cfg.offroad ? 0.06 : 0.22) : this._surf === 'dirt' ? 0.05 : 0)) * dt + Math.sign(v) * (gas || rev ? 0.2 : this.cfg.roll) * dt;
     v = Math.abs(resist) > Math.abs(v) ? 0 : v - resist;
     // v1.9: hills – climbing slows you, descending pulls you on; a parked / idling vehicle holds on its brake
     if (Math.abs(v) > 0.5 || gas || rev) v -= 9.81 * Math.sin(this.pitch) * 0.42 * dt;
@@ -336,7 +347,7 @@ export class VehicleSystem extends EventTarget {
 
     // lights
     const on = this.lights && alive;
-    for (const { s, b } of this.spots) { s.intensity = on ? 140 : 0; b.material.uniforms.uOpacity.value = on ? 0.05 : 0; b.visible = on; }
+    for (const { s, b } of this.spots) { if (s) s.intensity = on ? 140 : 0; b.material.uniforms.uOpacity.value = on ? 0.05 : 0; b.visible = on; }
     for (const m of this.lensMats) m.emissiveIntensity = on ? 3 : 0;
     this.sacks.forEach((s, i) => {   // (pickup bed only)
       s.visible = i < this.trunk.length;
@@ -436,8 +447,12 @@ export class VehicleSystem extends EventTarget {
     const k = 1 - Math.exp(-(12 + Math.min(10, Math.abs(this.speed) * 0.5)) * dt);
     const dy = y - this.pos.y;
     this.pos.y += THREE.MathUtils.clamp(dy * k, -6 * dt, 6 * dt) + (Math.abs(dy) > 1.2 ? dy * 0.5 : 0);   // big gaps (teleport / restore) close fast
-    const tp = THREE.MathUtils.clamp(Math.atan2(front - rear, this.cfg.wheelbase), -0.5, 0.5);
-    const tr = THREE.MathUtils.clamp(Math.atan2((fl + rl) / 2 - (fr + rr) / 2, this.cfg.track), -0.45, 0.45);
+    // v2.1: rough ground shakes the body a little (more off the road, less in the Jeep, nothing when stopped)
+    this._odo = (this._odo ?? 0) + Math.abs(this.speed) * dt;
+    const rough = (this._surf === 'grass' ? 1 : this._surf === 'dirt' ? 0.5 : 0) * (this.cfg.offroad ? 0.45 : 1) * Math.min(1, Math.abs(this.speed) / 8);
+    const bumpP = rough * 0.018 * Math.sin(this._odo * 1.9) * Math.sin(this._odo * 0.37), bumpR = rough * 0.022 * Math.sin(this._odo * 1.3 + 1.1);
+    const tp = THREE.MathUtils.clamp(Math.atan2(front - rear, this.cfg.wheelbase) + bumpP, -0.5, 0.5);
+    const tr = THREE.MathUtils.clamp(Math.atan2((fl + rl) / 2 - (fr + rr) / 2, this.cfg.track) + bumpR, -0.45, 0.45);
     this.pitch += (tp - this.pitch) * k;
     this.roll += (tr - this.roll) * k;
   }
@@ -528,6 +543,8 @@ export class VehicleFleet extends EventTarget {
     // one shared flashing light for whichever siren is closest (constant light count: no shader recompiles)
     this.flash = new THREE.PointLight(0xff2020, 0, 26, 1.6); this.flash.castShadow = false; this.flash.name = 'SirenLight';
     scene.add(this.flash);
+    // v2.1: one shared headlight pair for the stylized cars (constant light count)
+    this.shared = [-0.7, 0.7].map((z) => { const s = new THREE.SpotLight(0xfff2d8, 0, 55, 0.5, 0.45, 1.4); s.name = 'SharedHeadlight'; s._z = z; scene.add(s, s.target); return s; });
   }
   get truck() { return this.list[0]; }
   get cruisers() { return this.list.filter((v) => v.cfg.siren); }
@@ -556,6 +573,15 @@ export class VehicleFleet extends EventTarget {
       if (drv && v !== drv) { v.update(dt, { ...o, noInteract: true }); continue; }
       v.update(dt, o);
       if (!drv && v.driving) break;                   // just got into this one: the others skip this frame's E
+    }
+    // v2.1: shared headlights follow the stylized car being driven (or the nearest lit one)
+    const lit = drv?.cfg.sharedLights && drv.lights ? drv : this.list.find((v) => v.cfg.sharedLights && v.lights && !this.list.some((u) => u.driving && u !== v));
+    for (const s of this.shared) {
+      if (lit) {
+        const L = lit.cfg.lamp; lit.root.updateMatrixWorld();
+        s.position.set(L[0], L[1], s._z * L[2] / 0.7).applyMatrix4(lit.root.matrixWorld); s.target.position.set(14, -0.4, s._z * 1.4).applyMatrix4(lit.root.matrixWorld);
+        s.target.updateMatrixWorld(); s.intensity = 140;
+      } else if (s.intensity) s.intensity = 0;
     }
     // shared lightbar light: the nearest wailing cruiser within 60 m
     let best = null, bd = 60; const p = this.list[0].controller.position;

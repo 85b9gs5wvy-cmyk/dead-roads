@@ -150,6 +150,11 @@ export class ScavengeSystem {
     }
     // Phase 7: gear – the shotgun waits in a premium (gas station) crate, throwables turn up anywhere
     const inv = this.game.inventory;
+    // v2.1: the arsenal – premium crates sometimes hold a gun (rarer ones from the yard / farms), ordinary crates rarely
+    if (this.arsenal) {
+      const g = this.arsenal.lootRoll({ chance: c.premium ? 0.38 : 0.05, boost: c.premium ? 0.5 : 0 });
+      if (g) { this.hud.toast(`Found a ${g.name.toUpperCase()} — press 4 (or Swap) · ${g.cost} Ammo a round`); this.onLoot?.('arsenal'); }
+    }
     if (inv && c.premium && !inv.shotgun && (Math.random() < 0.5 || this.containers.filter((x) => x.premium && !x.searched).length === 0)) {
       this.game.addItem('shotgun', 1); this.hud.toast('Found a 12-gauge PUMP SHOTGUN — press 3 (or Swap)'); this.onLoot?.('shotgun');
     }
@@ -211,6 +216,7 @@ export class ScavengeSystem {
         const t = Math.random() < 0.5 ? 'molotov' : 'firecracker';
         if (this.game.addItem(t, 1)) this.hud.toast(`+1 ${t === 'molotov' ? 'Molotov Cocktail' : 'Firecrackers'} (G to throw)`);
       }
+      { const g = this.arsenal?.lootRoll({ chance: 0.7, boost: 1.4 }); if (g) this.hud.toast(`The armoury rack: a ${g.name.toUpperCase()} — press 4`); }   // v2.1
       if (!inv.shotgun && Math.random() < 0.5) { this.game.addItem('shotgun', 1); this.hud.toast('Found a 12-gauge PUMP SHOTGUN — press 3 (or Swap)'); this.onLoot?.('shotgun'); }
     }
     this.onLoot?.('items');

@@ -110,6 +110,9 @@ const GUIDE = `
 <div class="tip red"><b>Fortifications stay behind.</b> Door armour, window barricades, spikes and the watchtower belong to the safehouse – a relocated home has only its own walls and doors.</div>
 <h3>Vehicle trunk storage</h3>
 <p>Carrying a rucksack? Walk to the <b>back</b> of a vehicle and press <b>E</b> (mobile: <b>USE</b>) to stow it: the <b>pickup truck's bed holds 4 rucksacks</b>, a <b>police cruiser's trunk holds 2</b>. With empty hands, the same button takes the top rucksack back out. Getting in while carrying one throws it in automatically if there's room. Trunk contents are saved, so a loaded truck parked at home is a fine buffer – but only rucksacks deposited in the <b>locker</b> count for the community.</p>
+<h3>Power, monitors &amp; cellars</h3>
+<p>The bases have a <b>portable generator</b>, a <b>fuse box</b> and a <b>knife switch</b> out back (the mill keeps them inside). Start the generator (1 Fuel, then 1 Fuel every 2½ minutes – and it's loud), throw the knife switch, and the building has <b>power</b>. A powered <b>security monitor</b> gives you a camera sweep of the zombies within 70 m. Strip a fuse box once for Materials. The old <b>rotary phones</b> still get a dial tone – sometimes a survivor calls with a favour.</p>
+<div class="tip"><b>Cellars:</b> the safehouse cellar door is padlocked – hold E to break it (noisy). The farmhouse cellar has a keypad; the code is on a sticky note on any powered security monitor. Both hide a premium stash. Kitchen cabinets and mattresses are worth a search too.</div>
 <h3>Personal quests &amp; morale</h3>
 <p>Survivors resting at base sometimes need something done: clear a nest of walkers, recover a stash marked on the map, or bring Meds home. Talk to them in the base menu, or answer when one <b>radios in</b>. One quest at a time; finishing it raises <b>Morale</b> and earns Influence and Materials. High morale helps everyone at base recover overnight; low morale wears them down. Sieges survived lift it, sieges lost sink it.</p>
 <h3>Buildings & doors</h3>
@@ -124,6 +127,19 @@ const GUIDE = `
 <h3>The county: loop highway &amp; outer towns</h3>
 <p>A two-lane <b>Perimeter Loop</b> circles the whole county – drive it end to end with no dead ends. <b>County Road 1</b> leaves Main Avenue's south end for the south crossroads, <b>Yard Road</b> runs through the <b>Industrial &amp; Rail Yard</b> (warehouse, boxcars, container stacks – the best Materials in the city), and <b>Commerce Avenue</b> leaves downtown's Center Street for the <b>Commercial Strip</b> (County Pharmacy, Strip Mart, two apartment blocks) and on to Mill Valley Road.</p>
 <p><b>Millbrook</b> lies east over the Bramble River bridge: the brick Mill Warehouse, a river pier, the Dockside Diner, a grocer and a river house. <b>Oakridge</b> sits up the western pine ridges on Oakridge Hill Road: the Ranger Station with a climbable <b>fire tower</b> (the best perch in the county), cabins and a log yard. Far buildings load as you approach – headlights help on the dark ridge roads.</p>
+<h3>The city (three times bigger)</h3>
+<p>The old grid now sits in the middle of a city about <b>three times the size</b>, open on every side. The perimeter walls and the street-end barricades are gone, so every street runs on into a new district:</p>
+<ul>
+<li><b>Downtown West</b> (High-Rise Core): Center, Union and Harbor Streets run west past more towers and shops; <b>Westgate Avenue</b> runs north to Northgate.</li>
+<li><b>East Commercial Strip &amp; Medical Quarter</b>: <b>Mercy Avenue</b> is lined with pharmacies, corner stores, diners and a gas station. <b>Eastside</b> (1st Street East, Depot Road, Birch Lane South) has more of the same.</li>
+<li><b>North &amp; West Suburbs</b>: <b>Westfield</b> has six courts off Westfield Drive, each ending in a turning circle, plus Westfield Park. <b>Northgate</b> sits north-west of downtown.</li>
+<li><b>South Industrial Rail Yard &amp; Docks</b>: Yard Road West runs past warehouses, container stacks and a second rail spur. East of the old yard, a <b>quay and pier</b> stand on the Bramble River with a moored barge.</li>
+</ul>
+<p>Buildings with a door icon on the map can be entered and looted, and houses work like the old suburbs. Street crates are saved like every other crate.</p>
+<div class="tip"><b>Minimap:</b> it sits in the top-right corner. Press <kbd>N</kbd> to hide or show it, and tap it to open the full map. It shows the streets, Plague Hearts, Juggernauts, your safehouse, Outposts and nearby zombies. Anything important beyond its edge is pinned to the rim.</div>
+<h3>The open world</h3>
+<p>Past the county the land runs on for kilometres in every direction – meadows, pine ridges and the <b>Ash River</b> valley in the far south. Three highways lead out: <b>Highway 40 East</b>, <b>Highway 12 South</b> and <b>Highway 9 North</b> (on from Pine Creek). <b>Dirt roads</b>, farm tracks and logging trails branch off to 14 countryside spots: isolated farms with red barns, highway gas stations, abandoned <b>police roadblocks</b> (armoury crates) and rural sheds you can <b>claim as Outposts</b> (5 Materials once the area is clear: +1 Food each dawn, no spawns nearby, shelter inside).</p>
+<div class="tip"><b>Off-road:</b> cars are slower and bounce on grass and meadow, a little slower on dirt. The <b>Jeep</b> barely notices. Trees and big rocks are solid.</div>
 <h3>Plague Hearts</h3>
 <p>Six pulsing hearts: behind the gas station, beside the Route 9 Garage, far down the south road, behind Creek Street in Pine Creek, at Millbrook's south-east corner and on the edge of Oakridge. Hurting one makes it <b>shriek</b> and send waves of the dead (Sprinters included). Bring the shotgun, Molotovs and firecrackers – and a plan to get out.</p>
 <h3>Tips</h3>

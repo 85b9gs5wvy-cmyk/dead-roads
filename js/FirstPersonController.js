@@ -71,7 +71,7 @@ export class FirstPersonController {
     this._crouchK = 0;             // 0 standing … 1 fully down (smoothed)
     this.keys = new Set();
     this.colliders = [];
-    this.bounds = 800;   // v1.4: downtown reaches z = 250; v1.7: the countryside runs to z = 780
+    this.bounds = 2650;   // v2.1: the open world runs to ±2600 m   // v1.4: downtown reaches z = 250; v1.7: the countryside runs to z = 780
 
     // head-bob
     this._bobPhase = 0; this._bobWeight = 0; this._eyeY = this.position.y + this.eyeHeight;

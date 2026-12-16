@@ -135,7 +135,8 @@ export class MobileControls {
     // buttons
     const hold = (name, keys) => this.#hold(this.b[name], keys);
     const tap = (name, fn) => this.#tap(this.b[name], fn);
-    tap('attack', () => (this.weapon.primary ? this.weapon.primary() : this.weapon.trySwing()));
+    tap('attack', () => { this.weapon.trigger = true; return this.weapon.primary ? this.weapon.primary() : this.weapon.trySwing(); });
+    for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) this.b.attack.addEventListener(ev, () => { this.weapon.trigger = false; });   // v2.1: hold to fire automatics
     tap('swap', () => this.weapon.toggleWeapon?.());
     tap('aim', () => { this.weapon.aiming = !this.weapon.aiming; });
     tap('reload', () => this.weapon.reload?.());
@@ -206,8 +207,8 @@ export class MobileControls {
     const show = (name, v) => this.b[name].classList.toggle('hide', !v);
     for (const n of ['attack', 'torch', 'jump', 'crouch']) show(n, !driving);
     this.b.crouch.classList.toggle('on', !!this.controller.crouched);
-    const gun = !driving && (this.weapon.current === 'pistol' || this.weapon.current === 'shotgun');
-    show('swap', !driving && (!!this.weapon.hasPistol || !!this.weapon.hasShotgun)); show('aim', gun); show('reload', gun);
+    const gun = !driving && !!this.weapon.isGun;
+    show('swap', !driving && (!!this.weapon.hasPistol || !!this.weapon.hasShotgun || (this.weapon.owned?.size ?? 0) > 0)); show('aim', gun); show('reload', gun);
     const th = this.throwables, inv = th?.game?.inventory ?? {};
     const anyT = (inv.molotov ?? 0) + (inv.firecracker ?? 0) > 0;
     show('throw', !driving && !!th && anyT);

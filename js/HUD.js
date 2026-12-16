@@ -277,7 +277,9 @@ export class HUD {
       <span>In the truck</span><span>WASD drive · Space brake · F headlights · C camera · H siren (police cruisers)</span>
       <span><kbd>1</kbd> <kbd>2</kbd></span><span>Crowbar / 9mm pistol</span>
       <span><kbd>M</kbd></span><span>Tactical map · click to set a waypoint</span>
+      <span><kbd>N</kbd></span><span>Show / hide the minimap (tap it for the full map)</span>
       <span><kbd>3</kbd></span><span>Pump shotgun (once found)</span>
+      <span><kbd>4</kbd> · <kbd>Q</kbd></span><span>Arsenal gun · cycle the guns you've found (hold LMB on automatics)</span>
       <span><kbd>G</kbd> · <kbd>B</kbd></span><span>Throw Molotov / Firecrackers · switch which</span>
       <span><kbd>E</kbd> on a survivor</span><span>Take them along as a follower / send them home</span>
       <span><kbd>RMB</kbd> · <kbd>R</kbd></span><span>Aim down sights · reload</span>
@@ -556,7 +558,12 @@ export class HUD {
     this.el.stCap.style.width = `${Math.max(0, (1 - c.maxStamina / base) * 100)}%`;
     // status line
     const d = Math.round(g.weaponDurability ?? 100), w = this.weapon;
-    if (w?.current === 'shotgun') {   // Phase 7
+    if (w?.current === 'arm' && w.armDef) {   // v2.1 arsenal: name · rounds in the mag / rounds the Ammo stockpile buys
+      const a = w.armDef, res = g.cheats?.infAmmo ? '∞' : w.armReserve, mag = w.armMags[a.id] ?? 0, lab = `${a.name.replace(/ \(.*\)/, '')} `;
+      if (this.el.dur.firstChild.nodeValue !== lab) this.el.dur.firstChild.nodeValue = lab;
+      this.el.durB.textContent = w.armReloadT > 0 && !w.armLoading ? 'reloading' : a.spinUp && w.trigger && w.spin < a.spinUp ? 'spinning up' : `${mag}/${res}`;
+      this.el.dur.classList.toggle('bad', mag === 0);
+    } else if (w?.current === 'shotgun') {   // Phase 7
       const res = g.cheats?.infAmmo ? '∞' : w.shellReserve;
       if (this.el.dur.firstChild.nodeValue !== '12ga ') this.el.dur.firstChild.nodeValue = '12ga ';
       this.el.durB.textContent = w.loadingShells ? `loading ${w.shells}/${w.shellSize}` : `${w.shells}/${res}`;

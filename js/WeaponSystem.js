@@ -5,6 +5,7 @@
 // Crowbar: keyframed swing, stamina cost, ray + cone hits, hit-stop, shake, blood/sparks.
 // Pistol : hitscan with spread, muzzle-flash PointLight, recoil, brass, Ammo stockpile, huge NoiseEvent.
 import * as THREE from 'three';
+import { ARSENAL, ARSENAL_IDS, rollArsenal } from './Arsenal.js';   // v2.1
 
 const ease = {
   out: (t) => 1 - (1 - t) ** 3,
@@ -80,13 +81,18 @@ export class WeaponSystem {
     this.sg = new THREE.Group(); this.sg.visible = false; this.sway.add(this.sg);
     this.extraTargets = null;
     this.onPump = null; this.onShellIn = null;
+    // ---- v2.1: the 29-gun arsenal (slot 'arm'): one equipped at a time, models loaded on first use and kept ----------
+    this.owned = new Set(); this.armId = null; this.armMags = {}; this.armModels = new Map();
+    this.arm = new THREE.Group(); this.arm.visible = false; this.sway.add(this.arm);
+    this.trigger = false; this.spin = 0; this.armReloadT = 0; this.armLoading = false;
+    this.onArmShot = null;   // (def, hitPoint) – audio
 
     document.addEventListener('mousedown', (e) => {
       if (!controller.enabled) return;
-      if (e.button === 0) this.primary();
+      if (e.button === 0) { this.trigger = true; this.primary(); }
       if (e.button === 2 && this.isGun) this.aiming = true;
     });
-    document.addEventListener('mouseup', (e) => { if (e.button === 2) this.aiming = false; });
+    document.addEventListener('mouseup', (e) => { if (e.button === 2) this.aiming = false; if (e.button === 0) this.trigger = false; });
     document.addEventListener('contextmenu', (e) => { if (controller.enabled || controller.touchMode) e.preventDefault(); });
     window.addEventListener('keydown', (e) => {
       if (!controller.enabled) return;
@@ -94,6 +100,8 @@ export class WeaponSystem {
       if (e.code === 'Digit2') this.switchTo('pistol');
       if (e.code === 'Digit3') { if (!this.switchTo('shotgun') && !this.hasShotgun && this.shotgunModel) this.toast?.('No shotgun yet — search premium crates at the gas station'); }
       if (e.code === 'KeyR' && !this.busy()) this.reload();
+      if (e.code === 'Digit4') { if (!this.equipArm(this.armId ?? [...this.owned][0])) this.toast?.(this.owned.size ? 'Can\'t switch right now' : 'No arsenal weapons yet — search premium crates and police armouries'); }
+      if (e.code === 'KeyQ' || e.code === 'Digit5') this.cycleArm(e.shiftKey ? -1 : 1);
     });
   }
 
@@ -144,7 +152,8 @@ export class WeaponSystem {
 
   // ---- Phase 7 ---------------------------------------------------------------------------
   get hasShotgun() { return !!this.shotgunModel && !!this.game.inventory?.shotgun; }
-  get isGun() { return this.current === 'pistol' || this.current === 'shotgun'; }
+  get isGun() { return this.current === 'pistol' || this.current === 'shotgun' || this.current === 'arm'; }
+  get armDef() { return this.armId ? ARSENAL[this.armId] : null; }
   /** shells you could still load from the stockpile */
   get shellReserve() { return this.game.cheats?.infAmmo ? Infinity : Math.floor((this.game.resources.ammo ?? 0) / this.shellCost); }
 
@@ -215,10 +224,11 @@ export class WeaponSystem {
   get hasPistol() { return !!this.pistol; }
 
   /** LMB / Attack button: swing or fire depending on the weapon in hand */
-  primary() { return this.current === 'pistol' ? this.fire() : this.current === 'shotgun' ? this.fireShotgun() : this.trySwing(); }
+  primary() { return this.current === 'pistol' ? this.fire() : this.current === 'shotgun' ? this.fireShotgun() : this.current === 'arm' ? this.fireArm() : this.trySwing(); }
 
   switchTo(name) {
-    if (name === this.current || this.switchT > 0 || this.swinging || this.reloadT > 0) return false;
+    if (name === this.current || this.switchT > 0 || this.swinging || this.reloadT > 0 || this.armReloadT > 0) return false;
+    if (name === 'arm' && !this.armId) return false;
     if (name === 'pistol' && !this.hasPistol) return false;
     if (name === 'shotgun' && !this.hasShotgun) return false;
     this.loadingShells = false;
@@ -227,14 +237,135 @@ export class WeaponSystem {
     return true;
   }
   /** Swap button: crowbar → pistol → shotgun (whatever you have) */
-  toggleWeapon() {
-    const list = ['crowbar', ...(this.hasPistol ? ['pistol'] : []), ...(this.hasShotgun ? ['shotgun'] : [])];
-    return this.switchTo(list[(list.indexOf(this.current) + 1) % list.length]);
+  toggleWeapon() {   // v2.1: … → every arsenal gun you own, in arsenal order
+    const list = ['crowbar', ...(this.hasPistol ? ['pistol'] : []), ...(this.hasShotgun ? ['shotgun'] : []), ...ARSENAL_IDS.filter((id) => this.owned.has(id)).map((id) => `arm:${id}`)];
+    const cur = this.current === 'arm' ? `arm:${this.armId}` : this.current;
+    const next = list[(list.indexOf(cur) + 1) % list.length];
+    return next.startsWith('arm:') ? this.equipArm(next.slice(4)) : this.switchTo(next);
+  }
+
+  // ---- v2.1 arsenal ------------------------------------------------------------------------
+  /** give a weapon (loot / cheat). Returns true if it is new. */
+  grantArm(id, { equip = false } = {}) {
+    const d = ARSENAL[id]; if (!d) return false;
+    const fresh = !this.owned.has(id); this.owned.add(id);
+    if (fresh) { this.armMags[id] = d.mag; this.#armModel(id); }
+    if (equip) this.equipArm(id);
+    return fresh;
+  }
+  unlockAll() { let n = 0; for (const id of ARSENAL_IDS) if (this.grantArm(id)) n++; return n; }
+  /** a crate roll: maybe a new gun (boost > 0 = police armoury / military odds) */
+  lootRoll(opts) { const d = rollArsenal(this.owned, opts); if (d) this.grantArm(d.id); return d; }
+  equipArm(id) {
+    if (!id || !this.owned.has(id)) return false;
+    if (this.current === 'arm' && this.armId === id) return false;
+    if (this.switchT > 0 || this.swinging || this.reloadT > 0 || this.armReloadT > 0) return false;
+    this.armId = id; this.loadingShells = false; this.armLoading = false;
+    this.nextWeapon = 'arm'; this.switchT = 0.4; this.aiming = false; this.spin = 0;
+    this.#armModel(id).then(() => this.#showArm());
+    this.onSwap?.('arm');
+    return true;
+  }
+  cycleArm(dir = 1) {
+    const list = ARSENAL_IDS.filter((id) => this.owned.has(id)); if (!list.length) return false;
+    const i = list.indexOf(this.armId);
+    return this.equipArm(list[(i + dir + list.length) % list.length]);
+  }
+  /** load + normalise a viewmodel: barrel along −Z, rear at the origin, top of the receiver at y 0 */
+  #armModel(id) {
+    if (this.armModels.has(id)) return this.armModels.get(id).ready;
+    const e = { model: null, flash: null, ready: null };
+    e.ready = this.loader.load(ARSENAL[id].model).then(({ scene }) => {
+      scene.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = true; o.frustumCulled = false; o.renderOrder = 10; } });
+      const box = new THREE.Box3().setFromObject(scene), d = ARSENAL[id];
+      const holder = new THREE.Group(); holder.name = `Arm_${id}`; holder.add(scene);
+      scene.position.set(-(box.min.x + box.max.x) / 2, -box.max.y + 0.012, -box.max.z);   // rear end at z 0, receiver top just under the eye line
+      e.len = box.max.z - box.min.z; e.top = box.max.y; e.muzzle = new THREE.Vector3(0, d.muzzleY - box.max.y + 0.012, -e.len);
+      if (this.flashSprite) {
+        const f = new THREE.Mesh(this.flashSprite.geometry, this.flashSprite.material); f.visible = false; f.renderOrder = 11;
+        f.scale.setScalar(d.cls === 'shotgun' || d.cls === 'sniper' || d.cls === 'lmg' ? 2.2 : d.suppressed ? 0.5 : 1.3); f.position.copy(e.muzzle); holder.add(f); e.flash = f;
+      }
+      e.model = holder;
+    }).catch((err) => { console.warn(`${id}.glb missing`, err); });
+    this.armModels.set(id, e);
+    return e.ready;
+  }
+  #showArm() {
+    for (const [id, e] of this.armModels) if (e.model) { if (id === this.armId) { if (e.model.parent !== this.arm) this.arm.add(e.model); e.model.visible = true; } else e.model.visible = false; }
+  }
+  get armReserve() { const d = this.armDef; return !d ? 0 : this.game.cheats?.infAmmo ? Infinity : Math.floor((this.game.resources.ammo ?? 0) / d.cost); }
+
+  fireArm() {
+    const d = this.armDef;
+    if (this.current !== 'arm' || !d || this.game.dead || this.busy() || this.switchT > 0 || this.fireCd > 0) return false;
+    if (this.armReloadT > 0 && !d.shellByShell) return false;
+    if (d.spinUp && this.spin < d.spinUp) return false;                       // the minigun has to wind up first
+    const mag = this.armMags[d.id] ?? 0;
+    if (mag <= 0) { this.onDry?.(); this.fireCd = 0.3; this.trigger = false; if (this.armReserve > 0) this.reload(); else this.toast?.(`No ammo — ${d.name} takes ${d.cost} Ammo a round`); return false; }
+    this.armLoading = false; this.armReloadT = 0;
+    if (!this.game.cheats?.infAmmo) this.armMags[d.id] = mag - 1;
+    this.fireCd = d.cd;
+    const cam = this.camera; cam.getWorldPosition(this._org);
+    const fwd = new THREE.Vector3(); cam.getWorldDirection(fwd);
+    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion), up = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion);
+    const moving = Math.hypot(this.controller.velocity.x, this.controller.velocity.z) > 0.5;
+    const spread = THREE.MathUtils.lerp(d.hip, d.ads, this.aimBlend) + (moving && d.pellets === 1 ? d.hip * 0.4 : 0);
+    const zmeshes = this.zombies.hitMeshes();
+    const per = new Map(); let firstHit = null;
+    const fall = (dist) => d.pellets > 1 ? THREE.MathUtils.clamp(1 - (dist - 10) / 24, 0.25, 1) : THREE.MathUtils.clamp(1.15 - dist / d.range, 0.5, 1);
+    for (let i = 0; i < d.pellets; i++) {
+      const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * spread;
+      this._dir.copy(fwd).addScaledVector(right, Math.cos(a) * r).addScaledVector(up, Math.sin(a) * r).normalize();
+      this._ray.set(this._org, this._dir); this._ray.far = d.range;
+      const zhs = this._ray.intersectObjects(zmeshes, false);
+      const wh = this.world.length ? this._ray.intersectObjects(this.world, true)[0] : null;
+      const wall = wh?.distance ?? Infinity;
+      const xh = this.#extraHit(Math.min(zhs[0]?.distance ?? Infinity, wall));
+      const flat = new THREE.Vector3(this._dir.x, 0, this._dir.z).normalize();
+      if (xh && this.extraTargets.hitObject(xh.object, d.dmg * fall(xh.distance), xh.point, flat, d.pellets > 1 ? 'shotgun' : 'pistol')) { firstHit ??= xh.point; continue; }
+      let pierced = 0; const seen = new Set();
+      for (const zh of zhs) {                                                 // snipers punch through up to `pierce` zombies
+        if (zh.distance > wall) break;
+        const z = this.zombies.zombieFromObject(zh.object); if (!z || seen.has(z)) continue; seen.add(z);
+        const head = !!zh.object.userData.isHead;
+        const e = per.get(z) ?? { dmg: 0, head: false, point: zh.point, n: 0 };
+        e.dmg += (head ? d.head : d.dmg) * fall(zh.distance) * this.damageMul; e.head ||= head; e.n++; per.set(z, e); firstHit ??= zh.point;
+        if (++pierced >= (d.pierce ?? 1)) break;
+      }
+      if (!pierced && wh && (d.pellets === 1 || i % 3 === 0)) {
+        const n = wh.face ? wh.face.normal.clone().transformDirection(wh.object.matrixWorld) : this._dir.clone().negate();
+        this.particles.sparkBurst(wh.point, n, d.pellets > 1 ? 5 : 9); firstHit ??= wh.point;
+      }
+    }
+    const flat = new THREE.Vector3(fwd.x, 0, fwd.z).normalize();
+    for (const [z, e] of per) {
+      const res = this.zombies.damage(z, e.dmg, e.point, flat.clone().multiplyScalar(1 + e.n * 0.1 + (d.cls === 'sniper' ? 1.2 : 0)), e.head, null, d.pellets > 1 ? 'buckshot' : 'bullet');
+      if (res !== 'armor') this.particles.bloodBurst(e.point, flat, (e.head ? 26 : 14) + e.n * 3);
+      this.onHitZombie?.(z, e.head);
+    }
+    if (per.size) this.hitStop = Math.max(this.hitStop, d.cls === 'sniper' ? 0.07 : 0.02);
+    this.game.emitNoise(this.controller.position, d.noise, { loudness: d.suppressed ? 0.25 : 1, source: d.suppressed ? 'suppressed' : 'gunshot' });
+    const kick = THREE.MathUtils.lerp(d.kick, d.kick * 0.6, this.aimBlend);
+    this.controller.pitch = Math.min(1.5, this.controller.pitch + kick);
+    this.controller.yaw += (Math.random() - 0.5) * kick * 0.6;
+    this.recoil = Math.min(2, this.recoil + (d.auto ? 0.6 : 1.2)); this.flashT = d.suppressed ? 0.02 : 0.05; this.addShake(Math.min(0.7, d.kick * 4));
+    const e = this.armModels.get(d.id);
+    if (e?.flash) { e.flash.visible = true; e.flash.rotation.z = Math.random() * 6.28; }
+    if (e?.model && d.pellets === 1 && d.cls !== 'minigun') { const port = e.model.localToWorld(new THREE.Vector3(0.02, -0.01, -e.len * 0.42)); this.particles.shell?.(port, right, up); }
+    this.onArmShot?.(d, firstHit);
+    return true;
   }
 
   get reserve() { return this.game.cheats?.infAmmo ? Infinity : this.game.resources.ammo ?? 0; }
 
   reload() {
+    if (this.current === 'arm') {   // v2.1
+      const d = this.armDef; if (!d || this.armReloadT > 0 || this.switchT > 0 || (this.armMags[d.id] ?? 0) >= d.mag) return false;
+      if (this.armReserve <= 0) { this.toast?.(`No ammo for the ${d.name} (${d.cost} Ammo a round)`); return false; }
+      this.armReloadT = d.reload; this.armLoading = !!d.shellByShell; this.aiming = false; this.trigger = false;
+      this.onReload?.();
+      return true;
+    }
     if (this.current === 'shotgun') {   // Phase 7: thumb shells in one at a time
       if (this.loadingShells || this.switchT > 0 || this.shells >= this.shellSize) return false;
       if (this.shellReserve <= 0) { this.toast?.('No shells — each shell takes 3 Ammo'); return false; }
@@ -315,6 +446,8 @@ export class WeaponSystem {
       lower = k * k * (3 - 2 * k);
     }
     this.swing.visible = this.current === 'crowbar';
+    this.arm.visible = this.current === 'arm' && !!this.armDef;
+    if (this.current === 'arm') this.#updateArm(dt, lower);
     this.gun.visible = this.current === 'pistol' && this.hasPistol;
     this.sg.visible = this.current === 'shotgun' && this.hasShotgun;
     if (this.current === 'shotgun' && !this.hasShotgun && this.switchT <= 0) this.current = 'crowbar';   // lost it (new game / save)
@@ -331,9 +464,9 @@ export class WeaponSystem {
       }
     }
     if (this.reloadT > 0) { this.reloadT -= dt; if (this.reloadT <= 0) { this.reloadT = 0; this.#finishReload(); } }
-    const wantAim = this.aiming && this.isGun && this.reloadT <= 0 && !this.loadingShells && this.switchT <= 0 && !c.sprinting;
+    const wantAim = this.aiming && this.isGun && this.reloadT <= 0 && !this.loadingShells && !(this.armReloadT > 0 && !this.armLoading) && this.switchT <= 0 && !c.sprinting;
     this.aimBlend += ((wantAim ? 1 : 0) - this.aimBlend) * (1 - Math.exp(-14 * dt));
-    c.baseFov = THREE.MathUtils.lerp(this.baseFov, this.baseFov - 20, this.aimBlend);
+    c.baseFov = THREE.MathUtils.lerp(this.baseFov, this.baseFov - (this.current === 'arm' ? this.armDef?.fov ?? 20 : 20), this.aimBlend);   // v2.1: scopes zoom further
     c.sensitivity = this.baseSens * (1 - 0.45 * this.aimBlend);
     // pose: hip -> sights (gun is a child of the sway group, which sits at root.position)
     const rp = this.root.position, A = this.aimBlend, rel = this.reloadT > 0 ? Math.sin((1 - this.reloadT / 1.35) * Math.PI) : 0;
@@ -365,16 +498,52 @@ export class WeaponSystem {
     if (this.flashT > 0) {
       this.flashT -= dt;
       const sgun = this.current === 'shotgun' && this.shotgunModel;
-      if (sgun) this.flash.position.copy(this.camera.worldToLocal(this.shotgunModel.localToWorld(new THREE.Vector3(0, 0.058, -0.75))));
+      const ae = this.current === 'arm' ? this.armModels.get(this.armId) : null;
+      if (ae?.model) this.flash.position.copy(this.camera.worldToLocal(ae.model.localToWorld(ae.muzzle.clone())));
+      else if (sgun) this.flash.position.copy(this.camera.worldToLocal(this.shotgunModel.localToWorld(new THREE.Vector3(0, 0.058, -0.75))));
       else if (this.pistol) this.flash.position.copy(this.camera.worldToLocal(this.pistol.localToWorld(new THREE.Vector3(0, 0.062, -0.25))));
       this.flash.intensity = Math.max(0, this.flashT / 0.06) * (sgun ? 110 : 60);
-      if (this.flashT <= 0) { if (this.flashSprite) this.flashSprite.visible = false; if (this.sgFlash) this.sgFlash.visible = false; }
+      if (ae) this.flash.intensity *= this.armDef?.suppressed ? 0.15 : 1.2;
+      if (this.flashT <= 0) { if (this.flashSprite) this.flashSprite.visible = false; if (this.sgFlash) this.sgFlash.visible = false; for (const e of this.armModels.values()) if (e.flash) e.flash.visible = false; }
     } else this.flash.intensity = 0;
   }
 
-  serialize() { return { current: this.current, mag: this.mag, shells: this.shells }; }
+  /** v2.1: arsenal pose (hip ↔ sights), automatic fire while the trigger is held, the minigun spin, reloads */
+  #updateArm(dt, lower) {
+    const d = this.armDef, e = this.armModels.get(this.armId); if (!d) return;
+    if (d.spinUp) this.spin = THREE.MathUtils.clamp(this.spin + (this.trigger ? dt : -dt * 0.7), 0, d.spinUp * 1.4);
+    if (d.auto && this.trigger && this.fireCd <= 0 && !this.busy()) this.fireArm();
+    if (this.armReloadT > 0) {
+      this.armReloadT -= dt;
+      if (this.armReloadT <= 0) {
+        const have = this.armMags[d.id] ?? 0, cheat = this.game.cheats?.infAmmo;
+        const take = d.shellByShell ? 1 : d.mag - have, can = cheat ? take : Math.min(take, Math.floor((this.game.resources.ammo ?? 0) / d.cost));
+        if (!cheat && can > 0) this.game.addResource('ammo', -can * d.cost);
+        this.armMags[d.id] = have + can;
+        if (d.shellByShell && this.armMags[d.id] < d.mag && this.armReserve > 0) { this.armReloadT = d.reload; this.onShellIn?.(); }
+        else { this.armReloadT = 0; this.armLoading = false; if (d.shellByShell) this.onPump?.(); }
+      }
+    }
+    if (!e?.model) return;
+    const rp = this.root.position, A = this.aimBlend, small = e.len < 0.45, huge = d.cls === 'minigun';
+    const rel = this.armReloadT > 0 && !d.shellByShell ? Math.sin((1 - this.armReloadT / d.reload) * Math.PI) : this.armLoading ? 0.35 : 0;
+    const ads = [0, 0, small ? -0.3 : -0.13], hip = huge ? [0.2, -0.24, -0.05] : small ? [0.17, -0.12, -0.36] : [0.15, -0.115, -0.1];
+    this.arm.position.set(
+      THREE.MathUtils.lerp(hip[0], ads[0], A) - rp.x,
+      THREE.MathUtils.lerp(hip[1], ads[1], A) - rp.y - 0.14 * rel - 0.3 * lower + 0.01 * this.recoil,
+      THREE.MathUtils.lerp(hip[2], ads[2], A) - rp.z + 0.04 * this.recoil);
+    this.arm.rotation.set(0.08 * this.recoil + 0.45 * rel, 0.05 * (1 - A), 0.5 * rel);
+  }
+
+  serialize() { return { current: this.current, mag: this.mag, shells: this.shells, arm: { owned: [...this.owned], id: this.armId, mags: { ...this.armMags } } }; }
   restore(d) {
     if (!d) return;
+    if (d.arm) {   // v2.1
+      this.owned = new Set((d.arm.owned ?? []).filter((id) => ARSENAL[id]));
+      for (const id of this.owned) { this.armMags[id] = Math.max(0, Math.min(ARSENAL[id].mag, d.arm.mags?.[id] ?? ARSENAL[id].mag)); this.#armModel(id); }
+      this.armId = this.owned.has(d.arm.id) ? d.arm.id : null;
+      if (d.current === 'arm' && this.armId) { this.current = 'arm'; this.#armModel(this.armId).then(() => this.#showArm()); }
+    }
     this.mag = Math.max(0, Math.min(this.magSize, d.mag ?? this.magSize));
     this.shells = Math.max(0, Math.min(this.shellSize, d.shells ?? this.shellSize));
     if (d.current === 'pistol' && this.hasPistol) this.current = 'pistol';

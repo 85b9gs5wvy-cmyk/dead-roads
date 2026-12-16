@@ -204,6 +204,7 @@ export class Towns {
       for (const sd of [-1, 1]) {
         const o = sd * (road.half + road.shoulder + 0.8), lx = x + tz / l * o, lz = z - tx / l * o;
         if (CITY.OUTER_LANDMARKS.some((L) => Math.hypot(L.x - lx, L.z - lz) < 7)) continue;
+        { const q = CITY.roadQuery(lx, lz); if (q && q.road !== road && q.d < q.road.half + q.road.shoulder + 0.5) continue; }   // v2.1 Stage D: not in a side street's mouth
         out.push(M(lx, this.heightAt(lx, lz), lz, Math.atan2(-tz, tx) + (sd < 0 ? Math.PI : 0))); this.#col(grp, lx, this.heightAt(lx, lz) + 1.5, lz, 0.3, 3, 0.3);
         this.lamps.push(new THREE.Vector3(lx, this.heightAt(lx, lz) + 4.3, lz));
       }
@@ -286,7 +287,7 @@ export class Towns {
     const pyl = new THREE.Group();
     const pole = new THREE.Mesh(new THREE.BoxGeometry(0.5, 7, 0.5), new THREE.MeshStandardMaterial({ color: 0x555555, roughness: 0.6, metalness: 0.5 })); pole.position.y = 3.5; pyl.add(pole);
     const board = new THREE.Mesh(new THREE.BoxGeometry(0.4, 2.4, 4.6), new THREE.MeshStandardMaterial({ color: 0xd8c25a, roughness: 0.5, emissive: 0x2a2208 })); board.position.y = 7.6; pyl.add(board);
-    pyl.position.set(145, this.heightAt(145, 4), 4); grp.add(pyl); this.#col(grp, 145, this.heightAt(145, 4) + 3, 4, 0.6, 6, 0.6);
+    pyl.position.set(143.5, this.heightAt(143.5, 19), 19); grp.add(pyl); this.#col(grp, 143.5, this.heightAt(143.5, 19) + 3, 19, 0.6, 6, 0.6);   // v2.1: moved off 1st Street East's corner
     this.#inst(grp, this.#lampGeo(), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.3 }), this.#roadLamps(grp, 'commerce', (x, z) => CITY.inZone(Z, x, z, -1), 8), 'StripLamp', !!this.shadows);
     this.scene.add(grp); this.groups.push({ obj: grp, x: (Z.x0 + Z.x1) / 2, z: (Z.z0 + Z.z1) / 2, r: 75 });
     for (const [x, z, ry] of [[131, 30, Math.PI / 2], [140, 22, Math.PI / 2 + 0.1], [185, 0, -Math.PI / 2], [128, -44, 1.4], [186, -48, -1.6]]) await this.#wreck(x, z, ry);
