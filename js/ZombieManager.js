@@ -73,6 +73,8 @@ const VARIANTS = {
   },
 };
 const CFG_OF = (type) => ({ ...CFG, runClamp: 1.6, ...(VARIANTS[type] ?? {}) });
+const ZOMBIE_SPHERE = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 2.1);
+const ZOMBIE_BOX = new THREE.Box3(new THREE.Vector3(-1.2, -0.3, -2.0), new THREE.Vector3(1.2, 2.5, 2.0));
 const POSTURE_JOINTS = ['Hips', 'Spine', 'Chest', 'Neck', 'Head', 'Jaw', 'UpperArm_L', 'UpperArm_R', 'Forearm_L', 'Forearm_R'];
 
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _l = new THREE.Vector3(), _m3 = new THREE.Matrix3();
@@ -218,6 +220,11 @@ export class ZombieManager {
       if (!o.isMesh) return;
       o.userData.zombieId = z.id;
       for (let p = o; p && p !== root; p = p.parent) if (/^(Head|Neck|Jaw)/.test(p.name)) { o.userData.isHead = true; break; }
+      // v2.3 polish: the shambler is two rigid-skinned meshes (Head_skin / Body_skin, 14 draw calls instead of 50).
+      // three.js computes a skinned mesh's bounds ONCE, in whatever pose it is in, and then reuses them for frustum
+      // culling and raycasts – so give every zombie fixed bounds that cover all six clips (arms overhead, the corpse
+      // lying 1.7 m long). Shared, read-only.
+      if (o.isSkinnedMesh) { o.boundingSphere = ZOMBIE_SPHERE; o.boundingBox = ZOMBIE_BOX; }
       z.meshes.push(o);
     });
     if (!bundle.baked) root.scale.setScalar(z.variant);

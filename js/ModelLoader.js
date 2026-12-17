@@ -27,6 +27,12 @@ const SRGB_KEYS = new Set(['map', 'emissiveMap']);
 const DEVICE_MOBILE = isMobileDevice();
 
 const CHARACTER_URL = /(?:zombie_shambler|survivor)\.glb/;
+// v2.3 asset polish: bump a model's revision here when its .glb changes (the cache key stays the plain URL)
+const MODEL_REV = { 'zombie_shambler.glb': 'p2' };
+const revUrl = (url) => { const f = url.split('/').pop(), r = MODEL_REV[f]; return r ? `${url}${url.includes('?') ? '&' : '?'}rev=${r}` : url; };
+// v2.3 polish: when a phone strips a character's ORM map, its roughness falls back to the material factor (1.0 =
+// chalky). Use the texture's average instead, per material, and no metal at all (the old floor was 20 % metal).
+const CHAR_ROUGH = { Skin: 0.72, Shirt: 0.9, Pants: 0.88, Flesh: 0.42, Cavity: 0.85, Hair: 0.8, Shoe: 0.65, Teeth: 0.5, Bone: 0.6, Eye: 0.25 };
 
 export class ModelLoader {
   constructor({ manager, renderer, dracoPath, maxTextureSize = 0, lite = false, stripPBR = false, stripMaps = false, mobile = DEVICE_MOBILE } = {}) {
@@ -106,7 +112,7 @@ export class ModelLoader {
       const run = () => {
         this._activeLoads++;
         this.gltf.load(
-          url,
+          revUrl(url),   // v2.3: re-polished models carry a revision so phones don't keep the old file cached
           (g) => {
             setTimeout(() => {
               try {
@@ -219,8 +225,8 @@ export class ModelLoader {
               m[key] = null;
             }
           }
-          if ('roughness' in m) m.roughness = Math.max(m.roughness ?? 0.75, 0.7);
-          if ('metalness' in m) m.metalness = Math.min(m.metalness ?? 0.1, 0.2);
+          if ('roughness' in m) m.roughness = stripChar && CHAR_ROUGH[m.name] !== undefined ? CHAR_ROUGH[m.name] : Math.max(m.roughness ?? 0.75, 0.7);
+          if ('metalness' in m) m.metalness = stripChar ? 0 : Math.min(m.metalness ?? 0.1, 0.2);
           if ('clearcoat' in m) m.clearcoat = 0;
         }
 
