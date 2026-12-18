@@ -23,7 +23,15 @@ const CSS = `
 #p6map .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 #p6map .legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; vertical-align: middle; }
 #p6map canvas { margin: 0 auto; }
-@media (max-height: 560px) { #p6map .legend, #p6map header small { display: none; } #p6map header { padding-bottom: 4px; } #p6map .frame { padding: 6px; } #p6map .mbar { padding-top: 6px; } #p6map button { padding: 6px 10px; } }
+#p6map .mstat { color: #5fd3ff; letter-spacing: .1em; white-space: nowrap; }
+#p6map .zoom { display: flex; gap: 4px; }
+#p6map .zoom button { min-width: 34px; padding: 7px 8px; font-size: 13px; letter-spacing: 0; }
+body.touch #p6map button { min-height: 36px; }
+/* v2.3f: the full map owns the screen – minimap, compass, boss bar, quest pill, DEV button / cheat badge, FPS + perf
+   readouts and the touch buttons are hidden while it is open (they used to show through the dimmed backdrop and
+   overlap the frame on phones) and come back exactly as they were when it closes */
+body.map-open > :not(#p6map):not(canvas):not(script):not(style):not(#rotate-hint):not(#p8guide) { visibility: hidden !important; }
+@media (max-height: 560px) { #p6map .legend, #p6map header small, #p6map .mbar .hint { display: none; } #p6map header { padding-bottom: 4px; } #p6map .frame { padding: 6px; } #p6map .mbar { padding-top: 6px; } #p6map button { padding: 6px 10px; } }
 .p6-compass { position: absolute; left: 50%; top: 34px; transform: translateX(-50%); width: 340px; height: 26px; pointer-events: none; }
 .p6-compass canvas { width: 100%; height: 100%; display: block; }
 body.touch .p6-compass { top: 78px; width: 210px; height: 24px; }
@@ -52,26 +60,38 @@ export class MapSystem {
     this.hearts = null;         // Phase 7: PlagueHeartSystem – pulsing crimson icons
     this.bosses = null;         // v1.6: BossSystem – skull icons for living Juggernauts, a crate for an untouched stash
     this.throwables = null;     // Phase 7: fires / firecrackers
+    this.contracts = null;      // v2.4: ContractSystem – contacts, contract pins, Quest Boards
     this.waypoint = null;       // THREE.Vector3 | null
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
 
     // ---- overlay
     const el = this.el = document.createElement('div'); el.id = 'p6map';
     el.innerHTML = `<div class="frame">
-      <header><span>Route 9 · tactical map</span><small>${this.touch ? 'tap to set a waypoint' : 'click to set a waypoint · M to close'}</small></header>
+      <header><span>Route 9 · tactical map</span><small>${this.touch ? 'tap: waypoint · drag: pan · pinch: zoom' : 'click: waypoint · drag: pan · wheel: zoom · M to close'}</small></header>
       <canvas></canvas>
       <div class="mbar"><div class="legend">
         <span><i style="background:${COL.crate}"></i>Supplies</span><span><i style="background:${COL.looted}"></i>Looted</span>
         <span><i style="background:${COL.horde}"></i>Horde</span><span><i style="background:${COL.screamer}"></i>Screamer</span>
-        <span><i style="background:${COL.heart}"></i>Plague Heart</span><span><i style="background:${COL.follower}"></i>Follower</span><span><i style="background:${COL.way}"></i>Waypoint</span></div>
-        <div style="display:flex;gap:6px">${o.city?.WORLD_BOUNDS ? '<button data-region>Show countryside</button>' : ''}<button data-clear>Clear waypoint</button><button data-close>Close</button></div></div></div>`;
+        <span><i style="background:${COL.heart}"></i>Plague Heart</span><span><i style="background:#8fb0ff"></i>Contact</span><span><i style="background:#ffd98a;border-radius:0;transform:rotate(45deg)"></i>Contract</span><span><i style="background:${COL.follower}"></i>Follower</span><span><i style="background:${COL.way}"></i>Waypoint</span></div>
+        <span class="mstat"></span>
+        <div style="display:flex;gap:6px;align-items:center"><div class="zoom"><button data-zout title="Zoom out">−</button><button data-zin title="Zoom in">+</button><button data-me title="Centre on me">◎</button></div>
+        ${o.city?.WORLD_BOUNDS ? '<button data-region>Show countryside</button>' : ''}<button data-clear>Clear</button><button data-close>Close</button></div></div></div>`;
     document.body.appendChild(el);
     this.canvas = el.querySelector('canvas'); this.ctx = this.canvas.getContext('2d');
     el.querySelector('[data-close]').addEventListener('click', (e) => { e.stopPropagation(); this.close(); });
     this.regionBtn = el.querySelector('[data-region]');
     this.regionBtn?.addEventListener('click', (e) => { e.stopPropagation(); this.setRegion(this.region === 'world' ? 'city' : 'world'); });
     el.querySelector('[data-clear]').addEventListener('click', (e) => { e.stopPropagation(); this.setWaypoint(null); this.#draw(); });
-    this.canvas.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); this.#click(e); });
+    this.stat = el.querySelector('.mstat');
+    // v2.3f: drag to pan, pinch / wheel / buttons to zoom; a tap that didn't move still sets the waypoint
+    this.zoom = 1; this.center = null; this.ptrs = new Map(); this._g = null;
+    this.canvas.addEventListener('pointerdown', (e) => this.#ptrDown(e));
+    this.canvas.addEventListener('pointermove', (e) => this.#ptrMove(e));
+    for (const t of ['pointerup', 'pointercancel']) this.canvas.addEventListener(t, (e) => this.#ptrUp(e));
+    this.canvas.addEventListener('wheel', (e) => { e.preventDefault(); this.#zoomAt(e.clientX, e.clientY, this.zoom * (e.deltaY < 0 ? 1.25 : 0.8)); }, { passive: false });
+    el.querySelector('[data-zin]').addEventListener('click', (e) => { e.stopPropagation(); this.#zoomBy(1.5); });
+    el.querySelector('[data-zout]').addEventListener('click', (e) => { e.stopPropagation(); this.#zoomBy(1 / 1.5); });
+    el.querySelector('[data-me]').addEventListener('click', (e) => { e.stopPropagation(); const p = this.controller.position; this.center = { x: p.x, z: p.z }; if (this.zoom < 2) this.zoom = 2; this.#applyView(); this.#draw(); });
     this.canvas.addEventListener('contextmenu', (e) => { e.preventDefault(); this.setWaypoint(null); this.#draw(); });
     el.addEventListener('pointerdown', (e) => { if (e.target === el) this.close(); });
     window.addEventListener('keydown', (e) => {
@@ -105,10 +125,11 @@ export class MapSystem {
     const C = this.city; if (!C) return;
     const D = this.region === 'world' && C.WORLD_BOUNDS ? C.WORLD_BOUNDS : (C.CENTRAL ?? C.BOUNDS ?? C.DISTRICT);   // v2.1 Stage D: the whole central city
     BOUNDS = { x0: D.x0 - 14, x1: D.x1 + 14, z0: D.z0 - 8, z1: D.z1 + 8 };
+    this.full = { ...BOUNDS }; this.zoom = 1; this.center = null;   // v2.3f: zoom / pan window into `full`
   }
   setRegion(r) {
     if (r === this.region || !this.city?.WORLD_BOUNDS) return;
-    this.region = r; this.#setBounds(); this.base = null;
+    this.region = r; this.#setBounds(); this.base = null; this.baseView = null;
     if (this.regionBtn) this.regionBtn.textContent = r === 'world' ? 'Show city' : 'Show countryside';
     if (this.isOpen) { this.#layout(); this.#draw(); }
   }
@@ -117,32 +138,110 @@ export class MapSystem {
     if (this.isOpen) return;
     const B = this.city?.BOUNDS, p = this.controller?.position;
     if (B && p && this.city.WORLD_BOUNDS) { const K = this.city.CENTRAL; if (K ? !this.city.inZone(K, p.x, p.z, -10) : !this.city.inCity(p.x, p.z, 4)) this.setRegion('world'); }   // v2.0: anywhere out of town
-    this.el.classList.add('show'); this.#layout(); this.#draw(); this.onOpen?.(); }
-  close() { if (!this.isOpen) return; this.el.classList.remove('show'); this.onClose?.(); }
+    if (this.zoom > 1) { const q = this.controller.position; this.center = { x: q.x, z: q.z }; }   // zoomed in: open on yourself
+    this.el.classList.add('show'); document.body.classList.add('map-open'); this.#layout(); this.#draw(); this.onOpen?.(); }
+  close() {
+    if (!this.isOpen) return;
+    this.el.classList.remove('show'); document.body.classList.remove('map-open');   // v2.3f: the HUD comes back
+    this.ptrs.clear(); this._g = null; clearTimeout(this._baseTimer);
+    this.onClose?.();
+  }
   toggle() { if (this.isOpen) this.close(); else this.open(); }
 
   setWaypoint(p, { silent = false } = {}) {
     this.waypoint = p ? new THREE.Vector3(p.x, this.heightAt(p.x, p.z), p.z) : null;
     this.beacon.visible = !!p;
     if (p) this.beacon.position.copy(this.waypoint);
-    if (!silent) this.hud.toast(p ? 'Waypoint set' : 'Waypoint cleared');
+    if (silent) return;
+    if (this.isOpen && this.stat) {   // v2.3f: the HUD toasts are hidden under the open map – say it in the map bar
+      const q = this.controller.position, d = p ? Math.round(Math.hypot(p.x - q.x, p.z - q.z)) : 0;
+      this.stat.textContent = p ? `◆ waypoint · ${d} m` : 'waypoint cleared';
+      clearTimeout(this._statT); this._statT = setTimeout(() => { if (this.stat) this.stat.textContent = this.waypoint ? `◆ ${Math.round(Math.hypot(this.waypoint.x - this.controller.position.x, this.waypoint.z - this.controller.position.z))} m` : ''; }, 2500);
+    } else this.hud.toast(p ? 'Waypoint set' : 'Waypoint cleared');
   }
 
   // ------------------------------------------------------------------ map layout + drawing
   #layout() {
+    const F = this.full ?? (this.full = { ...BOUNDS });
     const compact = innerHeight < 560;
     const maxH = compact ? innerHeight - 100 : innerHeight * 0.82 - 80, maxW = innerWidth * 0.94 - 24;
     // v1.1: the city is long and narrow – on a wide screen lie it on its side (north to the left) so it fills the frame
-    const bw = BOUNDS.x1 - BOUNDS.x0, bh = BOUNDS.z1 - BOUNDS.z0;
+    const bw = F.x1 - F.x0, bh = F.z1 - F.z0;
     const sP = Math.min(maxW / bw, maxH / bh), sL = Math.min(maxW / bh, maxH / bw);
     const rot = sL > sP * 1.1, prevRot = this.rot; this.rot = rot;
     const W = rot ? bh : bw, H = rot ? bw : bh;
-    const scale = Math.max(0.6, rot ? sL : sP);
-    const cw = Math.floor(W * scale), ch = Math.floor(H * scale), dpr = Math.min(2, devicePixelRatio || 1);
+    // v2.3f: no 0.6 px/m floor any more – the 5 km world view used to come out ~3100 px square (off the screen, and
+    // past iOS Safari's canvas size limit, so it drew blank). It now fits the frame; zoom in for detail.
+    const scale = Math.max(0.02, rot ? sL : sP);
+    const cw = Math.floor(W * scale), ch = Math.floor(H * scale);
+    const dpr = Math.min(2, devicePixelRatio || 1, Math.sqrt(8e6 / Math.max(1, cw * ch)));   // keep the backing store ≤ 8 Mpx
     this.canvas.style.width = `${cw}px`; this.canvas.style.height = `${ch}px`;
+    const resized = this.canvas.width !== Math.floor(cw * dpr) || this.canvas.height !== Math.floor(ch * dpr);
     this.canvas.width = Math.floor(cw * dpr); this.canvas.height = Math.floor(ch * dpr);
-    this.scale = scale * dpr; this.dpr = dpr;
-    if (!this.base || this.base.width !== this.canvas.width || prevRot !== rot) this.base = this.#terrainLayer(this.canvas.width, this.canvas.height);
+    this.scale0 = scale * dpr; this.dpr = dpr;
+    this.#applyView(!this.base || resized || prevRot !== rot);
+  }
+
+  /** v2.3f: put the zoom / pan window into BOUNDS + scale (everything draws through toMap), clamped to the full map.
+   *  The static layer is re-rendered sharp for the new window once the gesture settles; until then the old one is
+   *  stretched into place. */
+  #applyView(now = false) {
+    const F = this.full, W = this.canvas.width, H = this.canvas.height;
+    const maxZ = Math.max(5, 3 * this.dpr / this.scale0);   // zoom in to ~3 px per metre, whatever the region
+    this.zoom = THREE.MathUtils.clamp(this.zoom, 1, maxZ);
+    const sc = this.scale0 * this.zoom, xExt = (this.rot ? H : W) / sc, zExt = (this.rot ? W : H) / sc;
+    const c = this.center ?? { x: (F.x0 + F.x1) / 2, z: (F.z0 + F.z1) / 2 };
+    const clampC = (v, lo, hi, ext) => (hi - lo <= ext ? (lo + hi) / 2 : THREE.MathUtils.clamp(v, lo + ext / 2, hi - ext / 2));
+    c.x = clampC(c.x, F.x0, F.x1, xExt); c.z = clampC(c.z, F.z0, F.z1, zExt);
+    this.center = this.zoom > 1.001 ? c : null;
+    BOUNDS = { x0: c.x - xExt / 2, x1: c.x + xExt / 2, z0: c.z - zExt / 2, z1: c.z + zExt / 2 };
+    this.scale = sc;
+    const rebuild = () => { this.base = this.#terrainLayer(W, H); this.baseView = { B: { ...BOUNDS }, s: sc, rot: this.rot }; };
+    clearTimeout(this._baseTimer);
+    if (now || !this.base) rebuild();
+    else this._baseTimer = setTimeout(() => { if (!this.isOpen) return; rebuild(); this.#draw(); }, 140);
+  }
+  #zoomAt(cx, cy, z) {
+    const r = this.canvas.getBoundingClientRect(), px = (cx - r.left) * this.dpr, py = (cy - r.top) * this.dpr;
+    const before = this.toWorld(px, py);
+    this.zoom = z; this.#applyView();
+    const after = this.toWorld(px, py), c = this.center ?? { x: (BOUNDS.x0 + BOUNDS.x1) / 2, z: (BOUNDS.z0 + BOUNDS.z1) / 2 };
+    this.center = { x: c.x + before.x - after.x, z: c.z + before.z - after.z }; this.#applyView(); this.#draw();
+  }
+  #zoomBy(f) { const r = this.canvas.getBoundingClientRect(); this.#zoomAt(r.left + r.width / 2, r.top + r.height / 2, this.zoom * f); }
+  #panBy(dxCss, dyCss) {
+    if (this.zoom <= 1.001) return;
+    const k = this.dpr / this.scale, c = this.center;
+    if (this.rot) { c.z -= dxCss * k; c.x += dyCss * k; } else { c.x -= dxCss * k; c.z -= dyCss * k; }
+    this.#applyView(); this.#draw();
+  }
+  #ptrDown(e) {
+    e.preventDefault(); e.stopPropagation();
+    try { this.canvas.setPointerCapture(e.pointerId); } catch { /* old Safari */ }
+    this.ptrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (this.ptrs.size === 1) this._g = { x: e.clientX, y: e.clientY, lx: e.clientX, ly: e.clientY, moved: false, multi: false };
+    else if (this.ptrs.size === 2 && this._g) {
+      const [a, b] = [...this.ptrs.values()];
+      Object.assign(this._g, { multi: true, d0: Math.hypot(a.x - b.x, a.y - b.y) || 1, z0: this.zoom });
+    }
+  }
+  #ptrMove(e) {
+    const q = this.ptrs.get(e.pointerId), G = this._g; if (!q || !G) return;
+    q.x = e.clientX; q.y = e.clientY;
+    if (this.ptrs.size >= 2) {
+      const [a, b] = [...this.ptrs.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+      G.moved = true; this.#zoomAt((a.x + b.x) / 2, (a.y + b.y) / 2, G.z0 * d / G.d0);
+      return;
+    }
+    if (!G.moved && Math.hypot(e.clientX - G.x, e.clientY - G.y) > 7) G.moved = true;
+    if (G.moved && !G.multi) this.#panBy(e.clientX - G.lx, e.clientY - G.ly);
+    G.lx = e.clientX; G.ly = e.clientY;
+  }
+  #ptrUp(e) {
+    const G = this._g; this.ptrs.delete(e.pointerId);
+    if (this.ptrs.size) return;
+    this._g = null;
+    if (G && !G.moved && !G.multi && e.type === 'pointerup') this.#click(e);
   }
 
   toMap(x, z) { return this.rot ? [(z - BOUNDS.z0) * this.scale, (BOUNDS.x1 - x) * this.scale] : [(x - BOUNDS.x0) * this.scale, (z - BOUNDS.z0) * this.scale]; }
@@ -150,10 +249,24 @@ export class MapSystem {
   /** extra canvas rotation for anything drawn with a heading (map lying on its side) */
   get turn() { return this.rot ? -Math.PI / 2 : 0; }
 
+  /** v2.3f: a street / district / road name on the static layer – outlined so it reads over any ground, and skipped
+   *  when it would land on a name already drawn (zoom in and the skipped ones appear) */
+  #baseLabel(g, t, px, py, angle) {
+    const w = g.measureText(t).width, h = parseFloat(g.font.match(/(\d+(?:\.\d+)?)px/)?.[1] ?? 10), ca = Math.cos(angle), sa = Math.sin(angle);
+    const xs = [], ys = [];
+    for (const [lx, ly] of [[0, 0], [w, 0], [0, -h], [w, -h]]) { xs.push(px + lx * ca - ly * sa); ys.push(py + lx * sa + ly * ca); }
+    const box = [Math.min(...xs) - 3, Math.min(...ys) - 3, Math.max(...xs) + 3, Math.max(...ys) + 3];
+    if (box[0] < 0 || box[1] < 0 || box[2] > g.canvas.width || box[3] > g.canvas.height) return;   // never cut off at the frame
+    if ((this._bBoxes ??= []).some((b) => box[0] < b[2] && box[2] > b[0] && box[1] < b[3] && box[3] > b[1])) return;
+    this._bBoxes.push(box);
+    g.save(); g.translate(px, py); g.rotate(angle); const fill = g.fillStyle;
+    g.lineJoin = 'round'; g.lineWidth = 2.6 * this.dpr; g.strokeStyle = 'rgba(16,14,11,.72)'; g.strokeText(t, 0, 0); g.fillStyle = fill; g.fillText(t, 0, 0); g.restore();
+  }
+
   /** v1.1: the city district – blocks, streets, alleys, sidewalks, crosswalks, barricades – drawn once */
   #cityLayer(w, h) {
     const C = this.city, cv = document.createElement('canvas'); cv.width = w; cv.height = h;
-    const g = cv.getContext('2d'), s = this.dpr;
+    const g = cv.getContext('2d'), s = this.dpr; this._bBoxes = [];
     const R = (r, fill, stroke) => {
       const [ax, ay] = this.toMap(r.x0, r.z0), [bx, by] = this.toMap(r.x1, r.z1);
       const x0 = Math.min(ax, bx), y0 = Math.min(ay, by), w = Math.abs(bx - ax), hh = Math.abs(by - ay);
@@ -162,7 +275,7 @@ export class MapSystem {
     };
     const line = (xa, za, xb, zb) => { const [a, b] = this.toMap(xa, za), [c, d] = this.toMap(xb, zb); g.beginPath(); g.moveTo(a, b); g.lineTo(c, d); g.stroke(); };
     const poly0 = (pts, fill) => { g.beginPath(); pts.forEach(([x, z], i) => { const [px, py] = this.toMap(x, z); if (i) g.lineTo(px, py); else g.moveTo(px, py); }); g.closePath(); g.fillStyle = fill; g.fill(); };
-    const text = (t, x, z, along) => { const [px, py] = this.toMap(x, z); g.save(); g.translate(px, py); g.rotate((along === 'z' ? Math.PI / 2 : 0) + this.turn); g.fillText(t, 0, 0); g.restore(); };
+    const text = (t, x, z, along) => { const [px, py] = this.toMap(x, z); this.#baseLabel(g, t, px, py, (along === 'z' ? Math.PI / 2 : 0) + this.turn); };
     g.fillStyle = '#2b2d22'; g.fillRect(0, 0, w, h);                                   // fields / hills outside
     if (C.COUNTRY) this.#countryLayer(g, R, poly0);   // v2.1 Stage D: the city view needs the districts and their streets too
     for (const z of C.ZONES ?? [C.DISTRICT]) R(z, '#3a3832');                          // lots & yards (v1.4: district + downtown)
@@ -212,7 +325,7 @@ export class MapSystem {
     // north arrow + scale
     g.fillStyle = 'rgba(233,225,210,.6)'; g.font = `600 ${Math.round(10 * s)}px "Segoe UI", sans-serif`;
     g.fillText(this.rot ? '◀ N' : 'N ▲', 8 * s, 16 * s);
-    const sc = this.region === 'world' ? 100 : 25;
+    const mpx = 90 * s / this.scale, sc = [5, 10, 25, 50, 100, 250, 500].find((m) => m >= mpx * 0.45) ?? 500;   // v2.3f: a scale bar that fits the zoom
     const L = sc * this.scale; g.fillRect(8 * s, h - 12 * s, L, 2 * s); g.fillText(`${sc} m`, 12 * s + L, h - 8 * s);
     return cv;
   }
@@ -259,7 +372,7 @@ export class MapSystem {
     g.save(); g.fillStyle = 'rgba(233,225,210,.5)'; g.font = `600 ${Math.round(9 * s)}px "Segoe UI", sans-serif`;
     for (const [t, x, z] of [['PERIMETER LOOP', 300, -292], ['CR 1', 6, -250], ['MILL VALLEY RD', 175, -140], ['OAKRIDGE HILL RD', -235, 30], ['BRAMBLE RIVER', 250, 300], ['COMMERCE AVE', 160, -100], ['YARD RD', 150, -246],
       ...(C.ROADS ?? []).filter((q) => q.city || q.dirt || /^hwy/.test(q.id) || q.id === 'yard_w').map((q) => { const m = q.samples[Math.floor(q.samples.length * (q.dirt || /^hwy/.test(q.id) ? 0.5 : 0.35))]; return [q.name.toUpperCase().replace(' STREET', ' ST').replace(' AVENUE', ' AVE'), m[0] + 2, m[1] + 1.5]; })]) {   // v2.1
-      const [px, py] = this.toMap(x, z); g.save(); g.translate(px, py); g.rotate(this.turn); g.fillText(t, 0, 0); g.restore();
+      const [px, py] = this.toMap(x, z); this.#baseLabel(g, t, px, py, this.turn);
     }
     g.restore();
     R(C.WOODS, 'rgba(20,44,22,.75)');
@@ -284,7 +397,7 @@ export class MapSystem {
       R({ x0: -H.half, x1: H.half, z0: P.z0, z1: P.z1 }, '#56534d');
       R({ x0: S.x0, x1: S.x1, z0: S.z - S.half, z1: S.z + S.half }, '#56534d');
       g.save(); g.fillStyle = 'rgba(233,225,210,.55)'; g.font = `600 ${Math.round(8 * s)}px "Segoe UI", sans-serif`;
-      const [sx, sy] = this.toMap(S.x1 - 30, S.z + 1.4); g.translate(sx, sy); g.rotate(this.turn); g.fillText('CREEK ST', 0, 0); g.restore();
+      const [sx, sy] = this.toMap(S.x1 - 30, S.z + 1.4); this.#baseLabel(g, 'CREEK ST', sx, sy, this.turn); g.restore();
     }
     if (C.RAIL) { R({ x0: C.RAIL.x0, x1: C.RAIL.x1, z0: C.RAIL.z - 1.4, z1: C.RAIL.z + 1.4 }, '#6e5a4a'); }   // v2.0 Stage D: the rail spur
     if (C.OAKRIDGE) {   // v2.0 Oakridge + its log yard, then its streets back on top
@@ -311,7 +424,7 @@ export class MapSystem {
       poly([w(b.x0, b.z0), w(b.x1, b.z0), w(b.x1, b.z1), w(b.x0, b.z1)], o.id === 'barn' ? '#6a2a22' : '#4d4234');
     }
     g.save(); g.fillStyle = 'rgba(233,225,210,.5)'; g.font = `600 ${Math.round(9 * s)}px "Segoe UI", sans-serif`;
-    const [tx, ty] = this.toMap(C.highwayX(300) + 7, 300); g.translate(tx, ty); g.rotate(Math.PI / 2 + this.turn); g.fillText('ROUTE 9', 0, 0); g.restore();
+    const [tx, ty] = this.toMap(C.highwayX(300) + 7, 300); this.#baseLabel(g, 'ROUTE 9', tx, ty, Math.PI / 2 + this.turn); g.restore();
   }
 
   /** hill-shaded terrain, contour lines, the road – drawn once */
@@ -359,27 +472,65 @@ export class MapSystem {
   #draw() {
     if (!this.base) return;
     const g = this.ctx, s = this.dpr, W = this.canvas.width, H = this.canvas.height;
-    g.drawImage(this.base, 0, 0);
-    const label = (txt, x, y, col = 'rgba(233,225,210,.85)') => {
-      g.font = `600 ${Math.round(9.5 * s)}px "Segoe UI", sans-serif`; g.textAlign = 'center';
-      g.fillStyle = 'rgba(0,0,0,.55)'; g.fillText(txt, x + s, y + s); g.fillStyle = col; g.fillText(txt, x, y); g.textAlign = 'left';
+    const bv = this.baseView;
+    if (bv && (bv.s !== this.scale || bv.B.x0 !== BOUNDS.x0 || bv.B.z0 !== BOUNDS.z0)) {   // v2.3f: mid-gesture – stretch the last sharp layer into place
+      g.fillStyle = '#2b2d22'; g.fillRect(0, 0, W, H);
+      const [dx, dy] = this.toMap(this.rot ? bv.B.x1 : bv.B.x0, bv.B.z0), k = this.scale / bv.s;
+      g.drawImage(this.base, dx, dy, this.base.width * k, this.base.height * k);
+    } else g.drawImage(this.base, 0, 0);
+    // v2.3f: names are queued and placed after every icon is down – each tries below / above / right / left of its
+    // icon and is dropped if all four would cover another name or icon (priority decides who wins; zoom in to see more)
+    const fs = Math.round((this.touch ? 10.5 : 9.5) * s), labels = [], icons = [];
+    const occupy = (x, y, r) => icons.push([x - r, y - r, x + r, y + r]);
+    const hit = (b, list) => list.some((o) => b[0] < o[2] && b[2] > o[0] && b[1] < o[3] && b[3] > o[1]);
+    const label = (txt, x, y, col = 'rgba(233,225,210,.88)', prio = 5, r = 0, first = 'below') => labels.push({ txt, x, y, col, prio, r, first });
+    const glyph = (txt, x, y, col, size = 9.5) => {   // short text drawn inside / on an icon (counts, SOS, $) – never moved
+      g.font = `700 ${Math.round(size * s)}px "Segoe UI", sans-serif`; g.textAlign = 'center';
+      g.lineWidth = 2.5 * s; g.strokeStyle = 'rgba(0,0,0,.7)'; g.lineJoin = 'round'; g.strokeText(txt, x, y); g.fillStyle = col; g.fillText(txt, x, y); g.textAlign = 'left';
     };
+    const placeLabels = () => {
+      const placed = []; g.font = `600 ${fs}px "Segoe UI", sans-serif`; g.textAlign = 'center'; g.lineJoin = 'round';
+      for (const L of labels.sort((a, b) => b.prio - a.prio)) {
+        const w = g.measureText(L.txt).width, h = fs, gap = 3 * s, r = L.r;
+        const spots = { below: [L.x, L.y + r + gap + h * 0.85], above: [L.x, L.y - r - gap], right: [L.x + r + gap + w / 2, L.y + h * 0.35], left: [L.x - r - gap - w / 2, L.y + h * 0.35] };
+        const order = L.first === 'above' ? ['above', 'below', 'right', 'left'] : r ? ['below', 'above', 'right', 'left'] : ['below'];
+        let at = null;
+        for (const k of order) {
+          const [tx, ty] = spots[k], b = [tx - w / 2 - 2 * s, ty - h * 0.85 - 1 * s, tx + w / 2 + 2 * s, ty + h * 0.25 + 1 * s];
+          if (b[0] < 0 || b[2] > W || b[1] < 0 || b[3] > H) continue;
+          if (!hit(b, placed) && !hit(b, icons.filter((o) => !(o[0] <= L.x && o[2] >= L.x && o[1] <= L.y && o[3] >= L.y)))) { at = [tx, ty, b]; break; }
+        }
+        if (!at && L.prio >= 9) {   // bosses / hearts are always named – kept inside the frame
+          const [sx, sy] = spots[order[0]], tx = Math.min(W - w / 2 - 3 * s, Math.max(w / 2 + 3 * s, sx)), ty = Math.min(H - 3 * s, Math.max(h, sy));
+          at = [tx, ty, [tx - w / 2, ty - h, tx + w / 2, ty]];
+        }
+        if (!at) continue;
+        placed.push(at[2]);
+        g.lineWidth = 3 * s; g.strokeStyle = 'rgba(12,10,8,.78)'; g.strokeText(L.txt, at[0], at[1]); g.fillStyle = L.col; g.fillText(L.txt, at[0], at[1]);
+      }
+      g.textAlign = 'left';
+    };
+    const mpp = s / this.scale;   // metres per CSS pixel at this zoom
     const dot = (x, y, r, fill, stroke) => { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); if (fill) { g.fillStyle = fill; g.fill(); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = 1.5 * s; g.stroke(); } };
 
-    // points of interest
-    for (const p of this.pois) {
+    // points of interest – important ones first, so the small ones give way
+    const PRIO = { home: 8, outpost: 6, shed: 6, precinct: 5, gas: 5, tower: 5, enter: 4, roadblock: 3, house: 1, area: 2 };
+    const pois = [...this.pois].sort((a, b) => (PRIO[b.kind] ?? 5) - (PRIO[a.kind] ?? 5));
+    for (const p of pois) {
       const [x, y] = this.toMap(p.x, p.z);
+      if (x < -20 * s || y < -20 * s || x > W + 20 * s || y > H + 20 * s) continue;   // off the zoomed window
       const claimed = (p.kind === 'outpost' || p.kind === 'shed') && !!(p.ref ?? (p.kind === 'outpost' ? this.outposts?.[0] : null))?.claimed;   // v2.1: each outpost its own
       g.fillStyle = p.kind === 'home' ? COL.house : claimed ? '#78c98a' : COL.poi;
       g.strokeStyle = 'rgba(0,0,0,.6)'; g.lineWidth = 1.5 * s;
-      const r = 6 * s;
+      const r = 6 * s, crowdedIcon = hit([x - r, y - r, x + r, y + r], icons);
       if (p.kind === 'home') { g.beginPath(); g.moveTo(x, y - r * 1.2); g.lineTo(x + r, y - r * 0.2); g.lineTo(x + r, y + r); g.lineTo(x - r, y + r); g.lineTo(x - r, y - r * 0.2); g.closePath(); g.fill(); g.stroke(); }
       else if (p.kind === 'house') {   // v1.7: suburban house – a small roofed glyph, no label (the street name is shown once)
+        if (mpp > 0.9 || crowdedIcon) continue;   // v2.3f: only once zoomed in enough to tell them apart
         const q = r * 0.6;
         g.fillStyle = '#c9b48c'; g.beginPath(); g.moveTo(x, y - q * 1.3); g.lineTo(x + q, y - q * 0.3); g.lineTo(x + q, y + q); g.lineTo(x - q, y + q); g.lineTo(x - q, y - q * 0.3); g.closePath(); g.fill(); g.stroke();
         continue;
       }
-      else if (p.kind === 'area') { label(p.name, x, y, 'rgba(210,225,190,.75)'); continue; }   // v1.7: neighbourhood names
+      else if (p.kind === 'area') { label(p.name, x, y, 'rgba(210,225,190,.75)', 2); continue; }   // v1.7: neighbourhood names
       else if (p.kind === 'roadblock') {   // v2.1: police roadblock – striped barrier
         g.fillStyle = '#1d2d5c'; g.fillRect(x - r * 1.2, y - r * 0.55, r * 2.4, r * 1.1); g.strokeRect(x - r * 1.2, y - r * 0.55, r * 2.4, r * 1.1);
         g.fillStyle = '#e8e2d2'; for (let k = 0; k < 3; k++) g.fillRect(x - r * 1.0 + k * r * 0.8, y - r * 0.4, r * 0.4, r * 0.8);
@@ -388,6 +539,7 @@ export class MapSystem {
         g.fillStyle = claimed ? '#78c98a' : '#8a7a5a'; g.beginPath(); g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x + r * 0.8, y + r * 0.8); g.lineTo(x - r * 0.8, y + r * 0.8); g.lineTo(x - r, y); g.closePath(); g.fill(); g.stroke();
       }
       else if (p.kind === 'enter') {   // v1.2: a doorway icon – you can go inside
+        if (crowdedIcon) { g.fillStyle = '#b98c52'; g.fillRect(x - 2 * s, y - 2 * s, 4 * s, 4 * s); continue; }   // v2.3f: packed downtown – a small dot, no name
         g.fillStyle = '#b98c52'; g.fillRect(x - r, y - r, r * 2, r * 2); g.strokeRect(x - r, y - r, r * 2, r * 2);
         g.fillStyle = '#1c1712'; g.fillRect(x - r * 0.38, y - r * 0.35, r * 0.76, r * 1.35);
       }
@@ -405,13 +557,13 @@ export class MapSystem {
         g.strokeStyle = '#8fb4c9'; g.lineWidth = 1.4 * s; g.beginPath(); g.moveTo(x, y - th * 0.6); g.lineTo(x, y - th * 0.95); g.stroke();
       }
       else { g.fillRect(x - r, y - r * 0.8, r * 2, r * 1.6); g.strokeRect(x - r, y - r * 0.8, r * 2, r * 1.6); }
-      const crowded = (this.radio?.mapMarkers?.() ?? []).some((m) => Math.hypot(m.x - p.x, m.z - p.z) < 25);   // radio marker sits here: name goes above
-      label(p.name + (claimed ? ' ✓' : ''), x, crowded ? y - r * 1.3 - 5 * s : y + r + 12 * s);
+      occupy(x, y, p.kind === 'tower' ? r * 1.2 : r);
+      label(p.name + (claimed ? ' ✓' : ''), x, y, 'rgba(233,225,210,.88)', PRIO[p.kind] ?? 5, r);
     }
     // crates
     for (const c of this.scavenge?.containers ?? []) {
       const [x, y] = this.toMap(c.center.x, c.center.z);
-      if (c.searched && !c.rucksack) { dot(x, y, 2.6 * s, null, COL.looted); }
+      if (c.searched && !c.rucksack) { if (mpp < 1.5) dot(x, y, 2.6 * s, null, COL.looted); }   // v2.3f: looted rings only when zoomed in
       else { dot(x, y, 3.2 * s, c.premium ? '#ffd36b' : COL.crate, 'rgba(0,0,0,.6)'); if (c.rucksack) dot(x, y, 5.5 * s, null, COL.crate); }
     }
     // hordes + screamers (awake zombies only)
@@ -420,7 +572,7 @@ export class MapSystem {
     for (const z of awake) {
       if (z.type === 'screamer') {
         const [x, y] = this.toMap(z.pos.x, z.pos.z);
-        dot(x, y, 5 * s, COL.screamer, 'rgba(0,0,0,.7)'); g.fillStyle = '#10200a'; g.font = `800 ${Math.round(8 * s)}px sans-serif`; g.textAlign = 'center'; g.fillText('!', x, y + 3 * s); g.textAlign = 'left';
+        dot(x, y, 5 * s, COL.screamer, 'rgba(0,0,0,.7)'); g.fillStyle = '#10200a'; g.font = `800 ${Math.round(8 * s)}px sans-serif`; g.textAlign = 'center'; g.fillText('!', x, y + 3 * s); g.textAlign = 'left'; occupy(x, y, 5 * s);
         continue;
       }
       if (used.has(z)) continue;
@@ -430,7 +582,7 @@ export class MapSystem {
       const cx = group.reduce((a, o) => a + o.pos.x, 0) / group.length, cz = group.reduce((a, o) => a + o.pos.z, 0) / group.length;
       const [x, y] = this.toMap(cx, cz);
       g.beginPath(); g.arc(x, y, (8 + group.length * 1.5) * s, 0, Math.PI * 2); g.fillStyle = 'rgba(210,68,47,.35)'; g.fill(); g.strokeStyle = COL.horde; g.lineWidth = 1.5 * s; g.stroke();
-      label(`${group.length}`, x, y + 3.5 * s, '#ffd0c4');
+      glyph(`${group.length}`, x, y + 3.5 * s, '#ffd0c4'); occupy(x, y, (8 + group.length * 1.5) * s * 0.7);
     }
     // Phase 7: plague hearts (pulsing crimson) + fires
     const now = performance.now() / 1000;
@@ -439,20 +591,20 @@ export class MapSystem {
       if (h.dead) {
         g.strokeStyle = 'rgba(150,140,130,.7)'; g.lineWidth = 2 * s; const r = 5 * s;
         g.beginPath(); g.moveTo(x - r, y - r); g.lineTo(x + r, y + r); g.moveTo(x + r, y - r); g.lineTo(x - r, y + r); g.stroke();
-        label('destroyed', x, y + 16 * s, 'rgba(180,170,160,.7)');
+        occupy(x, y, 5 * s); label('destroyed', x, y, 'rgba(180,170,160,.7)', 3, 5 * s);
         continue;
       }
       const pulse = Math.max(0, Math.sin(now * 5.6)) ** 4;
       g.beginPath(); g.arc(x, y, (11 + 7 * pulse) * s, 0, Math.PI * 2); g.fillStyle = `rgba(255,30,40,${0.12 + 0.2 * pulse})`; g.fill();
       dot(x, y, 6.5 * s, COL.heart, 'rgba(0,0,0,.75)');
       g.fillStyle = '#2a0005'; g.font = `800 ${Math.round(9 * s)}px sans-serif`; g.textAlign = 'center'; g.fillText('♥', x, y + 3.2 * s); g.textAlign = 'left';
-      label(`${h.name} · ${Math.round(h.frac * 100)}%`, x, y - 13 * s, '#ff8a8a');
+      occupy(x, y, 6.5 * s); label(`${h.name} · ${Math.round(h.frac * 100)}%`, x, y, '#ff8a8a', 9, 8 * s, 'above');
     }
     for (const f of this.throwables?.markers?.() ?? []) { const [x, y] = this.toMap(f.x, f.z); dot(x, y, 3.5 * s, f.kind === 'fire' ? '#ff8a30' : '#ffe27a', null); }
     // v1.6: Juggernauts – a bone-white skull on a dark violet badge; red ring while it hunts. Stash = a small gold crate.
     for (const b of this.bosses?.markers?.() ?? []) {
       const [x, y] = this.toMap(b.x, b.z);
-      if (b.dead) { g.fillStyle = '#d9b456'; g.strokeStyle = 'rgba(0,0,0,.8)'; g.lineWidth = 1.2 * s; g.fillRect(x - 4 * s, y - 3 * s, 8 * s, 6 * s); g.strokeRect(x - 4 * s, y - 3 * s, 8 * s, 6 * s); label('stash', x, y + 14 * s, '#e8cf8a'); continue; }
+      if (b.dead) { g.fillStyle = '#d9b456'; g.strokeStyle = 'rgba(0,0,0,.8)'; g.lineWidth = 1.2 * s; g.fillRect(x - 4 * s, y - 3 * s, 8 * s, 6 * s); g.strokeRect(x - 4 * s, y - 3 * s, 8 * s, 6 * s); occupy(x, y, 4 * s); label('stash', x, y, '#e8cf8a', 4, 4 * s); continue; }
       if (b.hunting) { const pulse = Math.max(0, Math.sin(now * 7)) ** 2; g.beginPath(); g.arc(x, y, (12 + 5 * pulse) * s, 0, Math.PI * 2); g.strokeStyle = `rgba(255,60,40,${0.5 + 0.4 * pulse})`; g.lineWidth = 2 * s; g.stroke(); }
       dot(x, y, 9 * s, '#2b1236', '#c9a0ff');
       // skull: cranium, jaw, two eye sockets, nose
@@ -463,15 +615,35 @@ export class MapSystem {
       g.beginPath(); g.arc(x - 1.9 * s, y - 0.6 * s, 1.35 * s, 0, Math.PI * 2); g.arc(x + 1.9 * s, y - 0.6 * s, 1.35 * s, 0, Math.PI * 2); g.fill();
       g.beginPath(); g.moveTo(x, y + 0.6 * s); g.lineTo(x - 0.8 * s, y + 1.9 * s); g.lineTo(x + 0.8 * s, y + 1.9 * s); g.closePath(); g.fill();
       for (const tx of [-1.5, 0, 1.5]) g.fillRect(x + tx * s - 0.25 * s, y + 2.6 * s, 0.5 * s, 1.3 * s);
-      label(b.name, x, y - 13 * s, '#d8b8ff');
+      occupy(x, y, 9 * s); label(b.name, x, y, '#d8b8ff', 9, 9 * s, 'above');
     }
     // radio events
     for (const ev of this.radio?.mapMarkers?.() ?? []) {
       const [x, y] = this.toMap(ev.x, ev.z);
       const col = ev.kind === 'trader' ? COL.trader : COL.sos;
       dot(x, y, 7 * s, 'rgba(0,0,0,.45)', col);
-      label(ev.kind === 'trader' ? '$' : 'SOS', x, y + 3.5 * s, col);
-      label(ev.label, x, y + 19 * s, col);
+      glyph(ev.kind === 'trader' ? '$' : 'SOS', x, y + 3.5 * s, col, ev.kind === 'trader' ? 10 : 7.5); occupy(x, y, 7 * s);
+      label(ev.label, x, y, col, 8, 7 * s);
+    }
+    // v2.4: contacts (role letter), contract objectives (numbered diamonds, green when ready to turn in), Quest Boards
+    for (const m of this.contracts?.mapPins?.() ?? []) {
+      const [x, y] = this.toMap(m.x, m.z);
+      if (x < -20 * s || y < -20 * s || x > W + 20 * s || y > H + 20 * s) continue;
+      if (m.kind === 'npc') {
+        if (m.ready) { g.beginPath(); g.arc(x, y, 10.5 * s, 0, Math.PI * 2); g.strokeStyle = '#78c98a'; g.lineWidth = 2 * s; g.stroke(); }
+        dot(x, y, 7.5 * s, '#1c1914', m.color);
+        g.font = `800 ${Math.round(9 * s)}px "Segoe UI", sans-serif`; g.textAlign = 'center'; g.fillStyle = m.color; g.fillText(m.letter, x, y + 3.3 * s); g.textAlign = 'left';
+        occupy(x, y, 8 * s); label(m.label, x, y, m.color, 6, 8 * s);
+      } else if (m.kind === 'job') {
+        g.save(); g.translate(x, y); g.rotate(Math.PI / 4);
+        g.fillStyle = m.ready ? '#78c98a' : m.color; g.strokeStyle = 'rgba(0,0,0,.8)'; g.lineWidth = 1.5 * s; g.fillRect(-5.5 * s, -5.5 * s, 11 * s, 11 * s); g.strokeRect(-5.5 * s, -5.5 * s, 11 * s, 11 * s); g.restore();
+        g.font = `800 ${Math.round(9 * s)}px "Segoe UI", sans-serif`; g.textAlign = 'center'; g.fillStyle = '#16130f'; g.fillText(String(m.n), x, y + 3.2 * s); g.textAlign = 'left';
+        occupy(x, y, 8 * s); label(m.label, x, y, m.ready ? '#9fe0a8' : m.color, 7, 8 * s, 'above');
+      } else if (m.kind === 'board') {
+        g.fillStyle = '#c9a25c'; g.strokeStyle = 'rgba(0,0,0,.7)'; g.lineWidth = 1.2 * s; g.fillRect(x - 4.5 * s, y - 3.5 * s, 9 * s, 7 * s); g.strokeRect(x - 4.5 * s, y - 3.5 * s, 9 * s, 7 * s);
+        g.fillStyle = '#3a2c1a'; for (let k = 0; k < 3; k++) g.fillRect(x - 3 * s, y - 2 * s + k * 1.8 * s, 6 * s, 0.8 * s);
+        occupy(x, y, 5 * s); label(m.label, x, y, 'rgba(233,210,160,.85)', 4, 5 * s);
+      }
     }
     // truck + v1.5 drivable police cruisers (black & white body, red / blue bar; flashing when the siren is on)
     for (const v of this.vehicle?.list ?? (this.vehicle ? [this.vehicle] : [])) {
@@ -486,23 +658,35 @@ export class MapSystem {
         g.fillStyle = v.siren ? (on ? '#3a66ff' : '#ff2a2a') : '#304a9a'; g.fillRect(0, -1 * s, 3 * s, 1.6 * s);
       } else { g.fillStyle = '#3a3020'; g.fillRect(-2.2 * s, -4.5 * s, 4.4 * s, 3 * s); }
       g.restore();
-      if (cop && !v.driving) label(v.siren ? 'SIREN' : 'Cruiser', x, y + 16 * s, v.siren ? '#ff6a6a' : 'rgba(200,215,255,.8)');
+      occupy(x, y, 6 * s);
+      if (cop && !v.driving) label(v.siren ? 'SIREN' : 'Cruiser', x, y, v.siren ? '#ff6a6a' : 'rgba(200,215,255,.8)', 3, 6 * s);
     }
     // follower
     const fa = this.followers?.followerActor;
-    if (fa && !fa.dead && !fa.riding) { const [x, y] = this.toMap(fa.pos.x, fa.pos.z); dot(x, y, 4 * s, COL.follower, 'rgba(0,0,0,.7)'); }
+    if (fa && !fa.dead && !fa.riding) { const [x, y] = this.toMap(fa.pos.x, fa.pos.z); dot(x, y, 4 * s, COL.follower, 'rgba(0,0,0,.7)'); occupy(x, y, 4 * s); }
     // waypoint
     if (this.waypoint) {
       const [x, y] = this.toMap(this.waypoint.x, this.waypoint.z);
       const pulse = 1 + 0.25 * Math.sin(performance.now() / 200);
-      dot(x, y, 9 * s * pulse, 'rgba(95,211,255,.18)', COL.way); dot(x, y, 2.5 * s, COL.way);
+      dot(x, y, 9 * s * pulse, 'rgba(95,211,255,.18)', COL.way); occupy(x, y, 9 * s);
     }
     // player arrow (forward = (−sin yaw, −cos yaw))
-    const p = this.controller.position, [px, py] = this.toMap(p.x, p.z);
-    g.save(); g.translate(px, py); g.rotate(-this.controller.yaw + this.turn);
-    g.beginPath(); g.moveTo(0, -9 * s); g.lineTo(6 * s, 7 * s); g.lineTo(0, 3.5 * s); g.lineTo(-6 * s, 7 * s); g.closePath();
-    g.fillStyle = COL.player; g.fill(); g.strokeStyle = '#000'; g.lineWidth = 1.5 * s; g.stroke(); g.restore();
-    if (px < 0 || py < 0 || px > W || py > H) label('You are off the map edge', W / 2, 20 * s, '#ffd0c4');
+    const p = this.controller.position; let [px, py] = this.toMap(p.x, p.z);
+    const off = px < 0 || py < 0 || px > W || py > H;
+    occupy(px, py, 9 * s);
+    placeLabels();   // names go under the player arrow / waypoint, never over them
+    if (this.waypoint) { const [x, y] = this.toMap(this.waypoint.x, this.waypoint.z); dot(x, y, 2.5 * s, COL.way); }
+    if (off) {   // v2.3f: zoomed / panned away – an arrow on the frame edge points back to you
+      const cx = W / 2, cy = H / 2, dx = px - cx, dy = py - cy, k = Math.min((W / 2 - 14 * s) / Math.abs(dx || 1e-6), (H / 2 - 14 * s) / Math.abs(dy || 1e-6));
+      px = cx + dx * k; py = cy + dy * k;
+      g.save(); g.translate(px, py); g.rotate(Math.atan2(dy, dx) + Math.PI / 2); g.globalAlpha = 0.85;
+      g.beginPath(); g.moveTo(0, -10 * s); g.lineTo(7 * s, 6 * s); g.lineTo(-7 * s, 6 * s); g.closePath(); g.fillStyle = COL.player; g.fill(); g.strokeStyle = '#000'; g.lineWidth = 1.5 * s; g.stroke(); g.restore();
+      glyph('YOU', px, py + (dy > 0 ? -12 : 20) * s, COL.player, 8);
+    } else {
+      g.save(); g.translate(px, py); g.rotate(-this.controller.yaw + this.turn);
+      g.beginPath(); g.moveTo(0, -9 * s); g.lineTo(6 * s, 7 * s); g.lineTo(0, 3.5 * s); g.lineTo(-6 * s, 7 * s); g.closePath();
+      g.fillStyle = COL.player; g.fill(); g.strokeStyle = '#000'; g.lineWidth = 1.5 * s; g.stroke(); g.restore();
+    }
   }
 
   #click(e) {
@@ -632,6 +816,13 @@ export class MapSystem {
     for (const h of this.hearts?.markers?.() ?? []) { if (h.dead) continue; const [x, y] = pin(h.x, h.z), pulse = Math.max(0, Math.sin(now * 5.6)) ** 4; dot(x, y, (4.5 + 2 * pulse) * s, COL.heart, 'rgba(0,0,0,.75)'); }
     for (const b of this.bosses?.markers?.() ?? []) { if (b.dead) continue; const [x, y] = pin(b.x, b.z); dot(x, y, 5 * s, '#2b1236', b.hunting ? '#ff5a3c' : '#c9a0ff'); g.fillStyle = '#efe7d6'; g.beginPath(); g.arc(x, y - 0.6 * s, 2.6 * s, 0, 6.283); g.fill(); }
     for (const v of this.vehicle?.list ?? []) { if (v.driving) continue; const [x, y, e] = pin(v.pos.x, v.pos.z); if (!e) { g.fillStyle = v.cfg?.siren ? '#e8e8e4' : COL.truck; g.fillRect(x - 1.8 * s, y - 1.8 * s, 3.6 * s, 3.6 * s); } }
+    for (const m of this.contracts?.mapPins?.() ?? []) {   // v2.4: contacts (in range) and contract diamonds (pinned to the rim)
+      if (m.kind === 'board') continue;
+      const [x, y, e] = pin(m.x, m.z);
+      if (m.kind === 'npc') { if (!e) dot(x, y, 3.4 * s, m.ready ? '#78c98a' : m.color, 'rgba(0,0,0,.75)'); continue; }
+      g.save(); g.translate(x, y); g.rotate(Math.PI / 4); g.fillStyle = m.ready ? '#78c98a' : m.color; g.strokeStyle = 'rgba(0,0,0,.75)'; g.lineWidth = 1 * s;
+      g.fillRect(-3.2 * s, -3.2 * s, 6.4 * s, 6.4 * s); g.strokeRect(-3.2 * s, -3.2 * s, 6.4 * s, 6.4 * s); g.restore();
+    }
     if (this.waypoint) { const [x, y] = pin(this.waypoint.x, this.waypoint.z); dot(x, y, 4 * s, 'rgba(95,211,255,.25)', COL.way); }
     // you, in the middle, and a north tick
     g.save(); g.translate(S / 2, S / 2); g.rotate(-this.controller.yaw);

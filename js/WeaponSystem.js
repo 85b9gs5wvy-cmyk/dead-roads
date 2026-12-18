@@ -6,6 +6,7 @@
 // Pistol : hitscan with spread, muzzle-flash PointLight, recoil, brass, Ammo stockpile, huge NoiseEvent.
 import * as THREE from 'three';
 import { ARSENAL, ARSENAL_IDS, rollArsenal } from './Arsenal.js';   // v2.1
+import { skinGun } from './GunSkins.js';   // v2.3: shared gun textures
 
 const ease = {
   out: (t) => 1 - (1 - t) ** 3,
@@ -107,6 +108,7 @@ export class WeaponSystem {
 
   async init() {
     const { scene } = await this.loader.load('./models/crowbar.glb');
+    skinGun(scene, this.loader);   // v2.3d: the starting three share the arsenal's textures (they used to rely on embedded maps that phones drop)
     scene.traverse((o) => {
       if (!o.isMesh) return;
       o.castShadow = false; o.receiveShadow = true;
@@ -122,6 +124,7 @@ export class WeaponSystem {
     // Phase 5: 9mm (optional – the game still runs if the file is missing)
     try {
       const { scene: pistol } = await this.loader.load('./models/pistol_9mm.glb');
+      skinGun(pistol, this.loader);
       pistol.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = true; o.frustumCulled = false; o.renderOrder = 10; } });
       this.pistol = pistol; this.slide = pistol.getObjectByName('Slide');
       this.gun.add(pistol);
@@ -140,6 +143,7 @@ export class WeaponSystem {
     // Phase 7: pump shotgun (optional)
     try {
       const { scene: sg } = await this.loader.load('./models/shotgun_pump.glb');
+      skinGun(sg, this.loader);
       sg.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = true; o.frustumCulled = false; o.renderOrder = 10; } });
       this.shotgunModel = sg; this.pumpNode = sg.getObjectByName('Pump');
       this.sg.add(sg);
@@ -210,10 +214,8 @@ export class WeaponSystem {
     }
     if (perZombie.size || extraDmg) this.hitStop = Math.max(this.hitStop, 0.06);
     this.game.emitNoise(this.controller.position, this.shotgunNoise, { loudness: 1, source: 'gunshot' });
-    const kick = THREE.MathUtils.lerp(0.11, 0.075, this.aimBlend);
-    this.controller.pitch = Math.min(1.5, this.controller.pitch + kick);
-    this.controller.yaw += (Math.random() - 0.5) * kick * 0.5;
-    this.recoil = 1.6; this.flashT = 0.07; this.addShake(0.55);
+    this.#kickCamera(THREE.MathUtils.lerp(0.065, 0.045, this.aimBlend), 0.4);   // v2.3e: was 0.11 / 0.075, never recovered
+    this.recoil = 1.4; this.flashT = 0.07; this.addShake(0.34);
     if (this.sgFlash) { this.sgFlash.visible = true; this.sgFlash.rotation.z = Math.random() * 6.28; }
     this.onShot?.(firstHit, 'shotgun');
     this.onPump?.();
@@ -255,7 +257,7 @@ export class WeaponSystem {
   }
   unlockAll() { let n = 0; for (const id of ARSENAL_IDS) if (this.grantArm(id)) n++; return n; }
   /** a crate roll: maybe a new gun (boost > 0 = police armoury / military odds) */
-  lootRoll(opts) { const d = rollArsenal(this.owned, opts); if (d) this.grantArm(d.id); return d; }
+  lootRoll(opts = {}) { const d = rollArsenal(this.owned, { allow: this.lootAllow?.(opts) ?? null, ...opts }); if (d) this.grantArm(d.id); return d; }   // v2.4: ContractSystem sets lootAllow (gun tiers)
   equipArm(id) {
     if (!id || !this.owned.has(id)) return false;
     if (this.current === 'arm' && this.armId === id) return false;
@@ -276,6 +278,7 @@ export class WeaponSystem {
     if (this.armModels.has(id)) return this.armModels.get(id).ready;
     const e = { model: null, flash: null, ready: null };
     e.ready = this.loader.load(ARSENAL[id].model).then(({ scene }) => {
+      skinGun(scene, this.loader);   // v2.3: steel / polymer / Cerakote / walnut / chrome textures, shared by every gun
       scene.traverse((o) => { if (o.isMesh) { o.castShadow = false; o.receiveShadow = true; o.frustumCulled = false; o.renderOrder = 10; } });
       const box = new THREE.Box3().setFromObject(scene), d = ARSENAL[id];
       const holder = new THREE.Group(); holder.name = `Arm_${id}`; holder.add(scene);
@@ -345,10 +348,12 @@ export class WeaponSystem {
     }
     if (per.size) this.hitStop = Math.max(this.hitStop, d.cls === 'sniper' ? 0.07 : 0.02);
     this.game.emitNoise(this.controller.position, d.noise, { loudness: d.suppressed ? 0.25 : 1, source: d.suppressed ? 'suppressed' : 'gunshot' });
-    const kick = THREE.MathUtils.lerp(d.kick, d.kick * 0.6, this.aimBlend);
-    this.controller.pitch = Math.min(1.5, this.controller.pitch + kick);
-    this.controller.yaw += (Math.random() - 0.5) * kick * 0.6;
-    this.recoil = Math.min(2, this.recoil + (d.auto ? 0.6 : 1.2)); this.flashT = d.suppressed ? 0.02 : 0.05; this.addShake(Math.min(0.7, d.kick * 4));
+    // v2.3e: recoil tamed – ~55 % of the old kick (full-autos 40 %), most of it returns once you stop shooting,
+    // and the screen shake / viewmodel jolt no longer stack up into a blur on automatic fire
+    const kick = THREE.MathUtils.lerp(d.kick, d.kick * 0.6, this.aimBlend) * (d.auto ? 0.4 : 0.55);
+    this.#kickCamera(kick, d.auto ? 0.35 : 0.45);
+    this.recoil = Math.min(d.auto ? 1.2 : 1.6, this.recoil + (d.auto ? 0.32 : 1.0)); this.flashT = d.suppressed ? 0.02 : 0.05;
+    this.addShake(d.auto ? Math.min(0.08, d.kick * 1.5) : Math.min(0.4, d.kick * 2.4));
     const e = this.armModels.get(d.id);
     if (e?.flash) { e.flash.visible = true; e.flash.rotation.z = Math.random() * 6.28; }
     if (e?.model && d.pellets === 1 && d.cls !== 'minigun') { const port = e.model.localToWorld(new THREE.Vector3(0.02, -0.01, -e.len * 0.42)); this.particles.shell?.(port, right, up); }
@@ -424,10 +429,8 @@ export class WeaponSystem {
     // the whole street hears it
     this.game.emitNoise(this.controller.position, this.gunNoise, { loudness: 1, source: 'gunshot' });
     // recoil, flash, brass
-    const kick = THREE.MathUtils.lerp(0.05, 0.028, this.aimBlend);
-    this.controller.pitch = Math.min(1.5, this.controller.pitch + kick);
-    this.controller.yaw += (Math.random() - 0.5) * kick * 0.4;
-    this.recoil = 1; this.flashT = 0.06; this.addShake(0.18);
+    this.#kickCamera(THREE.MathUtils.lerp(0.03, 0.018, this.aimBlend), 0.3);    // v2.3e: was 0.05 / 0.028
+    this.recoil = 1; this.flashT = 0.06; this.addShake(0.12);
     if (this.flashSprite) { this.flashSprite.visible = true; this.flashSprite.rotation.z = Math.random() * 6.28; this.flashSprite.scale.setScalar(0.8 + Math.random() * 0.5); }
     if (this.pistol) { const port = this.pistol.localToWorld(new THREE.Vector3(0.015, 0.066, -0.05)); this.particles.shell?.(port, right, up); }
     this.onShot?.(hitPoint);
@@ -554,6 +557,24 @@ export class WeaponSystem {
 
   addShake(amount) { this.shakeAmp = Math.min(1.2, this.shakeAmp + amount); }
 
+  /** v2.3e: muzzle climb. The kick still lifts the view, but it is remembered and ~75 % of it eases back down once
+   *  the gun stops firing (like a player pulling down), instead of each shot leaving the aim permanently higher.
+   *  Touch players get 25 % less climb – there is no mouse to fight it with. */
+  #kickCamera(kick, yawJitter) {
+    const k = kick * (this.controller.touchMode ? 0.75 : 1), c = this.controller;
+    const before = c.pitch; c.pitch = Math.min(1.5, c.pitch + k);
+    this.kickDebt = (this.kickDebt ?? 0) + (c.pitch - before);
+    c.yaw += (Math.random() - 0.5) * k * yawJitter;
+    this.kickRest = 0.09;                                       // recovery starts this long after the last shot
+  }
+  #recoverKick(dt) {
+    if (!this.kickDebt) return;
+    if ((this.kickRest -= dt) > 0) return;
+    const back = this.kickDebt * (1 - Math.exp(-10 * dt));
+    this.kickDebt -= back; this.controller.pitch -= back * 0.75;
+    if (this.kickDebt < 1e-4) this.kickDebt = 0;
+  }
+
   trySwing() {
     if (this.current !== 'crowbar' || this.switchT > 0) return false;
     if (this.swinging || this.game.dead || this.busy()) return false;
@@ -571,6 +592,7 @@ export class WeaponSystem {
   // -----------------------------------------------------------------------------------
   update(dt) {
     const c = this.controller;
+    this.#recoverKick(dt);
     // --- swing animation ------------------------------------------------------------
     let pose = POSES.rest;
     let P = [0, 0, 0], R = [0, 0, 0];

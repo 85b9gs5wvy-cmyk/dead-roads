@@ -29,10 +29,26 @@ const DEVICE_MOBILE = isMobileDevice();
 const CHARACTER_URL = /(?:zombie_shambler|survivor)\.glb/;
 // v2.3 asset polish: bump a model's revision here when its .glb changes (the cache key stays the plain URL)
 const MODEL_REV = { 'zombie_shambler.glb': 'p2' };
+// v2.3 stage 2: the 29 arsenal guns gained UVs + wear colours (tools/gun_polish.py)
+for (const g of ['glock17_pistol', 'm1911_pistol', 'luger_p08', 'usp45_silenced', 'deagle_pistol', 'revolver', 'mp5k_smg', 'p90_smg', 'uzi_smg', 'kriss_vector', 'ppsh_smg', 'sten_smg',
+  'spas12_shotgun', 'aa12_shotgun', 'sawed_off_shotgun', 'ak47_rifle', 'm16a4_rifle', 'scar_h', 'g36_rifle', 'famas_rifle', 'fn2000_rifle', 'xm8_rifle', 'm1_garand', 'vss_sniper',
+  'm249_lmg', 'm60_lmg', 'l115_awp', 'barrett_m82', 'minigun']) MODEL_REV[`${g}.glb`] = 'e2';   // v2.3e finishes
+// v2.3 stage 3: the five stylized cars gained part materials, interiors, UVs + grime colours (tools/vehicle_polish.py)
+for (const c of ['car2', 'sedan1', 'sportcar2', 'jeep2', 'microbus4']) MODEL_REV[`stylized_${c}.glb`] = 'v1';
+// v2.3b: survivor.glb lost its floating collar / chest plates / belt / brows / box nose, pickup_truck.glb its stray mirrors
+MODEL_REV['survivor.glb'] = 'b1'; MODEL_REV['pickup_truck.glb'] = 'b1';
+// v2.3c: the Juggernaut rebuilt (joint caps, moulded plates, ground contact, new skin texture, PBR factors)
+MODEL_REV['juggernaut.glb'] = 'c1';
+// v2.3d: the starting crowbar / 9mm / pump shotgun moved onto the shared gun skins (tools/viewmodel_polish.py)
+for (const g of ['crowbar', 'pistol_9mm', 'shotgun_pump']) MODEL_REV[`${g}.glb`] = 'd1';
 const revUrl = (url) => { const f = url.split('/').pop(), r = MODEL_REV[f]; return r ? `${url}${url.includes('?') ? '&' : '?'}rev=${r}` : url; };
 // v2.3 polish: when a phone strips a character's ORM map, its roughness falls back to the material factor (1.0 =
 // chalky). Use the texture's average instead, per material, and no metal at all (the old floor was 20 % metal).
-const CHAR_ROUGH = { Skin: 0.72, Shirt: 0.9, Pants: 0.88, Flesh: 0.42, Cavity: 0.85, Hair: 0.8, Shoe: 0.65, Teeth: 0.5, Bone: 0.6, Eye: 0.25 };
+const CHAR_ROUGH = { Skin: 0.72, Shirt: 0.9, Pants: 0.88, Flesh: 0.42, Cavity: 0.85, Hair: 0.8, Shoe: 0.65, Teeth: 0.5, Bone: 0.6, Eye: 0.25, Metal: 0.5 };
+// v2.3c: the Juggernaut (rigid boss, not a CHARACTER_URL – it keeps its shadow on phones) gets the same per-material
+// fallbacks when a phone drops its ORM map; only its scrap plates stay metallic
+const BOSS_URL = /juggernaut\.glb/;
+const CHAR_METAL = { Metal: 0.55 };
 
 export class ModelLoader {
   constructor({ manager, renderer, dracoPath, maxTextureSize = 0, lite = false, stripPBR = false, stripMaps = false, mobile = DEVICE_MOBILE } = {}) {
@@ -197,6 +213,7 @@ export class ModelLoader {
     const disposedTex = new Set();
     const IS_MOBILE = this.mobile;
     const mobileCharacter = IS_MOBILE && CHARACTER_URL.test(url);
+    const boss = BOSS_URL.test(url);
     const keptTex = new Set();
 
     root.traverse((o) => {
@@ -225,8 +242,9 @@ export class ModelLoader {
               m[key] = null;
             }
           }
-          if ('roughness' in m) m.roughness = stripChar && CHAR_ROUGH[m.name] !== undefined ? CHAR_ROUGH[m.name] : Math.max(m.roughness ?? 0.75, 0.7);
-          if ('metalness' in m) m.metalness = stripChar ? 0 : Math.min(m.metalness ?? 0.1, 0.2);
+          const named = (stripChar || boss) && CHAR_ROUGH[m.name] !== undefined;
+          if ('roughness' in m) m.roughness = named ? CHAR_ROUGH[m.name] : Math.max(m.roughness ?? 0.75, 0.7);
+          if ('metalness' in m) m.metalness = stripChar ? 0 : boss ? (CHAR_METAL[m.name] ?? 0) : Math.min(m.metalness ?? 0.1, 0.2);
           if ('clearcoat' in m) m.clearcoat = 0;
         }
 

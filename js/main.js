@@ -24,6 +24,7 @@ import { CommunityManager, TRAITS } from './CommunityManager.js';
 import { BaseManager, FACILITIES, CRAFTS, HOME_BASES, STARTING_SAFEHOUSE_POS, startingSpawn } from './BaseManager.js';
 import { VehicleSystem, VehicleFleet, CRUISER, CFG as TRUCK_CFG } from './VehicleSystem.js';
 import { STYLIZED, adapt as adaptStylized } from './StylizedVehicles.js';   // v2.1
+import { skinVehicle } from './VehicleSkins.js';   // v2.3 stage 3: shared paint / parts / chrome textures
 import { Furnishing, UtilitySystem, FURNISH_ALIAS } from './Furnishing.js';      // v2.1 Stage B
 import { FarTerrain } from './FarTerrain.js';                     // v2.1 Stage C
 import { POIs } from './POIs.js';
@@ -47,6 +48,7 @@ import { BossSystem } from './BossSystem.js';                     // v1.6
 import { Countryside } from './Countryside.js';                   // v1.7
 import { LandmarkLoader } from './LandmarkLoader.js';
 import { QuestSystem } from './QuestSystem.js';                   // v1.8
+import { ContractSystem } from './ContractSystem.js';             // v2.4: NPC contracts, Quest Boards, gun tiers
 import { Roads } from './Roads.js';                               // v2.0
 import { Towns } from './Towns.js';                               // v2.0             // v1.7
 
@@ -376,6 +378,7 @@ let cityProps = null;
 let elevators = null;
 let fort = null, bosses = null;   // v1.6
 let streamer = null;              // v1.7: landmark GPU streaming
+let contracts = null;   // v2.4
 let country = null, outer = null, quests = null, roads = null, towns = null, far = null, pois = null, districts = null;   // v2.1: far terrain + countryside POIs
 const ruralOutposts = [];   // v2.0: roads   // v1.8: quests // v1.7: Route 9 North props, lazily streamed outer landmarks
 
@@ -727,7 +730,7 @@ async function boot() {
     const styl = [];
     for (const spec of STYLIZED) {
       try {
-        const { scene: sc } = await models.load(spec.model), { model, cfg } = adaptStylized(sc, spec), spot = CITY.STYLIZED_SPOTS[spec.id];
+        const { scene: sc } = await models.load(spec.model), { model, cfg } = adaptStylized(skinVehicle(sc, models), spec), spot = CITY.STYLIZED_SPOTS[spec.id];
         scene.add(model);
         const v = new VehicleSystem({ scene, model, camera, controller, game, hud, audio, zombies, particles, heightAt: groundHeight, base, cfg, name: spec.label });
         v.placeAt(spot.x, spot.z, spot.yaw); v.fuel = 35 + Math.round(Math.random() * 40); v.health = 70 + Math.round(Math.random() * 30);
@@ -1084,7 +1087,7 @@ async function boot() {
   map = new MapSystem({ base,   // v2.2a: home icon follows BaseManager
     scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: [outpost, ...ruralOutposts].filter(Boolean), pois: mapPois, heightAt: groundHeight, touch: TOUCH, city: CITY,
     enterables: interior.mapShapes(),
-    canOpen: () => !!community && controller.enabled && !hud.menuOpen && !kiaOpen && !cheats?.isOpen && !radio?.isTrading && !game.dead,
+    canOpen: () => !!community && controller.enabled && !hud.menuOpen && !kiaOpen && !cheats?.isOpen && !radio?.isTrading && !contracts?.isOpen && !game.dead,
     onOpen: () => { overlayOpen(mapSt); hud.prompt(null); },
     onClose: () => overlayClose(mapSt),
   });
@@ -1142,7 +1145,7 @@ async function boot() {
   const pauseSt = {};
   settings = new SettingsMenu({
     audio, controller, weapon, mobile, touch: TOUCH, quality: qName,
-    canOpen: () => !!community && !kiaOpen && !game.dead && !hud.menuOpen && !cheats?.isOpen && !map?.isOpen && !radio?.isTrading && !hearts?.isVictoryOpen,
+    canOpen: () => !!community && !kiaOpen && !game.dead && !hud.menuOpen && !cheats?.isOpen && !map?.isOpen && !radio?.isTrading && !contracts?.isOpen && !hearts?.isVictoryOpen,
     canSave: () => !game.dead && !kiaOpen,
     onOpen: () => { pauseSt.paused = !paused; paused = true; hud.prompt(null); hud.progress(0); if (TOUCH) controller.releaseLock(); else if (controller.enabled) controller.releaseLock(); },
     onClose: () => {
@@ -1166,6 +1169,41 @@ async function boot() {
   saves.elevators = elevators;
   saves.fort = fort; saves.bosses = bosses;   // v1.6
   saves.quests = quests;                      // v1.8
+  // ---- v2.4: NPC contracts + Quest Boards + gun tiers ---------------------------------------------------------------
+  {
+    const anchors = {};
+    for (const [id, E] of Object.entries(CITY.ENTERABLE)) anchors[id] = { x: E.x, z: E.z, ry: E.ry, name: E.name };
+    for (const L of CITY.OUTER_LANDMARKS) anchors[L.id] = { x: L.x, z: L.z, ry: L.ry, name: L.name };
+    anchors.outpost = { x: OUTPOST.x, z: OUTPOST.z, ry: OUTPOST.ry, name: 'Route 9 Garage' };
+    anchors.gas = { x: GAS.x, z: GAS.z, ry: GAS.ry, name: 'the Gas Station' };
+    const conSt = {};
+    contracts = new ContractSystem({ scene, loader: models, zombies, scavenge, community, game, base, hud, audio, map, controller, camera, weapon, interior,
+      hearts, bosses, quests, outposts: [outpost, ...ruralOutposts].filter(Boolean), anchors, heightAt: groundHeight, touch: TOUCH,
+      anchorName: (id) => anchors[id]?.name ?? '',
+      addColliders: (o, tag) => controller.addColliders(o, tag), removeColliders: (tag) => controller.removeColliders(tag),
+      onOpen: () => { overlayOpen(conSt); hud.prompt(null); }, onClose: () => overlayClose(conSt) });
+    weapon.lootAllow = (opts) => contracts.lootAllow(opts);   // crates / armouries roll only unlocked tiers (+1 at armouries)
+    map.contracts = contracts;
+    { const k0 = zombies.onKill; zombies.onKill = (z) => { k0?.(z); contracts.onKill(z); }; }
+    { const s0 = scavenge.onSearched; scavenge.onSearched = (c) => { s0?.(c); contracts.onSearched(c); }; }
+    contracts.addEventListener('changed', () => saves?.saveNow('contract'));
+    dayNight.addEventListener('newDay', () => contracts.onNewDay());
+    saves.contracts = contracts;
+    // a Quest Board at every claimable base: each home site (beside its supply locker) and every outpost shed
+    for (const [id, site] of Object.entries(base.sites)) {
+      const bld = HOME_BASES[id]?.building ?? id;
+      contracts.addBoardSite({ key: `home_${id}`, name: HOME_BASES[id]?.name ?? 'Home', kind: 'home',
+        anchor: () => (site.locker ? { x: site.locker.pos.x, y: site.locker.pos.y, z: site.locker.pos.z, yaw: site.locker.yaw } : { x: site.spawn.x, y: site.spawn.y, z: site.spawn.z, yaw: site.spawnYaw ?? 0 }),
+        needs: () => interior.buildings.some((b) => b.id === bld),
+        usable: () => base.homeId === id, why: () => `Move your community here to use this board (base menu → Home)` });
+    }
+    for (const op of [outpost, ...ruralOutposts].filter(Boolean)) {
+      contracts.addBoardSite({ key: `op_${op.name.replace(/\W+/g, '_')}`, name: op.name, kind: 'outpost',
+        anchor: () => ({ x: op.model.position.x, y: op.model.position.y, z: op.model.position.z, yaw: op.model.rotation.y }),
+        offsets: [[-3.4, 2.6], [-3.6, 0.4], [3.4, -1.8], [-3.4, -2.2], [0.6, -4.4], [-1.8, 4.6], [3.2, 5.2], [-4.6, 3.6]],
+        usable: () => op.claimed, why: () => `Claim ${op.name} to use its board` });
+    }
+  }
   // ---- v2.1 Stage B: furniture + basement / utility props, power, cellars --------------------------------------------
   utility = new UtilitySystem({ camera, controller, game, hud, audio, zombies, scavenge, quests });
   furnishing = new Furnishing({ loader: models, controller, scavenge, utility });
@@ -1226,7 +1264,7 @@ async function boot() {
 
 ui.overlay.addEventListener('click', () => { audio.start(); controller.requestLock(); });
 controller.onLockChange = (locked) => {
-  let modal = hud?.menuOpen || kiaOpen || cheats?.isOpen || map?.isOpen || radio?.isTrading || hearts?.isVictoryOpen || settings?.isOpen;
+  let modal = hud?.menuOpen || kiaOpen || cheats?.isOpen || map?.isOpen || radio?.isTrading || contracts?.isOpen || hearts?.isVictoryOpen || settings?.isOpen;
   if (!locked && !modal && !TOUCH && settings?.open()) modal = true;
   ui.overlay.classList.toggle('hidden', locked || modal);
   ui.hud.classList.toggle('dim', !locked);
@@ -1514,6 +1552,7 @@ function loop() {
     followers?.update(dt, { paused, driving });
     radio?.update(dt, { paused, driving });
     if (!paused) quests?.update(dt);   // v1.8
+    contracts?.update(dt, { paused, driving });   // v2.4
     hearts?.update(dt, { paused });
     fort?.update(dt, { paused, driving, view: renderDist, focus: _cam });   // v1.6
     bosses?.update(dt, { paused, driving });

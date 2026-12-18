@@ -59,6 +59,8 @@ const VARIANTS = {
     scale: [1.08, 1.04, 1.08], eye: 0xffc25a, skin: [0.66, 0.7, 0.72], shirt: [0.09, 0.11, 0.17], pants: [0.08, 0.09, 0.12],
   },
   juggernaut: { // v1.6 boss: scrap-plated mutant – 9 mm body shots glance off; heads, buckshot and fire hurt; charges loud noises
+    // size mirrors the ×1.38 scale baked into juggernaut.glb's root node (tools/build_juggernaut.py SCALE) – it only feeds
+    // hit heights and stride length. Keep `scale` at [1, 1, 1]: putting 1.38 there as well would make it 1.9×.
     model: './models/juggernaut.glb', boss: true, size: 1.38, radius: 0.62,
     health: 1500, wanderSpeed: 0.6, investigateSpeed: 1.2, rushSpeed: 4.3, chaseSpeed: 2.9, lungeSpeed: 7.8,
     lungeMin: 3.5, lungeMax: 11, lungeTime: 0.85, lungeCooldown: 5.5, attackRange: 2.0, attackHitRange: 2.7,
@@ -228,6 +230,10 @@ export class ZombieManager {
       z.meshes.push(o);
     });
     if (!bundle.baked) root.scale.setScalar(z.variant);
+    if (z.cfg.model && z.cfg.size) {   // v2.3c: the boss's size must match the scale baked into its .glb (applied once, there)
+      const s = root.children[0]?.scale.x ?? 1;
+      if (Math.abs(s - z.cfg.size) > 0.01) console.warn(`${z.type}: cfg.size ${z.cfg.size} ≠ model root scale ${s.toFixed(2)}`);
+    }
     for (const a of Object.values(z.actions)) a.setEffectiveWeight(1);
     for (const n of ['Attack', 'Hit', 'Death']) {
       const a = z.actions[n]; if (!a) continue;

@@ -55,9 +55,9 @@ export const ARSENAL_IDS = LIST.map((l) => l[0]);
 export const CLASS_LABEL = { handgun: 'Handgun', magnum: 'Magnum', smg: 'SMG', rifle: 'Rifle', marksman: 'Marksman', lmg: 'LMG', shotgun: 'Shotgun', sniper: 'Sniper', minigun: 'Heavy' };
 
 /** a random weapon for a crate (not already owned); boost > 0 shifts the odds toward rare guns. null when nothing rolls. */
-export function rollArsenal(owned, { chance = 0.3, boost = 0, rnd = Math.random } = {}) {
+export function rollArsenal(owned, { chance = 0.3, boost = 0, rnd = Math.random, allow = null } = {}) {
   if (rnd() > chance) return null;
-  const pool = ARSENAL_IDS.filter((id) => !owned.has(id));
+  const pool = ARSENAL_IDS.filter((id) => !owned.has(id) && (!allow || allow.has(id)));   // v2.4: `allow` = guns of the unlocked tiers
   if (!pool.length) return null;
   const w = pool.map((id) => { const r = ARSENAL[id].rarity; return Math.pow(0.42 + 0.18 * boost, r - 1); });
   let t = rnd() * w.reduce((a, b) => a + b, 0);
