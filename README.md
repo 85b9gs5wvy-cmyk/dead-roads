@@ -38,3 +38,9 @@ Quality presets: append `?q=low`, `?q=medium` or `?q=high` (default) to the URL.
 - Click-to-play overlay + main menu intact
 
 Full systems (contracts, contacts, gun tiers, quest boards, map, vehicles, interiors, fortifications, plague hearts, radio, save system, etc.) are included in this build.
+
+Power grid notes from the build:
+- Surges every 15–25 minutes take the grid down, with a radio warning 30 s ahead, and can blow fuse boxes. Each costs 1 Material to fix.
+- Saves are delta-only (key `grid`). Older saves load with the grid down.
+
+**Still missing (flagged).** No silo model exists in either game.
