@@ -30,10 +30,11 @@ Quality presets: append `?q=low`, `?q=medium` or `?q=high` (default) to the URL.
 
 ## v2.5b – Power grid, quest board props, vehicle/zombie polish, gun textures
 
-- New: `PowerGrid.js`, `GridSystem.js`, quest board + water trough models
-- Polished vehicles, zombie shambler, corner store, Luger, and several GLBs
-- Full gun texture set (including WalnutWood)
-- Cache key `?v=25b1`
-- Click-to-play overlay and main menu preserved
+- New systems: `PowerGrid.js`, `GridSystem.js`
+- New models: `quest_board.glb`, `water_trough.glb`
+- Polished GLBs: Luger P08, rusted car, pickup truck, stylized sportcar, zombie shambler, corner store
+- Full gun texture set including WalnutWood_256_orm.jpg and companions
+- Cache key `?v=25b1` on index.html and JS modules
+- Click-to-play overlay + main menu intact
 
-See full systems (contracts, contacts, gun tiers, quest boards, map, vehicles, interiors, fortifications, plague hearts, radio, save system, etc.) in this build.
+Full systems (contracts, contacts, gun tiers, quest boards, map, vehicles, interiors, fortifications, plague hearts, radio, save system, etc.) are included in this build.
