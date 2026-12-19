@@ -28,8 +28,12 @@ Quality presets: append `?q=low`, `?q=medium` or `?q=high` (default) to the URL.
 | H | Use Meds (+35 health) |
 | [ ] | Exposure down / up |
 
-## v2.4 – NPC contracts, Quest Boards, tiered gun unlocks
+## v2.5b – Power grid, quest board props, vehicle/zombie polish, gun textures
 
-Full changelog and systems (contracts, contacts, gun tiers, quest boards, map, vehicles, interiors, fortifications, plague hearts, etc.) are included in this build. Cache key `?v=24a1`.
+- New: `PowerGrid.js`, `GridSystem.js`, quest board + water trough models
+- Polished vehicles, zombie shambler, corner store, Luger, and several GLBs
+- Full gun texture set (including WalnutWood)
+- Cache key `?v=25b1`
+- Click-to-play overlay and main menu preserved
 
-See the full detailed changelog in the previous README history for stages v1.5 → v2.4.
+See full systems (contracts, contacts, gun tiers, quest boards, map, vehicles, interiors, fortifications, plague hearts, radio, save system, etc.) in this build.
