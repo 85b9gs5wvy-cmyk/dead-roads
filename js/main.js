@@ -50,6 +50,10 @@ import { LandmarkLoader } from './LandmarkLoader.js';
 import { QuestSystem } from './QuestSystem.js';                   // v1.8
 import { ContractSystem } from './ContractSystem.js';             // v2.4: NPC contracts, Quest Boards, gun tiers
 import { Roads } from './Roads.js';                               // v2.0
+import { LORE_PINS } from './LorePins.js';
+import { bandLabels } from './WorldBands.js';
+import { FarmYards } from './FarmYards.js';
+import { GridSystem } from './GridSystem.js';                       // v2.5b: Dead Harvest power grid (js/PowerGrid.js) wired to the county                         // v2.5: farm / mill sub-areas (instanced, distance-culled)                       // v2.5: open-world bands (Old Town Core … Outer Quarantine Rim)                         // v2.5: discovery / lore pin layer
 import { Towns } from './Towns.js';                               // v2.0             // v1.7
 
 // -------------------------------------------------------------------------------------
@@ -379,7 +383,9 @@ let elevators = null;
 let fort = null, bosses = null;   // v1.6
 let streamer = null;              // v1.7: landmark GPU streaming
 let contracts = null;   // v2.4
-let country = null, outer = null, quests = null, roads = null, towns = null, far = null, pois = null, districts = null;   // v2.1: far terrain + countryside POIs
+let country = null, outer = null, quests = null, roads = null, towns = null, far = null, pois = null, districts = null;
+let farmYards = null;   // v2.5
+let gridSys = null;     // v2.5b   // v2.1: far terrain + countryside POIs
 const ruralOutposts = [];   // v2.0: roads   // v1.8: quests // v1.7: Route 9 North props, lazily streamed outer landmarks
 
 function overlayOpen(st) { st.lock = controller.enabled; st.paused = !paused; paused = true; controller.releaseLock(); }
@@ -568,6 +574,7 @@ async function placeModels() {
   for (const L of CITY.districtLots()) { const c = CITY.lotCorners(L); exclusions.push({ x0: Math.min(...c.map((q) => q[0])) - 0.3, x1: Math.max(...c.map((q) => q[0])) + 0.3, z0: Math.min(...c.map((q) => q[1])) - 0.3, z1: Math.max(...c.map((q) => q[1])) + 0.3 }); }
   setStatus('Laying out the open world…', 0.89);
   pois = await new POIs({ scene, loader: models, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m) }).build();   // v2.1
+  farmYards = new FarmYards({ scene, loader: models, heightAt: groundHeight, addCollider: (m, tag) => controller.addColliders(m, tag), shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();   // v2.5: paddocks, hay yards, gardens, the mill's grain yard
   far = new FarTerrain({ scene, material: env.groundMat, controller, quality: Q, shadows: Q.shadow >= 2048 && !IS_MOBILE });
   country = await new Countryside({ scene, env, quality: Q, heightAt: groundHeight, townY: townY(), addCollider: (m) => controller.addColliders(m), loader: models, shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();
   for (const c of [...suburbCrates.map((x) => ({ scene: x })), car, locker, ...crates.map((x) => ({ scene: x })), ...gasCrates.map((x) => ({ scene: x })), ...indoorCrates.map((x) => ({ scene: x.obj })), ...precinctCrates.map((x) => ({ scene: x }))]) addCullRoot(c?.scene);
@@ -619,6 +626,13 @@ async function boot() {
   flashlight = new FlashlightSystem({ scene, camera, controller, audio, shadows: Q.torchShadow });
   interior.flashlightOn = () => flashlight.on;
   { const ray = new THREE.Raycaster(); flashlight.probe = (o, d, far) => { ray.set(o, d); ray.far = far; const h = ray.intersectObjects(weapon.world, true)[0]; return h ? h.distance : null; }; }
+  // v2.5: characters close in front of the torch dim it (no white-blown faces in conversations / close-ups)
+  flashlight.subjects = function* () {
+    for (const n of zombies.npcs ?? []) if (n && !n.hidden && n.pos) yield n.pos;
+    for (const S of contracts?.stations ?? []) if (S.actor?.pos) yield S.actor.pos;
+    const p = controller.position;
+    for (const z of zombies.zombies) if (z.state !== 'Dead' && z.root?.visible && Math.abs(z.pos.x - p.x) < 4 && Math.abs(z.pos.z - p.z) < 4) yield z.pos;
+  };
   flashlight.isolateViewmodel(weapon.root);
   community = new CommunityManager({ game, controller, weapon });
   base = new BaseManager({ game, community, controller, camera, hud, weapon, house, locker, audio });
@@ -1077,13 +1091,14 @@ async function boot() {
   mapPois.push({ name: CITY.QUAY.name, kind: 'area', x: 206, z: -226 });
   for (const P of CITY.POIS) if (P.kind === 'roadblock' || P.kind === 'shed') mapPois.push({ name: P.name, kind: P.kind, x: P.x, z: P.z, ref: ruralOutposts.find((o) => o.name === P.name) ?? null });
   mapPois.push({ name: CITY.INDUSTRIAL.name, kind: 'area', x: 60, z: -280 }, { name: CITY.COMMERCIAL.name, kind: 'area', x: 186, z: 36 });   // v2.0 Stage D
-  mapPois.push({ name: CITY.OAKRIDGE.name, kind: 'area', x: -330, z: 90 }, { name: 'Log Yard', kind: 'area', x: -376, z: 84 }, { name: 'Oakridge Plague Heart', kind: 'area', x: -300, z: 182 });   // v2.0
-  mapPois.push({ name: CITY.MILLBROOK.name, kind: 'area', x: 300, z: -100 }, { name: 'Millbrook Pier', kind: 'area', x: 232, z: -78 }, { name: 'Millbrook Plague Heart', kind: 'area', x: 322, z: -106 });   // v2.0
-  mapPois.push({ name: CITY.PINE_CREEK.name, kind: 'area', x: -46, z: 700 }, { name: 'Pine Creek Plague Heart', kind: 'area', x: -30, z: 760 });
+  mapPois.push({ name: CITY.OAKRIDGE.name, kind: 'area', x: -330, z: 90, tier: 1 }, { name: 'Log Yard', kind: 'area', x: -376, z: 84 }, { name: 'Oakridge Plague Heart', kind: 'area', x: -300, z: 182 });   // v2.0
+  mapPois.push({ name: CITY.MILLBROOK.name, kind: 'area', x: 300, z: -100, tier: 1 }, { name: 'Millbrook Pier', kind: 'area', x: 232, z: -78 }, { name: 'Millbrook Plague Heart', kind: 'area', x: 322, z: -106 });   // v2.0
+  mapPois.push({ name: CITY.PINE_CREEK.name, kind: 'area', x: -46, z: 700, tier: 1 }, { name: 'Pine Creek Plague Heart', kind: 'area', x: -30, z: 760 });
   mapPois.push({ name: CITY.LOOKOUT.name, kind: 'area', x: CITY.LOOKOUT.x + 6, z: CITY.LOOKOUT.z }, { name: 'The Deep Woods', kind: 'area', x: -100, z: 580 }, { name: 'Route 9 North', kind: 'area', x: -24, z: 268 });
   for (const f of CITY.FIELDS) mapPois.push({ name: f.name, kind: 'area', x: (f.x0 + f.x1) / 2, z: (f.z0 + f.z1) / 2 });
   // v1.7 neighbourhood labels
   mapPois.push({ name: CITY.WEST_SUBURB.name, kind: 'area', x: -88, z: 30 }, { name: CITY.EAST_SUBURB.name, kind: 'area', x: 88, z: -100 });
+  for (const b of bandLabels()) mapPois.push({ name: b.name, kind: 'area', tier: 'band', x: b.x, z: b.z });   // v2.5: world-view band names
   map = new MapSystem({ base,   // v2.2a: home icon follows BaseManager
     scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: [outpost, ...ruralOutposts].filter(Boolean), pois: mapPois, heightAt: groundHeight, touch: TOUCH, city: CITY,
     enterables: interior.mapShapes(),
@@ -1133,6 +1148,7 @@ async function boot() {
   bosses = new BossSystem({ scene, loader: models, zombies, game, hud, audio, controller, camera, weapon, heightAt: groundHeight });
   await bosses.init(2);
   map.bosses = bosses;
+  map.setLorePins(LORE_PINS);   // v2.5: County Grid Sector 7 and later – the Lore toggle shows once there are pins
   bosses.addEventListener('changed', () => saves.saveNow('boss'));
   weapon.onTakedown = () => { audio.takedown?.(); hud.toast('Silent takedown'); };
   hearts.addEventListener('victory', () => saves.saveNow('victory'));
@@ -1211,6 +1227,12 @@ async function boot() {
   if (outer) { const u0 = outer.onUnloaded; outer.onUnloaded = (id) => { u0?.(id); furnishing.unfurnish(id); }; }
   utility.onChange = () => saves?.saveNow('utility');
   saves.utility = utility;
+  // v2.5b: the county grid (Dead Harvest power grid) – substation in the Industrial & Rail Yard, knife switches = breakers
+  gridSys = await new GridSystem({ scene, loader: models, controller, game, hud, audio, utility, radio, heightAt: groundHeight,
+    addColliders: (o, tag) => controller.addColliders(o, tag) }).build();
+  gridSys.onChange = () => saves?.saveNow('grid');
+  if (radio) radio.gridHook = gridSys;
+  saves.grid = gridSys;
   // v2.2a: a save made in the old 1st Street safehouse yard (the house has moved out of town) wakes you at home instead
   saves.isValidPos = (x, z, y = 0) => CITY.isValidStandPoint(x, z) && interior.standOk(x, z, y) && !CITY.inZone(CITY.LOTS.safehouse, x, z, 1);
   saves.relocate = (what) => {
@@ -1431,6 +1453,7 @@ function updateStealth(driving) {
 // -------------------------------------------------------------------------------------
 const cullRoots = [];   // crates, the wreck, the locker, vehicles: { obj, vehicle, center, r, meshes, casters, shown, cast }
 const _cam = new THREE.Vector3();
+const _camPrev = { x: null, z: null }, _camVel = { x: 0, z: 0 };   // v2.5: streaming look-ahead
 const cullState = { x: Infinity, z: Infinity, t: 0, indoor: null, rd: 0 };
 interior.focus = _cam;
 
@@ -1480,6 +1503,8 @@ function updateCulling(dt, force = false) {
   roads?.cull(_cam.x, _cam.z, view);     // v2.0
   towns?.cull(_cam.x, _cam.z, view);
   pois?.cull(_cam.x, _cam.z, view);       // v2.1
+  farmYards?.cull(_cam.x, _cam.z, view);  // v2.5
+  gridSys?.cull(_cam.x, _cam.z, view);    // v2.5b: the substation
   districts?.cull(_cam.x, _cam.z, view);  // v2.1 Stage D
   if (zombies) zombies.viewDist = indoor ? INDOOR_VIEW : Infinity;
   let roots = 0;
@@ -1522,6 +1547,7 @@ function loop() {
     zombies?.update(dt * ts, controller.position);
     if (!driving) scavenge?.update(dt);
     utility?.update(dt, { paused, driving });   // v2.1: generators, switches, monitors, phones, cellars
+    gridSys?.update(dt, { paused });            // v2.5b: county grid wave, breaker trips, surges
     particles?.update(dt * ts);
     throwables?.update(dt * ts);
     dayNight?.update(dt);
@@ -1584,9 +1610,15 @@ function loop() {
   env.update(dt, t, camera);
   cityProps?.update(dt, t);
   updateCulling(dt);
-  streamer?.update(_cam.x, _cam.z, renderDist + 50);   // v1.7
-  far?.update(_cam.x, _cam.z, renderDist);              // v2.1: open-world terrain chunks – every frame, at the outdoor view distance
-  if (!paused) outer?.update(_cam.x, _cam.z, renderDist + 60);   // v2.0: streaming radius render distance + 60 m
+  // v2.5: camera velocity (smoothed; teleports / respawns ignored) – the streamers pre-warm what lies ahead of you
+  if (dt > 0) {
+    const vx = (_cam.x - (_camPrev.x ?? _cam.x)) / dt, vz = (_cam.z - (_camPrev.z ?? _cam.z)) / dt, k = Math.min(1, dt * 3);
+    if (Math.hypot(vx, vz) < 90) { _camVel.x += (vx - _camVel.x) * k; _camVel.z += (vz - _camVel.z) * k; } else { _camVel.x = 0; _camVel.z = 0; }
+    _camPrev.x = _cam.x; _camPrev.z = _cam.z;
+  }
+  streamer?.update(_cam.x, _cam.z, renderDist + 50, _camVel.x, _camVel.z);   // v1.7
+  far?.update(_cam.x, _cam.z, renderDist, _camVel.x, _camVel.z);              // v2.1: open-world terrain chunks – every frame, at the outdoor view distance
+  if (!paused) outer?.update(_cam.x, _cam.z, renderDist + 60, _camVel.x, _camVel.z);   // v2.0: streaming radius render distance + 60 m
   updateSun(controller.position);
   reflections?.update(dt, { sky, dayNight, weather, lamps: env.lightLevel !== undefined ? 1 - Math.min(1, env.lightLevel * 2) : 1 });
   sky.position.copy(camera.position);

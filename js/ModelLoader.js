@@ -41,6 +41,11 @@ MODEL_REV['survivor.glb'] = 'b1'; MODEL_REV['pickup_truck.glb'] = 'b1';
 MODEL_REV['juggernaut.glb'] = 'c1';
 // v2.3d: the starting crowbar / 9mm / pump shotgun moved onto the shared gun skins (tools/viewmodel_polish.py)
 for (const g of ['crowbar', 'pistol_9mm', 'shotgun_pump']) MODEL_REV[`${g}.glb`] = 'd1';
+// v2.5: shambler – livid skin under the shirt's back / shoulder tears (COLOR_0 only); sports car – deep red clear-coated
+// paint (was salmon); pickup – tinted, glossy windscreen; rusted car – the missing A / B / C pillars + roof rails;
+// corner store – the CORNER MARKET fascia redrawn at the board's real aspect; luger – the polished v2.3e file restored
+// (the repo had the unpolished source back under the same name)
+Object.assign(MODEL_REV, { 'zombie_shambler.glb': 'p3', 'stylized_sportcar2.glb': 'v2', 'pickup_truck.glb': 'b2', 'rusted_car.glb': 'r1', 'corner_store.glb': 's1', 'luger_p08.glb': 'e3' });
 const revUrl = (url) => { const f = url.split('/').pop(), r = MODEL_REV[f]; return r ? `${url}${url.includes('?') ? '&' : '?'}rev=${r}` : url; };
 // v2.3 polish: when a phone strips a character's ORM map, its roughness falls back to the material factor (1.0 =
 // chalky). Use the texture's average instead, per material, and no metal at all (the old floor was 20 % metal).
@@ -263,7 +268,17 @@ export class ModelLoader {
 
         if (this.lite && m.clearcoat) m.clearcoat = 0;
         if ('envMapIntensity' in m) m.envMapIntensity = this.stripPBR ? 0.25 : envMapIntensity;
-        if (/glass/i.test(m.name)) o.castShadow = false;
+        if (/glass/i.test(m.name)) {
+          o.castShadow = false;
+          // v2.5: clear glass stays clear – the phone tiers' roughness floor (0.7, above) and a rough ORM turned
+          // windscreens milky white. Cracked / frosted glass keeps its own look.
+          if (!/crack|frost|dirty/i.test(m.name) && m.transparent) {
+            if ('roughness' in m) m.roughness = Math.min(m.roughness ?? 0.1, 0.1);
+            if (m.roughnessMap) m.roughnessMap = null;
+            if ('metalness' in m) { m.metalness = 0; m.metalnessMap = null; }
+            m.depthWrite = false;
+          }
+        }
         m.needsUpdate = true;
       }
     });

@@ -8,6 +8,9 @@
 //   • Wandering trader – sets up at the Gas Station or the Outpost for a while. Talk (E) to swap surplus
 //     Food / Materials (and other goods) for Ammo, Meds or Fuel.
 //   trigger(type?) starts a call immediately (Cheat Menu "Trigger radio call").
+//   v2.5b: gridHook (GridSystem) – while the county grid is down and nobody has said where the substation is, the next
+//   transmission is the line crew (type 'grid'); its ⚡ marker joins mapMarkers(). broadcast() lets the grid (surges,
+//   energising) speak on the radio without starting an event.
 import * as THREE from 'three';
 import { NpcActor, SURVIVOR_URL, lookFor } from './FollowerSystem.js';
 
@@ -82,13 +85,24 @@ export class RadioSystem extends EventTarget {
 
   /** markers for MapSystem / the compass */
   mapMarkers() {
-    const e = this.ev; if (!e || e.phase === 'done') return [];
+    const out = [...(this.gridHook?.markers?.() ?? [])];   // v2.5b: the substation while the grid is down
+    const e = this.ev; if (!e || e.phase === 'done') return out;
     const p = e.actor?.pos ?? e.site.survivor;
-    return [{ x: p.x, z: p.z, kind: e.type === 'trader' ? 'trader' : 'sos', label: e.type === 'trader' ? e.trader : e.person.name.split(' ')[0] }];
+    out.push({ x: p.x, z: p.z, kind: e.type === 'trader' ? 'trader' : 'sos', label: e.type === 'trader' ? e.trader : e.person.name.split(' ')[0] });
+    return out;
   }
+
+  /** v2.5b: a one-off transmission (crackle + subtitle) that is not an event – the grid's surge / energising news */
+  broadcast(speaker, text, seconds = 7) { this.audio?.radio(Math.min(5, seconds * 0.6)); this.hud.subtitle(speaker, text, seconds); }
 
   // ------------------------------------------------------------------ starting calls
   async trigger(type = null) {
+    // v2.5b: the county grid is down and nobody has told you where the substation is → the line crew comes on
+    if (type === 'grid' || (!type && this.gridHook?.wantsCall())) {
+      if (!this.gridHook) return null;
+      this.timer = CALL.min + Math.random() * (CALL.max - CALL.min);
+      this.gridHook.call(this); return 'grid';
+    }
     // v1.8: some calls are a community member radioing in with a personal request (QuestSystem)
     if (type === 'quest' || (!type && this.questHook?.canOffer() && Math.random() < 0.35)) {
       this.timer = CALL.min + Math.random() * (CALL.max - CALL.min);

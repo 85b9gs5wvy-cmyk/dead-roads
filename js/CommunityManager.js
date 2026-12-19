@@ -46,6 +46,16 @@ export class CommunityManager extends EventTarget {
     return { damage: t.damage ?? 1, drain: t.drain ?? 1, speed: t.speed ?? 1, wear: t.wear ?? 1, repair: t.repair ?? 1 };
   }
 
+  /** v2.5: clamp every survivor to their caps (after a save is loaded or the roster changes). */
+  clampAll() {
+    for (const s of this.survivors) {
+      if (s.status === 'kia') continue;
+      s.trauma = Math.max(0, Math.min(MAX_TRAUMA, Number(s.trauma) || 0)); s.fatigue = Math.max(0, Math.min(MAX_FATIGUE, Number(s.fatigue) || 0));
+      s.health = Math.max(1, Math.min(this.maxHealth(s), Number(s.health) || this.maxHealth(s)));
+      s.stamina = Math.max(0, Math.min(this.maxStamina(s), Number(s.stamina) || 0));
+    }
+  }
+
   /** Push the active survivor's stats into GameState / controller / weapon. */
   applyActive() {
     const a = this.active, g = this.game, c = this.controller, t = this.traitOf(a);
@@ -74,9 +84,12 @@ export class CommunityManager extends EventTarget {
       a.fatigue = Math.min(MAX_FATIGUE, a.fatigue + gain);
       // caps follow trauma / fatigue
       g.setMaxHealth(this.maxHealth(a));
+      a.health = g.health;   // v2.5: re-read after the cap moved, so the roster never shows 97/96
       c.maxStamina = this.maxStamina(a);
       if (c.stamina > c.maxStamina) c.stamina = c.maxStamina;
     }
+    // v2.5: nobody holds more health than their Trauma cap allows (old saves, perks, radio recruits)
+    for (const s of this.survivors) if (s.status !== 'kia' && s.health > this.maxHealth(s)) s.health = this.maxHealth(s);
     // everyone resting at base recovers
     for (const s of this.survivors) {
       if (s.status === 'follower') { s.fatigue = Math.min(MAX_FATIGUE, s.fatigue + dt / 40); continue; }   // Phase 6: out in the field too

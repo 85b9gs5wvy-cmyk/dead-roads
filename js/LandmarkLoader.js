@@ -42,12 +42,14 @@ export class LandmarkLoader {
     it.proxy = [g];
   }
 
-  /** (x, z) = camera; radius = renderDistance + 50 */
-  update(x, z, radius) {
+  /** (x, z) = camera; radius = renderDistance + 50; v2.5: (vx, vz) camera velocity (m/s) – a landmark you are driving
+   *  toward starts loading ~3 s early (the nearer of now / ahead counts both ways, so a pre-warmed landmark is not dropped again before you arrive) */
+  update(x, z, radius, vx = 0, vz = 0) {
+    const sp = Math.hypot(vx, vz), look = sp > 4 ? Math.min(3, 220 / sp) : 0, ax = x + vx * look, az = z + vz * look;
     for (const it of this.items) {
-      const d = Math.hypot(x - it.x, z - it.z) - 15;
+      const dNow = Math.hypot(x - it.x, z - it.z) - 15, d = look ? Math.min(dNow, Math.hypot(ax - it.x, az - it.z) - 15) : dNow;
+      if (it.state === 'in' && d > radius + 40) { this.#unload(it); continue; }   // (d: ahead counts, so nothing thrashes)
       if (it.state === 'out' && d <= radius && !this.busy) this.#load(it);
-      else if (it.state === 'in' && d > radius + 40) this.#unload(it);
     }
   }
 

@@ -10,6 +10,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import * as CITY from './CityLayout.js';
+import { signMaterialsX } from './TownSigns.js';                    // v2.5: lettered welcome board
 import { fbm2D, rng } from './ProceduralTextures.js';
 
 const CELL = 48;
@@ -349,7 +350,7 @@ export class Countryside {
     for (const [x, z] of lamps) this.#collider(x, y + 1.5, z, 0.3, 3, 0.3);
     this.townLamps = lamps.map(([x, z]) => new THREE.Vector3(x, y + 4.5, z));
     // welcome sign
-    const signM = new THREE.MeshStandardMaterial({ color: 0x2f5a3a, roughness: 0.7 });
+    const signM = signMaterialsX({ name: CITY.PINE_CREEK.name, sub: 'Gateway to the Deep Woods', bg: 0x2f5a3a, fg: 0xebe3c8 });   // v2.5: lettered, not a blank board
     const post = new THREE.MeshStandardMaterial({ color: 0x6b5238, roughness: 0.9 });
     box(signM, 8.2, 8.4, this.heightAt(8.3, 656) + 1.2, this.heightAt(8.3, 656) + 2.6, 654.2, 657.8);
     for (const dz of [-1.5, 1.5]) box(post, 8.25, 8.35, this.heightAt(8.3, 656), this.heightAt(8.3, 656) + 1.3, 656 + dz - 0.05, 656 + dz + 0.05);

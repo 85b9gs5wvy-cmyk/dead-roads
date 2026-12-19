@@ -50,6 +50,10 @@ const CSS = `
 /* v1.7: high-contrast ENTER next to a vehicle door */
 #touchui .enter { right: calc(4% + 4px); bottom: calc(10% + 190px); width: 84px; height: 54px; border-radius: 14px; font-size: 14px; letter-spacing: .16em;
   background: rgba(240,200,60,.95); color: #1a1408; border: 2px solid #fff3c0; box-shadow: 0 0 14px rgba(240,200,60,.5); }
+/* v2.5: next to a car door ENTER takes the USE slot (it used to float up over the minimap); USE / FAST step left */
+#touchui.has-enter .enter { right: 4%; bottom: calc(10% + 98px); }
+#touchui.has-enter .use { right: calc(4% + 96px); }
+#touchui.has-enter .fast { right: calc(4% + 166px); bottom: calc(10% + 170px); }
 #touchui .siren { right: calc(4% + 168px); bottom: calc(10% + 92px); width: 62px; height: 56px; border-radius: 14px; font-size: 11px; }
 #touchui .siren.on { background: linear-gradient(90deg, rgba(220,40,40,.75), rgba(50,80,230,.75)); }
 `;
@@ -221,7 +225,7 @@ export class MobileControls {
     for (const n of ['steerL', 'steerR', 'gas', 'brake', 'lights', 'exit']) show(n, driving);
     // v1.7: ENTER within 3.5 m of a driver / passenger door – no need to aim at the car
     const near = !driving && this.controller.enabled && !!this.vehicle?.enterable?.(this.controller.position);
-    show('enter', near);
+    show('enter', near); this.el.classList.toggle('has-enter', near);
     this.el.querySelector('.zone.left').style.display = driving ? 'none' : '';
     this.hint.style.display = driving || this.stickId !== null ? 'none' : '';
     const kind = driving ? null : this.hud.promptKind;

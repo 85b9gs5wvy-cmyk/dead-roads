@@ -265,9 +265,18 @@ export class ScavengeSystem {
   }
 
   /** index-based (v1.0–v1.6 containers registered at boot); keyed ones go through serializeKeyed */
-  serialize() { return this.containers.filter((c) => !c.key).map((c) => ({ s: c.searched ? 1 : 0, r: c.rucksack })); }
+  // v2.5: delta-only – { d: 1, n: <how many index-based containers>, c: { <index>: [searched 0|1, rucksack|null] } } with
+  // only the touched ones (a fresh county used to write ~120 "{s:0,r:null}" entries every autosave). restore() still
+  // reads the old full array, so saves from v1.0–v2.4 load unchanged.
+  serialize() {
+    const plain = this.containers.filter((c) => !c.key), c = {};
+    plain.forEach((k, i) => { if (k.searched || k.rucksack) c[i] = [k.searched ? 1 : 0, k.rucksack ?? null]; });
+    return { d: 1, n: plain.length, c };
+  }
   restore(list = []) {
     const plain = this.containers.filter((c) => !c.key);   // v1.7: keyed containers are restored by name
+    if (list && !Array.isArray(list) && list.d === 1) list = Object.entries(list.c ?? {}).reduce((a, [i, v]) => { a[+i] = { s: v?.[0] ? 1 : 0, r: v?.[1] ?? null }; return a; }, []);
+    if (!Array.isArray(list)) return;
     list.forEach((d, i) => {
       const c = plain[i]; if (!c || !d) return;
       c.searched = !!d.s; c.rucksack = d.r ?? null;

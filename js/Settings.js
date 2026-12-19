@@ -18,7 +18,14 @@ export const DEFAULTS = {
   invertY: false,
   fov: 72,            // degrees, 60..90
   controls: 'auto',
+  debugHud: false,    // v2.5: the green "DEV · GOD · STAMINA · GHOST" strip – off in normal play (Pause → Display, or ?debug in the URL)
 };
+
+/** v2.5: debug overlays on? (setting, or `?debug` / `#debug` in the page URL) */
+export function debugHudOn(s) {
+  const url = typeof location !== 'undefined' ? `${location.search}${location.hash}` : '';
+  return !!s?.debugHud || /[?&#]debug\b/.test(url);
+}
 
 const MOBILE_UA = /Android|iPhone|iPad|iPod|Windows Phone|Mobi/i;
 

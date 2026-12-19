@@ -2,7 +2,7 @@
 //   PC: Esc (leaving mouse-look opens it) or P · Touch: the ‖ button.  The world freezes while it is open.
 //   Master / SFX / Horror-ambience volume · look sensitivity · invert Y · field of view (60–90°) · fullscreen ·
 //   Controls & survival guide · Save & quit to the Main Menu.  Settings persist (Settings.js).
-import { loadSettings, saveSettings, clampRenderDistance, RENDER_MIN, RENDER_MAX } from './Settings.js';
+import { loadSettings, saveSettings, clampRenderDistance, debugHudOn, RENDER_MIN, RENDER_MAX } from './Settings.js';
 import { showGuide } from './GuideModal.js';
 
 const BASE_MOUSE = 0.0021, BASE_TOUCH = 0.0052;
@@ -69,6 +69,7 @@ export class SettingsMenu {
     if (w) w.baseSens = mouse; else c.sensitivity = mouse;
     if (this.mobile) this.mobile.sens = BASE_TOUCH * s.sensitivity;
     c.invertY = !!s.invertY;
+    document.body.classList.toggle('debug-hud', debugHudOn(s));   // v2.5: gates the DEV cheat strip
     if (w) w.baseFov = s.fov; c.baseFov = s.fov;
     if ('sprintFov' in c) c.sprintFov = s.fov + 8;
   }
@@ -107,6 +108,7 @@ export class SettingsMenu {
       ${slider('fov', 'Field of view', 60, 90, 1, (v) => `${v}°`)}
       ${slider('renderDistance', 'Render distance', RENDER_MIN, RENDER_MAX, 10, (v) => `${v}m`)}
       ${document.fullscreenEnabled ? `<div class="tog ${fullscreen ? 'on' : ''}" data-tog="fullscreen"><span>Fullscreen</span><div class="sw"></div></div>` : ''}
+      <div class="tog ${s.debugHud ? 'on' : ''}" data-tog="debugHud"><span>Debug overlays (cheat status strip)</span><div class="sw"></div></div>
       <div class="btns">
         <button class="b main" data-act="resume">Resume</button>
         <div class="two"><button class="b" data-act="guide">Controls &amp; guide</button><button class="b quit" data-act="quit" ${this.canSave?.() === false ? 'disabled' : ''}>Save &amp; quit</button></div>
@@ -124,6 +126,7 @@ export class SettingsMenu {
     }));
     this.el.querySelectorAll('[data-tog]').forEach((t) => t.addEventListener('click', async () => {
       if (t.dataset.tog === 'invertY') { this.s = saveSettings({ invertY: !this.s.invertY }); this.apply(); t.classList.toggle('on', this.s.invertY); }
+      else if (t.dataset.tog === 'debugHud') { this.s = saveSettings({ debugHud: !this.s.debugHud }); this.apply(); t.classList.toggle('on', this.s.debugHud); }
       else {
         try { if (document.fullscreenElement) await document.exitFullscreen(); else await document.documentElement.requestFullscreen({ navigationUI: 'hide' }); } catch { /* not allowed */ }
         t.classList.toggle('on', !!document.fullscreenElement);

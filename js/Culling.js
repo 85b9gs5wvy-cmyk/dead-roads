@@ -156,11 +156,14 @@ export class LandmarkStreamer {
   get(id) { return this.items.find((i) => i.id === id) ?? null; }
   isOut(root) { return this.items.some((i) => i.root === root && i.state !== 'resident'); }
 
-  /** call every frame: (x, z) = camera, radius = renderDistance + 50 */
-  update(x, z, radius) {
+  /** call every frame: (x, z) = camera, radius = renderDistance + 50; v2.5: (vx, vz) camera velocity – textures of a
+   *  landmark ~2 s ahead start re-uploading before you reach it (the nearer of now / ahead counts both ways – no thrash) */
+  update(x, z, radius, vx = 0, vz = 0) {
     let uploads = this.perFrame;
+    const sp = Math.hypot(vx, vz), look = sp > 4 ? Math.min(2, 160 / sp) : 0, ax = x + vx * look, az = z + vz * look;
     for (const it of this.items) {
-      const d = Math.max(0, Math.hypot(x - it.center.x, z - it.center.z) - it.extent);
+      const dNow = Math.max(0, Math.hypot(x - it.center.x, z - it.center.z) - it.extent);
+      const d = look ? Math.min(dNow, Math.max(0, Math.hypot(ax - it.center.x, az - it.center.z) - it.extent)) : dNow;
       if (it.state === 'resident' && d > radius + this.hysteresis) this.#evict(it);
       else if (it.state === 'evicted' && d <= radius) { it.state = 'loading'; it.queue = it.texs.slice(); it.onState?.('loading'); }
       if (it.state === 'loading') {

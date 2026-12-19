@@ -6,7 +6,7 @@
 // Repeated bits (dashes, railing posts, reflector posts) are InstancedMesh per chunk.
 import * as THREE from 'three';
 import * as CITY from './CityLayout.js';
-import { countyRoadHeight, riverWaterY, groundHeight, ashWaterY } from './Environment.js';
+import { countyRoadHeight, riverWaterY, groundHeight, ashWaterY, terrainHeight } from './Environment.js';
 
 const CHUNK = 32;   // samples per chunk (2 m each → 64 m)
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _p = new THREE.Vector3(), _s = new THREE.Vector3();
@@ -94,8 +94,15 @@ export class Roads {
             }
           }
           if (i === b.i) {   // a pier down to the river bed + two steel girders under the deck
-            const bed = riverWaterY(b.z) - 1.6, h = y - 0.7 - bed;
+            // v2.5: grounded on the lowest ground under its footprint (the cut river bed can sit below the old fixed depth)
+            const foot = Math.min(...[[-W + 0.5, -0.7], [W - 0.5, -0.7], [-W + 0.5, 0.7], [W - 0.5, 0.7]].map(([a, c]) => terrainHeight(cx + tz * a + tx * c, cz - tx * a + tz * c)));
+            const bed = Math.min(riverWaterY(b.z) - 1.6, foot - 0.4), h = y - 0.7 - bed;
             if (h > 0.5) { const pier = new THREE.Mesh(new THREE.BoxGeometry(2 * W - 1, h, 1.4), concrete); pier.position.set(cx, bed + h / 2, cz); pier.rotation.y = ry; grp.add(pier); }
+          }
+          if (i === i0 || i === i1 - 1) {   // v2.5: abutments – where the deck ends above falling ground, a block carries it down
+            const ground = Math.min(terrainHeight(cx + tz * (W - 0.5), cz - tx * (W - 0.5)), terrainHeight(cx - tz * (W - 0.5), cz + tx * (W - 0.5)));
+            const h = y - 0.7 - (ground - 0.4);
+            if (h > 0.8) { const ab = new THREE.Mesh(new THREE.BoxGeometry(2 * W + 0.4, h, Math.min(L, 2.2)), concrete); ab.position.set(cx, ground - 0.4 + h / 2, cz); ab.rotation.y = ry; ab.name = 'BridgeAbutment_NoCol'; grp.add(ab); }
           }
         }
         for (const s of [-1, 1]) {

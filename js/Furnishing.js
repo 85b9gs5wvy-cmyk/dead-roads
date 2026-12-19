@@ -6,8 +6,10 @@
 //
 // UtilitySystem: the basement props do something –
 //   generator      E: start / stop. Burns 1 Fuel to start and 1 Fuel every 2.5 min; it's loud (draws zombies).
-//   knife switch   E: throws the building's mains. Generator running + switch on = POWER.
-//   fuse box       E: first time, salvage spare fuses and copper (+3 Materials).
+//   knife switch   E: throws the building's mains. Switch on + (generator running OR the county grid – GridSystem) = POWER.
+//                  v2.5b: it is the building's main breaker on the grid: the first energising and random trips open it.
+//   fuse box       E: first time, salvage spare fuses and copper (+3 Materials). v2.5b: after a grid surge it may be
+//                  blown – replace the fuses (1 Material) before the grid can reach the building again.
 //   CRT monitor    E: powered → a camera sweep (zombies within 70 m and where the nearest is) and the cellar keypad code.
 //   rotary phone   E: the line still works – sometimes a survivor needs a favour (a personal quest).
 //   cellar door    padlocked → hold E to break it (noisy) · keypad → needs the code from a powered monitor.
@@ -80,7 +82,8 @@ export class UtilitySystem {
     this.onChange = null;         // save hook
   }
   st(id) { return (this.state[id] ??= { gen: false, fuelT: 0, sw: false, fuses: false, open: false }); }
-  powered(id) { const s = this.state[id]; return !!(s && s.gen && s.sw); }
+  /** v2.5b: knife switch closed AND (own generator running OR the county grid reaches it – GridSystem / PowerGrid) */
+  powered(id) { const s = this.state[id]; return !!(s && s.sw && (s.gen || this.grid?.feeds(id))); }
 
   register(id, key, obj, use, extra = {}) {
     this.items.set(key, { id, key, obj, use, ...extra });
@@ -94,7 +97,7 @@ export class UtilitySystem {
     for (const it of this.items.values()) {
       if (!it.obj.parent) continue;
       if (it.use === 'cellar' && this.st(it.id).open) continue;            // an open cellar is a crate now
-      const c = it.obj.getWorldPosition(new THREE.Vector3()); c.y += it.use === 'generator' || it.use === 'cellar' ? 0.4 : 0.1;
+      const c = it.obj.getWorldPosition(new THREE.Vector3()); c.y += it.custom?.dy ?? (it.use === 'generator' || it.use === 'cellar' ? 0.4 : 0.1);
       const d = c.distanceTo(p); if (d > (it.use === 'cellar' ? 2.6 : 2.1)) continue;
       const dot = c.sub(p).normalize().dot(f); if (dot < 0.72) continue;
       const score = dot - d * 0.1; if (score > bs) { bs = score; best = it; }
@@ -121,10 +124,11 @@ export class UtilitySystem {
     if (kind && !this._said) { this._hold = 0; return; }                      // someone else (a crate, a door) has the prompt
     const it = this.#target();
     if (!it) { this.#say(null); this._hold = 0; return; }
+    if (it.custom) { const [m, sub] = it.custom.say(); this.#say(m, sub); if (pressed) it.custom.act(); return; }   // v2.5b: e.g. the substation steps (GridSystem)
     const s = this.st(it.id), P = this.powered(it.id);
     switch (it.use) {
       case 'generator':
-        this.#say(`<kbd>E</kbd> — ${s.gen ? 'stop' : 'start'} the generator`, s.gen ? 'Running · 1 Fuel every 2½ min · loud' : `Needs Fuel (you have ${this.game.resources.fuel ?? 0})`);
+        this.#say(`<kbd>E</kbd> — ${s.gen ? 'stop' : 'start'} the generator`, s.gen ? 'Running · 1 Fuel every 2½ min · loud' : this.grid?.feeds(it.id) ? 'The county grid reaches this building – no need' : `Needs Fuel (you have ${this.game.resources.fuel ?? 0})`);
         if (pressed) {
           if (s.gen) { s.gen = false; this.hud.toast('Generator off'); }
           else if ((this.game.resources.fuel ?? 0) < 1) this.hud.toast('No Fuel for the generator');
@@ -133,17 +137,28 @@ export class UtilitySystem {
         }
         break;
       case 'switch':
-        this.#say(`<kbd>E</kbd> — ${s.sw ? 'open' : 'throw'} the knife switch`, P ? 'Mains live' : s.gen ? 'Generator running' : 'No generator running');
-        if (pressed) { s.sw = !s.sw; this.audio?.clang?.(); this.hud.toast(s.sw ? (s.gen ? 'Clack — the lights hum. POWER ON' : 'Clack… nothing. The generator isn\'t running') : 'Mains off'); this.onChange?.(); }
+        {
+          const grid = !!this.grid?.feeds(it.id), blown = !!this.grid?.blown(it.id);
+          this.#say(`<kbd>E</kbd> — ${s.sw ? 'open' : 'throw'} the knife switch`, P ? (s.gen ? 'Mains live · generator' : 'Mains live · county grid') : s.gen ? 'Generator running' : blown ? 'Grid fuses blown – fix the fuse box' : this.grid && !this.grid.down ? 'Grid energising…' : 'No generator running · county grid down');
+          if (pressed) { s.sw = !s.sw; this.audio?.clang?.(); this.hud.toast(s.sw ? (s.gen || grid ? `Clack — the lights hum. POWER ON${grid && !s.gen ? ' (county grid)' : ''}` : 'Clack… nothing. No generator, no grid') : 'Mains off'); this.onChange?.(); }
+        }
         break;
       case 'fuses':
+        if (this.grid?.blown(it.id)) {   // v2.5b: a surge blew this box – the grid cannot reach the building until it is fixed
+          this.#say('<kbd>E</kbd> — replace the blown fuses', `1 Material (you have ${this.game.resources.materials ?? 0}) · the county grid needs them`);
+          if (pressed) {
+            if ((this.game.resources.materials ?? 0) < 1) this.hud.toast('You need 1 Material for the fuses');
+            else { this.game.addResource('materials', -1); this.grid.replaceFuses(it.id); this.audio?.clang?.(); this.hud.toast('Fresh fuses — the grid can reach this building again'); this.onChange?.(); }
+          }
+          break;
+        }
         this.#say(`<kbd>E</kbd> — ${s.fuses ? 'check' : 'strip'} the fuse box`, s.fuses ? 'Already stripped' : 'Spare fuses and copper wire');
         if (pressed) { if (!s.fuses) { s.fuses = true; this.game.addResource('materials', 3); this.hud.toast('+3 Materials — spare fuses and copper'); this.onChange?.(); } else this.hud.toast('Nothing left in the fuse box'); }
         break;
       case 'monitor':
         this.#say(`<kbd>E</kbd> — watch the security monitor`, P ? 'Cameras online' : 'No power');
         if (pressed) {
-          if (!P) { this.hud.toast('Dead screen — start the generator and throw the knife switch'); break; }
+          if (!P) { this.hud.toast(this.grid && !this.grid.down ? 'Dead screen — throw the knife switch' : 'Dead screen — start the generator and throw the knife switch'); break; }
           const at = it.obj.getWorldPosition(new THREE.Vector3()); let n = 0, near = null, nd = 1e9;
           for (const z of this.zombies.zombies ?? []) { if (z.hp <= 0) continue; const d = Math.hypot(z.pos.x - at.x, z.pos.z - at.z); if (d < 70) { n++; if (d < nd) { nd = d; near = z; } } }
           const dir = near ? ['east', 'north-east', 'north', 'north-west', 'west', 'south-west', 'south', 'south-east'][((Math.round(Math.atan2(near.pos.z - at.z, near.pos.x - at.x) / (Math.PI / 4)) % 8) + 8) % 8] : null;

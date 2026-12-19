@@ -61,6 +61,11 @@ export class FlashlightSystem {
     this.probe = null; this._probeT = 0; this.clear = 2; this._fwd = 0.85; this._wallK = 1;
     this.vmCap = { value: 50 };        // radiance cap for the viewmodel materials (only bites in the dark with the torch on)
     this.flickerT = 0; this.flickerLevel = 1; this.boost = 0;
+    // v2.5: near-field limiter. A 90 cd torch with 1.7 decay puts ~45× the light on a face at 1.5 m that it puts on one at
+    // 10 m, so survivors / contacts / zombies in a close-up burned out to white. `subjects()` (set by main) yields world
+    // positions (feet) of characters; the nearest one inside the beam within 3 m dims the torch so that face gets what it
+    // would at 2.4 m. Walls still use `probe` (_wallK).
+    this.subjects = null; this._nearK = 1; this._nearT = 0; this._sv = new THREE.Vector3();
     this._f = new THREE.Vector3(); this._r = new THREE.Vector3(); this._u = new THREE.Vector3(); this._tmp = new THREE.Vector3();
   }
 
@@ -105,7 +110,22 @@ export class FlashlightSystem {
       this.flickerLevel = Math.random() < 0.5 ? Math.random() * 0.25 : 0.6 + Math.random() * 0.4;
       if (this.flickerT <= 0) this.flickerLevel = 1;
     }
-    const target = this.on ? this.power * this.flickerLevel * this._wallK : 0;
+    this._nearT -= dt;
+    if (this._nearT <= 0) {   // 10 Hz: nearest character in the beam
+      this._nearT = 0.1; let dmin = Infinity;
+      if (this.on && this.subjects) {
+        const cosA = Math.cos(this.angle + 0.15);
+        for (const q of this.subjects()) {
+          if (!q) continue;
+          const v = this._sv.set(q.x - this.pos.x, (q.y ?? this.pos.y - 1.5) + 1.25 - this.pos.y, q.z - this.pos.z), d = v.length();
+          if (d > 3 || d < 1e-3 || d >= dmin) continue;
+          if (v.dot(this.dir) / d >= cosA) dmin = d;
+        }
+      }
+      this._nearWant = Number.isFinite(dmin) ? THREE.MathUtils.clamp((dmin / 2.4) ** 1.7, 0.16, 1) : 1;
+    }
+    this._nearK += ((this._nearWant ?? 1) - this._nearK) * Math.min(1, dt * 10);
+    const target = this.on ? this.power * this.flickerLevel * this._wallK * this._nearK : 0;
     // viewmodel cap: in the dark with the torch on, the gun can never blow out to white / trip the bloom threshold
     const vm = this.on ? 0.45 + 6 * (1 - THREE.MathUtils.clamp(dark, 0, 1)) ** 2 : 50;
     this.vmCap.value += (vm - this.vmCap.value) * Math.min(1, dt * 8);

@@ -102,6 +102,17 @@ const CSS3 = `
 .p3-fac .pips i.on { background: #c9a25c; }
 .p3-note { font-size: 11px; color: rgba(233,225,210,.6); line-height: 1.5; margin-top: 8px; }
 .p3-note.warn { color: #e0a070; }
+.p3-btn { white-space: nowrap; }   /* v2.5: MOVE HERE / UPGRADE · 8 MATS never wrap onto two lines */
+.p3-card .top > div:first-child { min-width: 0; }
+.p3-card .top .p6-btns { flex-shrink: 0; }
+/* v2.5: the two panes scroll on their own (no empty left pane while the long right one scrolls); the footer stays put */
+.p3-panel { grid-template-rows: auto minmax(0, 1fr) auto; overflow: hidden; }
+.p3-panel > div:not(.p3-foot) { overflow-y: auto; min-height: 0; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding-right: 6px; scrollbar-width: thin; }
+body.touch .p3-panel { width: 98vw; max-height: 96vh; height: 96vh; padding: 10px 14px; gap: 10px 16px; }
+body.touch .p3-panel h2 { font-size: 14px; letter-spacing: .25em; } body.touch .p3-panel h4 { margin-bottom: 6px; font-size: 10px; }
+body.touch .p3-card { padding: 8px 10px; margin-bottom: 7px; } body.touch .p3-card .bio, body.touch .p3-card .td { font-size: 10px; }
+body.touch .p3-stock b { font-size: 16px; } body.touch .p3-foot { padding-top: 8px; }
+@media (max-width: 640px) { .p3-panel { grid-template-columns: 1fr; grid-template-rows: auto auto auto auto; overflow: auto; } .p3-panel > div:not(.p3-foot) { overflow: visible; } }
 .p3-foot { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center; gap: 12px; border-top: 1px solid rgba(233,225,210,.1); padding-top: 14px; font-size: 11px; color: rgba(233,225,210,.6); }
 
 /* KIA / game over */
@@ -146,6 +157,59 @@ body.touch .p3-clock { top: 46px; left: auto; right: calc(3% + 132px); transform
 body.touch .p3-clock b { font-size: 12px; margin: 0 3px; }
 body.touch #fps { display: none; }
 body.touch.driving .p3-clock { display: none; }
+
+/* ---- v2.5 HUD layout pass: three columns that never overlap (positions set by HUD.#layout) ----------------------- */
+/* left column: resources → vitals → follower → objective dock (personal quest + contract pills) */
+#p2hud .hud-dock { position: absolute; left: 22px; top: 60px; width: 300px; display: grid; gap: 5px; align-content: start; pointer-events: none; }
+body.touch #p2hud .hud-dock { left: 14px; width: 206px; }
+#p2hud .hud-dock > #questpill, #p2hud .hud-dock > #contractpill { position: static !important; max-width: none !important; margin: 0; top: auto !important; left: auto !important; }
+#p2hud .hud-dock > #questpill:not(.show) { display: none; }
+body.touch #p2hud .hud-dock > #questpill, body.touch #p2hud .hud-dock > #contractpill { font-size: 10px; padding: 4px 7px; line-height: 1.3;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+body.touch #p2hud .hud-dock > #contractpill:not(.show) { display: none; }
+/* compact: one line each, ellipsis */
+#p2hud .hud-dock.compact > #questpill, #p2hud .hud-dock.compact > #contractpill { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; -webkit-line-clamp: unset; }
+#p2hud .hud-dock.compact > #questpill:not(.show), #p2hud .hud-dock.compact > #contractpill:not(.show) { display: none; }
+#p2hud .hud-dock.compact small, #p2hud .hud-dock.compact br { display: none; }
+#p2hud .hud-dock.compact #contractpill span::before { content: ' · '; }
+/* tiny: the column is full – one chip that says how many objectives are running */
+#p2hud .hud-dock .chip { display: none; font: 600 10px "Segoe UI", system-ui, sans-serif; color: #f0e6cc; background: rgba(18,16,12,.62); border: 1px solid rgba(220,190,120,.45); border-radius: 4px; padding: 3px 7px; width: max-content; }
+#p2hud .hud-dock.tiny > #questpill, #p2hud .hud-dock.tiny > #contractpill { display: none !important; }
+#p2hud .hud-dock.tiny .chip { display: block; }
+/* the who-line never wraps (MARCUS REYES · MECHANIC on one line) */
+.p3-who { white-space: nowrap; overflow: hidden; }
+.p3-who .p3-name { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+.p3-status { flex-wrap: wrap; row-gap: 2px; }
+/* follower block: a short bar, never wider than the column */
+#p2hud .p6-fol { max-width: 230px; } body.touch #p2hud .p6-fol { width: 170px; max-width: 170px; bottom: auto; }
+#p2hud .p6-fol .bar { width: 100%; max-width: 150px; } body.touch #p2hud .p6-fol .bar { max-width: 120px; }
+/* centre column: everything is centred in the free band between the left column and the right-hand controls */
+body.touch .p3-clock { right: auto; transform: translateX(-50%); white-space: nowrap; }
+body.touch .p2-toasts { right: auto; bottom: auto; justify-items: center; transform: translateX(-50%); }
+body.touch .p2-toast { font-size: 11px; padding: 5px 9px; max-width: 100%; white-space: normal; text-align: center; }
+body.touch .p2-toasts .p2-toast:nth-last-child(n+3) { display: none; }   /* at most the two newest on a phone */
+body.touch .p2-toasts.one .p2-toast:nth-last-child(n+2) { display: none; }   /* …or just the newest when the centre is busy */
+body.touch .p3-who { font-size: 12px; letter-spacing: .06em; } body.touch .p3-who em { letter-spacing: .12em; font-size: 9px; }
+.p2-toasts { max-width: min(380px, 42vw); }
+.p3-banner { max-width: min(760px, 92vw); }
+.p3-banner h3 { font-size: clamp(18px, 3.6vw, 30px); letter-spacing: clamp(.12em, 1vw, .45em); line-height: 1.15; overflow-wrap: anywhere; }
+body.touch .p3-banner h3 { font-size: clamp(15px, 3.4vw, 24px); letter-spacing: .18em; margin-bottom: 4px; }
+body.touch .p3-banner p { font-size: 10px; margin: 1px 0; }
+.p6-sub { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
+body.touch .p6-sub { -webkit-line-clamp: 3; }
+.p6-sub.l2 { -webkit-line-clamp: 2 !important; } .p6-sub.l1 { -webkit-line-clamp: 1 !important; }
+.p3-banner.short p { display: none; }
+/* driving telemetry on a phone: one tidy strip at the top centre (no clipped 65% / 100% / DARK on the right edge) */
+body.touch .p4-veh { top: 6px; left: 50%; right: auto; bottom: auto; transform: translateX(-50%); width: auto; padding: 4px 10px; gap: 4px 12px;
+  grid-template-columns: auto auto auto; grid-auto-flow: column; grid-template-rows: auto auto; align-items: center; border-left-width: 2px; }
+body.touch .p4-veh .spd { grid-row: 1 / 3; font-size: 22px; } body.touch .p4-veh .spd small { font-size: 9px; margin-left: 3px; letter-spacing: .1em; }
+body.touch .p4-veh .row { grid-template-columns: 30px 44px 32px; gap: 4px; font-size: 9px; letter-spacing: .08em; white-space: nowrap; }
+body.touch .p4-veh.tight .row:not(.fuel):not(.cond) { display: none; }   /* narrowest phones: speed, fuel, body only */
+body.touch .p3-clock.tight .ph { display: block; font-size: 9px; text-align: center; margin-top: 1px; }
+body.touch .p3-clock.tight { line-height: 1.1; }
+body.touch .p4-veh .row b { font-size: 10px; min-width: 32px; }
+body.touch .p4-veh .row:not(.fuel):not(.cond) { grid-template-columns: auto auto; } body.touch .p4-veh .row:not(.fuel):not(.cond) > span:first-child { display: none; }
+.p4-veh .row b { min-width: 36px; white-space: nowrap; }
 `;
 
 const ICONS = {
@@ -179,7 +243,8 @@ export class HUD {
       <div class="p2-noise"><i style="height:4px"></i><i style="height:7px"></i><i style="height:10px"></i><i style="height:13px"></i><i style="height:16px"></i><span>noise</span></div>
       <svg class="p2-ring" viewBox="0 0 46 46"><circle class="bg" cx="23" cy="23" r="19"/><circle class="fg" cx="23" cy="23" r="19" stroke-dasharray="119.4" stroke-dashoffset="119.4"/></svg>
       <div class="p2-prompt"><div class="main"></div><div class="sub"></div></div>
-      <div class="p2-toasts"></div>`;
+      <div class="p2-toasts"></div>
+      <div class="hud-dock"><div class="chip"></div></div>`;
     document.body.appendChild(root);
     this.root = root;
     this.el = {
@@ -190,7 +255,10 @@ export class HUD {
       ring: root.querySelector('.p2-ring'), ringFg: root.querySelector('.p2-ring .fg'),
       prompt: root.querySelector('.p2-prompt'), promptMain: root.querySelector('.p2-prompt .main'), promptSub: root.querySelector('.p2-prompt .sub'),
       toasts: root.querySelector('.p2-toasts'),
+      dock: root.querySelector('.hud-dock'), chip: root.querySelector('.hud-dock .chip'),
     };
+    this._layT = 0;
+    addEventListener('resize', () => { this._layT = 0; });
 
     this.dead = document.createElement('div'); this.dead.className = 'p2-dead';
     this.dead.innerHTML = '<h2>You were bitten</h2><p>Click to try again</p>';
@@ -382,7 +450,7 @@ export class HUD {
         <div class="top"><div><div class="nm">${s.name}</div><div class="tr">${s.trait} · ${s.status === 'base' ? 'on guard at base' : s.status === 'follower' ? 'following you' : s.status === 'active' ? 'in the field' : 'killed in action'}${s.recruited ? ' · recruit' : ''}</div></div>${btn}</div>
         <div class="bio">${s.bio}</div><div class="td">${m.traits[s.trait].desc}</div>
         ${s.status === 'kia' ? '' : `<div class="stats">
-          <span>Health</span>${bar(s.health, mh, 100, '#c8432f')}<b>${Math.ceil(s.health)}/${Math.round(mh)}</b>
+          <span>Health</span>${bar(Math.min(s.health, mh), mh, 100, '#c8432f')}<b>${Math.min(Math.round(mh), Math.round(s.health))}/${Math.round(mh)}</b>
           <span>Stamina</span>${bar(Math.min(s.stamina, ms), ms, sb, '#e3c98c')}<b>${Math.round(ms)}/${sb}</b>
           <span>Trauma</span>${bar(s.trauma, 60, 60, '#7d1f17')}<b>${Math.round(s.trauma)}</b>
           <span>Fatigue</span>${bar(s.fatigue, 60, 60, '#6a6f85')}<b>${Math.round(s.fatigue)}</b>
@@ -538,6 +606,124 @@ export class HUD {
     if (document.querySelectorAll('.p8-blood').length > 4) document.querySelector('.p8-blood')?.remove();
   }
 
+  /**
+   * v2.5 layout pass. Every HUD element that other systems add (follower panel, quest + contract pills, compass,
+   * minimap, boss bar, siege pill, banners, radio subtitles, toasts, vehicle telemetry) is placed in one of three
+   * columns so nothing overlaps on a phone in landscape (checked at 667×375, 844×390, 932×430) or on desktop:
+   *   left   resources → vitals → follower → objective dock (pills; one-line "compact", or a single chip, when the
+   *          column runs out of room before the joystick)
+   *   centre clock or driving strip → compass → boss bar → siege → banner → subtitle → toasts, stopping above the
+   *          interaction prompt; anything that would run past it is compacted (toasts first) instead of covering it
+   *   right  menu buttons + minimap (MapSystem / MobileControls own those)
+   */
+  #layout() {
+    const R = (el) => (el && el.offsetParent !== null && getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden' ? el.getBoundingClientRect() : null);
+    const W = innerWidth, H = innerHeight, touch = this.touch, gap = touch ? 6 : 8;
+    const $ = (sel) => document.querySelector(sel);
+    // ---------- adopt the objective pills into the dock (once each)
+    const dock = this.el.dock;
+    for (const id of ['questpill', 'contractpill']) { const e = document.getElementById(id); if (e && e.parentElement !== dock) dock.insertBefore(e, this.el.chip); }
+    // ---------- left column
+    const res = R(this.root.querySelector('.p2-res')), vit = R(this.root.querySelector('.p2-vitals'));
+    const fol = this.root.querySelector('.p6-fol'), folShown = fol?.classList.contains('show');
+    let y;
+    if (touch) {
+      y = (vit?.bottom ?? 120) + gap;
+      if (fol && folShown) { fol.style.top = `${Math.round(y)}px`; y += fol.getBoundingClientRect().height + gap; }
+    } else y = (res?.bottom ?? 40) + 10;
+    const hint = R(document.querySelector('#touchui .stick-hint')) ?? R(document.querySelector('#touchui .steerL'));
+    const limit = touch ? Math.min(H * 0.66, (hint?.top ?? H * 0.62) - 6) : Math.min(H - 210, H * 0.62);
+    dock.style.top = `${Math.round(y)}px`;
+    const pills = [...dock.querySelectorAll('#questpill.show, #contractpill.show')];
+    dock.classList.remove('compact', 'tiny');
+    if (pills.length) {
+      if (dock.getBoundingClientRect().bottom > limit) dock.classList.add('compact');
+      if (dock.getBoundingClientRect().bottom > limit) { dock.classList.remove('compact'); dock.classList.add('tiny'); this.el.chip.textContent = `◆ ${pills.length} objective${pills.length > 1 ? 's' : ''} · board / map for details`; }
+    }
+    const leftR = Math.max(res?.right ?? 0, vit?.right ?? 0, folShown ? fol.getBoundingClientRect().right : 0, pills.length ? dock.getBoundingClientRect().right : 0);
+    // the left column's edge at a given height (the resource row is wide but short; the stack under it is narrow)
+    const lefts = [res, vit, folShown ? fol.getBoundingClientRect() : null, pills.length ? dock.getBoundingClientRect() : null].filter(Boolean);
+    const leftAt = (top, bottom) => Math.max(14, ...lefts.filter((r) => r.top < bottom && r.bottom > top).map((r) => r.right + 10));
+    // ---------- right boundary of the centre column
+    const mini = R($('.p6-mini')), dev = R($('#devbtn'));
+    const tops = touch ? ['.pause', '.map', '.menu'].map((k) => R($(`#touchui ${k}`))).filter(Boolean) : [];
+    const topBandR = Math.min(W - 14, ...tops.map((r) => r.left), ...(dev && dev.top < 70 ? [dev.left] : []), ...(mini && mini.top < 70 ? [mini.left] : [])) - 8;
+    const lowR = Math.min(W - 14, mini ? mini.left : W, dev && dev.top >= 70 ? dev.left : W) - 8;
+    const leftEdge = Math.max(14, leftR + 10);   // (kept for callers that want the whole column)
+    // the interaction prompt is the floor (touch: it sits at 50% + 40 px; desktop: 50% + 58 px)
+    const floor = H / 2 + (touch ? 30 : 46);
+    const place = (el, top, minW = 0, wantW = null) => {
+      const hgt = Math.max(20, el.getBoundingClientRect().height || 20);
+      el.style.top = `${Math.round(top)}px`;
+      const rTop = top < 64 ? topBandR : lowR, left = leftAt(top, top + hgt), right = Math.max(left + minW, rTop), w = right - left;
+      el.style.left = `${Math.round(left + w / 2)}px`; el.style.top = `${Math.round(top)}px`; el.style.bottom = 'auto';
+      el.style.maxWidth = `${Math.round(w)}px`;
+      if (wantW !== null) el.style.width = `${Math.round(Math.min(wantW, w))}px`;
+      return el.getBoundingClientRect();
+    };
+    let cy = touch ? 6 : 12;
+    // 1 clock / driving strip
+    const veh = this.el.veh, driving = veh.classList.contains('show');
+    const clock = this.root.querySelector('.p3-clock');
+    // a top-band item that does not fit between the resource row and the menu buttons (iPhone SE) drops below them
+    const placeTop = (el) => {
+      el.classList.remove('tight'); el.style.maxWidth = 'none';
+      const over = (r) => r.right > topBandR + 1 || r.left < leftAt(r.top, r.bottom) - 1 || el.scrollWidth > el.clientWidth + 1;
+      let r = place(el, cy);
+      if (over(r)) { el.classList.add('tight'); el.style.maxWidth = 'none'; r = place(el, cy); }
+      if (over(r)) { cy = Math.max(cy, 64); el.style.maxWidth = 'none'; r = place(el, cy); }
+      return r;
+    };
+    if (touch && driving) { const r = placeTop(veh); cy = r.bottom + 4; }
+    else if (R(clock)) { if (touch) { const r = placeTop(clock); cy = r.bottom + 4; } else cy = clock.getBoundingClientRect().bottom + 4; }
+    // 2 compass
+    const comp = this.root.querySelector('.p6-compass');
+    if (R(comp)) { const r = place(comp, cy, 0, touch ? 210 : 340); cy = r.bottom + 4; }
+    // 3 boss bar, 4 siege pill
+    const boss = $('#bossbar');
+    if (boss && boss.classList.contains('show')) { const r = place(boss, cy, 0, touch ? 320 : 420); cy = r.bottom + gap; }
+    const siege = this.el.siege;
+    if (siege.classList.contains('show')) { const r = place(siege, cy); cy = r.bottom + gap; }
+    // 5 banner (while it is up), 6 subtitle, 7 toasts – stop at the prompt
+    const bannerUp = performance.now() < (this._bannerUntil ?? 0), subUp = !!this.subEl?.classList.contains('show');
+    const sub = this.subEl, ban = this.bannerEl, y0 = cy;
+    // banner + subtitle must end above the prompt: give up detail step by step until they do
+    const steps = [() => {}, () => sub?.classList.add('l2'), () => ban.classList.add('short'), () => sub?.classList.add('l1')];
+    sub?.classList.remove('l1', 'l2'); ban.classList.remove('short');
+    for (const step of steps) {
+      step(); cy = y0;
+      if (bannerUp) { const r = place(ban, Math.max(cy, touch ? cy : H * 0.22)); cy = r.bottom + gap; }
+      if (subUp) {
+        if (touch || cy > H - 160) { const r = place(sub, cy); cy = r.bottom + gap; }
+        else { sub.style.top = ''; sub.style.bottom = ''; sub.style.left = ''; sub.style.maxWidth = ''; }
+      }
+      if (cy - gap <= floor || (!bannerUp && !subUp)) break;
+    }
+    const t = this.el.toasts;
+    if (touch) {
+      t.style.display = ''; t.classList.remove('one'); let r = place(t, cy);
+      if (r.height && r.bottom > floor) { t.classList.add('one'); r = t.getBoundingClientRect(); }      // only the newest
+      if (r.height && r.bottom > floor) t.style.display = 'none';                                       // no room above the prompt: wait
+    } else {   // desktop: bottom-right, above the vehicle panel when driving
+      const vr = R(veh); t.style.left = ''; t.style.top = ''; t.style.maxWidth = '';
+      t.style.bottom = `${Math.round(vr ? H - vr.top + 12 : 90)}px`;
+      // the bottom-centre radio subtitle stays clear of the toast column and the vitals block
+      if (subUp && !sub.style.top) {
+        const tl = t.getBoundingClientRect(), vl = vit?.right ?? 0;
+        const half = Math.min(310, (tl.width ? tl.left : W - 22) - 16 - W / 2, W / 2 - vl - 16);
+        sub.style.maxWidth = `${Math.max(240, Math.round(half * 2))}px`;
+      }
+    }
+    // the interaction prompt: centred in the free band between the left column and the right-hand buttons
+    if (touch) {
+      const pr = this.el.prompt, prr = pr.getBoundingClientRect();
+      const btns = [...document.querySelectorAll('#touchui .btn:not(.hide)')].map((b) => b.getBoundingClientRect()).filter((b) => b.width && b.bottom > prr.top - 4 && b.top < prr.bottom + 4 && b.left > W * 0.4);
+      const pl = leftAt(prr.top, prr.bottom), prR = Math.min(W - 14, ...btns.map((b) => b.left)) - 8;
+      pr.style.left = `${Math.round((pl + prR) / 2)}px`; pr.style.maxWidth = `${Math.round(Math.max(160, prR - pl))}px`; pr.style.transform = 'translateX(-50%)';
+    }
+    this._layout = { leftR, topBandR, lowR, floor, limit };
+  }
+
   update(dt) {
     const g = this.game, c = this.controller;
     if (!this.fxTunnel) this.#initScreenFx();
@@ -581,10 +767,7 @@ export class HUD {
     const ss = this.siege?.status;
     this.el.siege.classList.toggle('show', !!ss);
     if (ss) { if (this.el.siege.textContent !== ss.text) this.el.siege.textContent = ss.text; this.el.siege.classList.toggle('warning', ss.phase === 'warning'); }
-    // v1.7: while a banner (BASE SIEGE + its subtitle) is on screen, sit the pill 12 px under its last line, not across it
-    let top = '';
-    if (ss && performance.now() < (this._bannerUntil ?? 0)) top = `${Math.round(this.bannerEl.getBoundingClientRect().bottom + 12)}px`;
-    if (this.el.siege.style.top !== top) this.el.siege.style.top = top;
+    // v2.5: the siege pill is placed by #layout (under the boss bar, above the banner)
     this.el.torch.classList.toggle('on', this.info.flashlight); this.el.torchB.textContent = this.info.flashlight ? 'on' : 'off';
     // Phase 7: selected throwable (only when you carry any)
     const th = this.throwables, inv = g.inventory ?? {};
@@ -608,7 +791,7 @@ export class HUD {
       this.el.condI.style.transform = `scaleX(${v.health / 100})`; this.el.condB.textContent = `${Math.round(v.health)}%`;
       this.el.condRow.classList.toggle('low', v.health < 35);
       const ts = v.cfg?.trunkSize ?? 4;   // v1.5: cruiser trunk holds one
-      this.el.bed.textContent = `${v.trunk.length}/${ts} rucksack${ts > 1 ? 's' : ''}`; this.el.hl.textContent = (v.lights ? 'lights' : 'dark') + (v.siren ? ' · SIREN' : '');
+      this.el.bed.textContent = this.touch ? `${v.trunk.length}/${ts} bags` : `${v.trunk.length}/${ts} rucksack${ts > 1 ? 's' : ''}`; this.el.hl.textContent = (v.lights ? 'lights' : 'dark') + (v.siren ? ' · SIREN' : '');
     }
     if (this.el.clockT.textContent !== this.info.clock) {
       this.el.clockT.textContent = this.info.clock; this.el.clockD.textContent = this.info.day;
@@ -623,6 +806,9 @@ export class HUD {
     this.el.noiseBars.forEach((b, i) => b.classList.toggle('on', i < lit));
     this.el.noise.classList.toggle('loud', n > 0.7);
     this.el.noiseLabel.textContent = g.noiseSource === 'crash' ? 'crash!' : 'noise';
+
+    this._layT -= dt;
+    if (this._layT <= 0) { this._layT = 0.1; this.#layout(); }   // v2.5: ten times a second is plenty
 
     this._blood = Math.max(0, this._blood - dt * 1.4);
     const lowHp = hp < 0.3 ? 0.25 + 0.15 * Math.sin(performance.now() / 260) : 0;

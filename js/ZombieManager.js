@@ -56,7 +56,7 @@ const VARIANTS = {
   riot: {       // v1.5 armoured SWAT / riot cop: helmet, vest and pads – body shots ricochet, heads / heavy swings / fire work
     health: 190, chaseSpeed: 2.7, lungeSpeed: 4.6, lungeCooldown: 4, attackDamage: 22, attackCooldown: 0.8, wanderSpeed: 0.45,
     investigateSpeed: 0.75, rushSpeed: 2.6, sightRange: 22, armor: 100, respawnAfter: 90, knock: 0.35,
-    scale: [1.08, 1.04, 1.08], eye: 0xffc25a, skin: [0.66, 0.7, 0.72], shirt: [0.09, 0.11, 0.17], pants: [0.08, 0.09, 0.12],
+    scale: [1.08, 1.04, 1.08], eye: 0xffc25a, skin: [0.66, 0.7, 0.72], shirt: [0.17, 0.2, 0.27], pants: [0.13, 0.14, 0.18],   // v2.5: navy / slate, not near-black
   },
   juggernaut: { // v1.6 boss: scrap-plated mutant – 9 mm body shots glance off; heads, buckshot and fire hurt; charges loud noises
     // size mirrors the ×1.38 scale baked into juggernaut.glb's root node (tools/build_juggernaut.py SCALE) – it only feeds
@@ -339,13 +339,15 @@ export class ZombieManager {
       return;
     }
     const A = this._armorKit ??= (() => {
-      const shell = new THREE.MeshStandardMaterial({ color: 0x15181d, roughness: 0.45, metalness: 0.55, name: 'RiotArmor' });
+      // v2.5: the near-black kit read as a silhouette with one hard white stripe across the chest – armour is now a dull
+      // charcoal-olive polymer and the stripe a worn, low-contrast reflective band that sits flush with the vest
+      const shell = new THREE.MeshStandardMaterial({ color: 0x2b2f33, roughness: 0.62, metalness: 0.25, name: 'RiotArmor' });
       const visor = new THREE.MeshStandardMaterial({ color: 0x202a30, roughness: 0.08, metalness: 0.2, transparent: true, opacity: 0.55, name: 'RiotVisor' });
-      const strip = new THREE.MeshStandardMaterial({ color: 0xb8b8a8, roughness: 0.6, metalness: 0.1, name: 'RiotStrip' });
+      const strip = new THREE.MeshStandardMaterial({ color: 0x6f6c60, roughness: 0.8, metalness: 0.05, name: 'RiotStrip' });
       const helmet = new THREE.SphereGeometry(0.155, 14, 8, 0, Math.PI * 2, 0, Math.PI * 0.58); helmet.scale(1, 0.95, 1.08);
       return { shell, visor, strip, helmet,
         visorG: new THREE.BoxGeometry(0.22, 0.1, 0.02), vest: new THREE.BoxGeometry(0.53, 0.31, 0.3), belly: new THREE.BoxGeometry(0.37, 0.2, 0.28),
-        band: new THREE.BoxGeometry(0.54, 0.05, 0.305), pad: new THREE.SphereGeometry(0.095, 10, 6), shin: new THREE.BoxGeometry(0.15, 0.3, 0.155) };
+        band: new THREE.BoxGeometry(0.534, 0.034, 0.302), pad: new THREE.SphereGeometry(0.095, 10, 6), shin: new THREE.BoxGeometry(0.15, 0.3, 0.155) };
     })();
     const put = (bone, geo, mat, x, y, zz, rx = 0, sx = 1, sy = 1, sz = 1) => {
       const b = z.root.getObjectByName(bone); if (!b) return null;
@@ -899,7 +901,8 @@ export class ZombieManager {
   #kill(z, dir) {
     z.hp = 0; z.speed = 0; z.flinch = 0; z.banging = null; z._nav = null;
     z.yaw = Math.atan2(dir.x, dir.z);    // face along the blow: the Death clip falls forward, away from the player
-    z.state = STATE.DEAD; z.deadT = 0;
+    z.state = STATE.DEAD; z.deadT = 0; z.corpseHide = 0;
+    this.#settleCorpse(z);               // v2.5: never fall through a porch railing, fence or wall
     this.#play(z, 'Death', 0.1, true);
     this._hitDirty = true;
     z.hold = null;
@@ -911,6 +914,7 @@ export class ZombieManager {
   #updateDead(z, dt, player) {
     z.deadT += dt;
     if (z.cfg.boss) { if (z.deadT > 120 && z.root.visible && Math.hypot(player.x - z.pos.x, player.z - z.pos.z) > 30) z.root.visible = false; return; }
+    if (z.corpseHide && z.deadT > z.corpseHide && z.root.visible && !z.fly) z.root.visible = false;   // v2.5: wedged corpse – gone once the fall has played
     if (z.pooled) {   // siege zombies: lie there, then vanish until the next siege
       if (z.deadT > 40 && z.root.visible) z.root.visible = false;
       if (!z.fly) return;
@@ -918,7 +922,7 @@ export class ZombieManager {
     if (z.fly) {   // thrown by the truck
       z.pos.addScaledVector(z.fly, dt); z.fly.y -= 18 * dt;
       const g = this.heightAt(z.pos.x, z.pos.z);
-      if (z.pos.y <= g) { z.pos.y = g; z.fly = null; this.onLand?.(z); }
+      if (z.pos.y <= g) { z.pos.y = g; z.fly = null; this.#settleCorpse(z); this.onLand?.(z); }
       z.root.position.copy(z.pos);
       return;
     }
@@ -944,6 +948,7 @@ export class ZombieManager {
     z.banging = null; z._nav = null;
     z.hp = z.cfg.health; z.state = z.sleeper ? STATE.SLEEP : STATE.IDLE; z.timer = 0; z.target = null; z.rush = false; z.lastSeen = null;
     z.flinch = 0; z.deadT = 0; z.unseen = 0; z.home.copy(at); z.litT = 0; z.fly = null; z.screamCd = 0.6; z.screamT = 0;
+    if (z.corpseHide) { z.corpseHide = 0; if (!z.pooled) z.root.visible = true; }   // v2.5: a hidden wedged corpse comes back as a new walker
     if (z.sleeper) { z.yaw = z.sleeper.yaw; at = z.sleeper.pos; }
     if (z.cfg.armor) { z.armor = z.cfg.armor; z.armorGone = false; for (const m of z.armorMeshes ?? []) m.visible = true; }   // v1.5: fresh riot gear
     z.mixer?.stopAllAction(); z.anim = null;
@@ -1079,6 +1084,48 @@ export class ZombieManager {
     z.pos.y = this.#ground(z.pos.x, z.pos.z, z.pos.y);
     z.root.position.copy(z.pos);
     z.root.rotation.y = z.yaw;
+  }
+
+  /** v2.5: how far (m, up to `len`) a body can fall forward along `yaw` before it meets a railing / fence / wall /
+   *  parked car (colliders between knee and chest height) or an enterable building's wall. */
+  #fallRoom(z, yaw, len = 1.75) {
+    const p = z.pos, fx = Math.sin(yaw), fz = Math.cos(yaw), lo = p.y + 0.25, hi = p.y + 0.95;
+    for (let d = 0.35; d <= len + 1e-6; d += 0.35) {
+      const x = p.x + fx * d, zz = p.z + fz * d;
+      for (const c of this.controller.colliders) {
+        if (c.ramp || c.off || c.top <= lo || c.bottom >= hi) continue;
+        if (Math.abs(x - c.cx) > c.reach + 0.3 || Math.abs(zz - c.cz) > c.reach + 0.3) continue;
+        _l.set(x, Math.min(Math.max((lo + hi) / 2, c.bottom + 0.05), c.top - 0.05), zz).applyMatrix4(c.inverse);
+        const b = c.box, m = 0.12;
+        if (_l.x > b.min.x - m && _l.x < b.max.x + m && _l.z > b.min.z - m && _l.z < b.max.z + m && _l.y >= b.min.y - 0.02 && _l.y <= b.max.y + 0.02) return d - 0.35;
+      }
+      if (this.nav) { _v.set(p.x, p.y + 0.6, p.z); _w.set(x, p.y + 0.6, zz); if (!this.nav.lineClear(_v, _w)) return d - 0.35; }
+    }
+    return len;
+  }
+
+  /** v2.5: a body that would fold through something turns to the nearest clear direction; failing that it is slid
+   *  back off the obstacle, and if even that is wedged (a narrow porch) it is hidden once the fall has played. */
+  #settleCorpse(z) {
+    if (z.cfg?.boss || z.pooled) return;
+    const L = 1.75, base = z.yaw;
+    let best = { yaw: base, room: this.#fallRoom(z, base, L) };
+    if (best.room < L) {
+      for (const o of [0.55, -0.55, 1.1, -1.1, 1.65, -1.65, Math.PI]) {
+        const room = this.#fallRoom(z, base + o, L);
+        if (room > best.room) best = { yaw: base + o, room };
+        if (room >= L) break;
+      }
+    }
+    z.yaw = best.yaw;
+    if (best.room < L) {
+      const back = L - best.room, fx = Math.sin(best.yaw), fz = Math.cos(best.yaw);
+      const was = z.pos.clone(); z.pos.x -= fx * back; z.pos.z -= fz * back; this.#resolve(z);
+      const moved = Math.hypot(z.pos.x - was.x, z.pos.z - was.z);
+      if (moved > back + 0.6 || this.#fallRoom(z, best.yaw, L) < L - 0.4) { z.pos.copy(was); z.corpseHide = 2.6; }
+      else z.pos.y = this.#ground(z.pos.x, z.pos.z, was.y + 0.3);
+    }
+    z.root.position.copy(z.pos); z.root.rotation.y = z.yaw;
   }
 
   /** Same oriented-box push-out as the player controller, using its collider list. */

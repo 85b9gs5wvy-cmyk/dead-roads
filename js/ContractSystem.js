@@ -15,9 +15,11 @@
 //     armouries one tier ahead); contacts sell unlocked guns for Materials ("scrap"), Ammo, Fuel and spare gear, and
 //     every third contract (and every bounty) pays out a gun.
 //   • A Quest Board stands at every claimable base (each home site, the Route 9 Garage, the five rural sheds): Use it
-//     to see active contracts (track / turn in / abandon), the arsenal tiers, and where every contact is. Placeholder
-//     mesh until models/quest_board.glb exists (front = +Z, origin at the foot, ~1.8 m wide) – it is picked up
-//     automatically. Boards are placed by a free-spot search: clear of colliders, ≥ 2.4 m from every door.
+//     to see active contracts (track / turn in / abandon), the arsenal tiers, and where every contact is.
+//     v2.5b: models/quest_board.glb is the Dead Harvest side-quest notice board (staging/dead-harvest, baked 1:1 –
+//     2.76 m wide, 2.68 m tall, front = +Z, origin at the foot; wood reuses models/textures/guns/WalnutWood_256_*).
+//     The procedural placeholder below only stands in until it has loaded, and is swapped for it in place.
+//     Boards are placed by a free-spot search: clear of colliders, ≥ 2.4 m from every door.
 import * as THREE from 'three';
 import { NpcActor, SURVIVOR_URL } from './FollowerSystem.js';
 import { ARSENAL, ARSENAL_IDS, CLASS_LABEL } from './Arsenal.js';
@@ -211,7 +213,17 @@ export class ContractSystem extends EventTarget {
       window.addEventListener('keydown', (e) => { if (this.isOpen && (e.code === 'Escape' || e.code === 'Tab')) { e.preventDefault(); this.close(); } });
     }
     this.boardModel = null;
-    this.loader?.load?.('./models/quest_board.glb').then((inst) => { this.boardModel = inst; }).catch(() => { /* placeholder it is */ });
+    this.loader?.load?.('./models/quest_board.glb').then((inst) => {
+      this.boardModel = inst;
+      for (const B of this.boards) {   // v2.5b: boards placed before the model arrived swap their placeholder for it
+        if (!B.obj || !B.obj.isMesh) continue;
+        const o = inst.scene.clone(true), old = B.obj;
+        o.name = old.name; o.position.copy(old.position); o.rotation.copy(old.rotation); o.visible = old.visible;
+        o.traverse((q) => { if (q.isMesh) { q.castShadow = true; q.receiveShadow = true; } });
+        old.parent?.remove(old); this.removeColliders?.(`qboard:${B.key}`);
+        this.scene.add(o); o.updateMatrixWorld(true); this.addColliders?.(o, `qboard:${B.key}`); B.obj = o;
+      }
+    }).catch(() => { /* placeholder it is */ });
   }
 
   // ================================================================== geometry helpers
@@ -655,7 +667,7 @@ export class ContractSystem extends EventTarget {
     for (const [lx, lz] of offs) {
       const m = W(lx, lz);
       if (this.#nearDoor(m.x, m.z, 2.4)) continue;
-      const ends = [W(lx - 0.85, lz), W(lx + 0.85, lz)], stand = W(lx, lz + 1.25), y = this.#free(m.x, m.z, A.y ?? null, 0.35);
+      const ends = [W(lx - 1.25, lz), W(lx + 1.25, lz)], stand = W(lx, lz + 1.25), y = this.#free(m.x, m.z, A.y ?? null, 0.35);
       if (y === null || ends.some((e) => this.#free(e.x, e.z, A.y ?? null, 0.3) === null) || this.#free(stand.x, stand.z, A.y ?? null, 0.35) === null) continue;
       if (ends.some((e) => Math.abs(this.zombies.groundAt?.(e.x, e.z, y + 0.6) ?? y) - y > 0.25)) continue;   // level ground only
       const o = this.boardModel ? this.boardModel.scene.clone(true) : new THREE.Mesh(boardGeometry(), _boardMat);

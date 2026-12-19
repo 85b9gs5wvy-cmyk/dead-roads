@@ -45,7 +45,7 @@ body.touch .p6-mini { right: 3%; top: 66px; width: 112px; height: 112px; }
 `;
 
 const COL = { player: '#f2e6c8', truck: '#d9b26b', follower: '#78c98a', house: '#e3c98c', poi: '#c9a25c', crate: '#e8b04a', looted: '#6c665c',
-  horde: '#d2442f', screamer: '#b6ff7a', way: '#5fd3ff', sos: '#6fb6ff', trader: '#f0c35a', heart: '#ff2a3a' };
+  horde: '#d2442f', screamer: '#b6ff7a', way: '#5fd3ff', sos: '#6fb6ff', trader: '#f0c35a', grid: '#ffd24c', heart: '#ff2a3a' };
 
 export class MapSystem {
   /**
@@ -62,6 +62,8 @@ export class MapSystem {
     this.throwables = null;     // Phase 7: fires / firecrackers
     this.contracts = null;      // v2.4: ContractSystem – contacts, contract pins, Quest Boards
     this.waypoint = null;       // THREE.Vector3 | null
+    // v2.5: discovery / lore pins (e.g. County Grid Sector 7) – a layer you can switch off; found ones are remembered
+    this.lore = { pins: [], found: new Set(), show: true };
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
 
     // ---- overlay
@@ -75,11 +77,13 @@ export class MapSystem {
         <span><i style="background:${COL.heart}"></i>Plague Heart</span><span><i style="background:#8fb0ff"></i>Contact</span><span><i style="background:#ffd98a;border-radius:0;transform:rotate(45deg)"></i>Contract</span><span><i style="background:${COL.follower}"></i>Follower</span><span><i style="background:${COL.way}"></i>Waypoint</span></div>
         <span class="mstat"></span>
         <div style="display:flex;gap:6px;align-items:center"><div class="zoom"><button data-zout title="Zoom out">−</button><button data-zin title="Zoom in">+</button><button data-me title="Centre on me">◎</button></div>
-        ${o.city?.WORLD_BOUNDS ? '<button data-region>Show countryside</button>' : ''}<button data-clear>Clear</button><button data-close>Close</button></div></div></div>`;
+        ${o.city?.WORLD_BOUNDS ? '<button data-region>Show countryside</button>' : ''}<button data-lore hidden title="Show / hide discovery pins">Lore: on</button><button data-clear>Clear</button><button data-close>Close</button></div></div></div>`;
     document.body.appendChild(el);
     this.canvas = el.querySelector('canvas'); this.ctx = this.canvas.getContext('2d');
     el.querySelector('[data-close]').addEventListener('click', (e) => { e.stopPropagation(); this.close(); });
     this.regionBtn = el.querySelector('[data-region]');
+    this.loreBtn = el.querySelector('[data-lore]');
+    this.loreBtn?.addEventListener('click', (e) => { e.stopPropagation(); this.setLoreLayer(!this.lore.show); });
     this.regionBtn?.addEventListener('click', (e) => { e.stopPropagation(); this.setRegion(this.region === 'world' ? 'city' : 'world'); });
     el.querySelector('[data-clear]').addEventListener('click', (e) => { e.stopPropagation(); this.setWaypoint(null); this.#draw(); });
     this.stat = el.querySelector('.mstat');
@@ -196,7 +200,7 @@ export class MapSystem {
     this.center = this.zoom > 1.001 ? c : null;
     BOUNDS = { x0: c.x - xExt / 2, x1: c.x + xExt / 2, z0: c.z - zExt / 2, z1: c.z + zExt / 2 };
     this.scale = sc;
-    const rebuild = () => { this.base = this.#terrainLayer(W, H); this.baseView = { B: { ...BOUNDS }, s: sc, rot: this.rot }; };
+    const rebuild = () => { this._bBoxes = []; this.base = this.#terrainLayer(W, H); this.baseView = { B: { ...BOUNDS }, s: sc, rot: this.rot, boxes: this._bBoxes }; };
     clearTimeout(this._baseTimer);
     if (now || !this.base) rebuild();
     else this._baseTimer = setTimeout(() => { if (!this.isOpen) return; rebuild(); this.#draw(); }, 140);
@@ -472,8 +476,8 @@ export class MapSystem {
   #draw() {
     if (!this.base) return;
     const g = this.ctx, s = this.dpr, W = this.canvas.width, H = this.canvas.height;
-    const bv = this.baseView;
-    if (bv && (bv.s !== this.scale || bv.B.x0 !== BOUNDS.x0 || bv.B.z0 !== BOUNDS.z0)) {   // v2.3f: mid-gesture – stretch the last sharp layer into place
+    const bv = this.baseView, settled = !!bv && !(bv.s !== this.scale || bv.B.x0 !== BOUNDS.x0 || bv.B.z0 !== BOUNDS.z0);
+    if (bv && !settled) {   // v2.3f: mid-gesture – stretch the last sharp layer into place
       g.fillStyle = '#2b2d22'; g.fillRect(0, 0, W, H);
       const [dx, dy] = this.toMap(this.rot ? bv.B.x1 : bv.B.x0, bv.B.z0), k = this.scale / bv.s;
       g.drawImage(this.base, dx, dy, this.base.width * k, this.base.height * k);
@@ -488,31 +492,51 @@ export class MapSystem {
       g.font = `700 ${Math.round(size * s)}px "Segoe UI", sans-serif`; g.textAlign = 'center';
       g.lineWidth = 2.5 * s; g.strokeStyle = 'rgba(0,0,0,.7)'; g.lineJoin = 'round'; g.strokeText(txt, x, y); g.fillStyle = col; g.fillText(txt, x, y); g.textAlign = 'left';
     };
+    // v2.5: names baked into the street layer (roads, rivers, districts) are obstacles too, once the layer is sharp
+    const baked = settled ? (bv.boxes ?? []) : [];
     const placeLabels = () => {
       const placed = []; g.font = `600 ${fs}px "Segoe UI", sans-serif`; g.textAlign = 'center'; g.lineJoin = 'round';
+      const box = (tx, ty, w, h) => [tx - w / 2 - 2 * s, ty - h * 0.85 - 1 * s, tx + w / 2 + 2 * s, ty + h * 0.25 + 1 * s];
+      const inFrame = (b) => b[0] >= 0 && b[2] <= W && b[1] >= 0 && b[3] <= H;
       for (const L of labels.sort((a, b) => b.prio - a.prio)) {
         const w = g.measureText(L.txt).width, h = fs, gap = 3 * s, r = L.r;
         const spots = { below: [L.x, L.y + r + gap + h * 0.85], above: [L.x, L.y - r - gap], right: [L.x + r + gap + w / 2, L.y + h * 0.35], left: [L.x - r - gap - w / 2, L.y + h * 0.35] };
         const order = L.first === 'above' ? ['above', 'below', 'right', 'left'] : r ? ['below', 'above', 'right', 'left'] : ['below'];
+        const own = icons.filter((o) => !(o[0] <= L.x && o[2] >= L.x && o[1] <= L.y && o[3] >= L.y));
+        const cands = order.map((k) => spots[k]);
+        // v2.5: important names (contacts, jobs, bosses, hearts) may also step one or two lines further out, with a leader
+        if (L.prio >= 6) for (const k of [1, 2]) cands.push([L.x, spots.below[1] + k * h * 1.05], [L.x, spots.above[1] - k * h * 1.05]);
         let at = null;
-        for (const k of order) {
-          const [tx, ty] = spots[k], b = [tx - w / 2 - 2 * s, ty - h * 0.85 - 1 * s, tx + w / 2 + 2 * s, ty + h * 0.25 + 1 * s];
-          if (b[0] < 0 || b[2] > W || b[1] < 0 || b[3] > H) continue;
-          if (!hit(b, placed) && !hit(b, icons.filter((o) => !(o[0] <= L.x && o[2] >= L.x && o[1] <= L.y && o[3] >= L.y)))) { at = [tx, ty, b]; break; }
+        for (const [tx, ty] of cands) {
+          const b = box(tx, ty, w, h);
+          if (!inFrame(b) || hit(b, placed) || hit(b, own) || (L.prio < 9 && hit(b, baked))) continue;
+          at = [tx, ty, b]; break;
         }
-        if (!at && L.prio >= 9) {   // bosses / hearts are always named – kept inside the frame
-          const [sx, sy] = spots[order[0]], tx = Math.min(W - w / 2 - 3 * s, Math.max(w / 2 + 3 * s, sx)), ty = Math.min(H - 3 * s, Math.max(h, sy));
-          at = [tx, ty, [tx - w / 2, ty - h, tx + w / 2, ty]];
+        if (!at && L.prio >= 9 && L.x >= 0 && L.x <= W && L.y >= 0 && L.y <= H) {   // bosses / hearts on screen are always named – kept inside the frame, stepped clear of other names
+          const [sx, sy] = cands[0], tx = Math.min(W - w / 2 - 3 * s, Math.max(w / 2 + 3 * s, sx));
+          for (let k = 0; k < 10 && !at; k++) {
+            const ty = Math.min(H - 3 * s, Math.max(h, sy + (k % 2 ? -1 : 1) * Math.ceil(k / 2) * h * 1.05)), b = box(tx, ty, w, h);
+            if (!hit(b, placed)) at = [tx, ty, b];
+          }
+          // still nothing (a pile of hearts and bosses at a far zoom): stack it at the first free slot under the anchor
+          if (!at) { let ty = Math.max(h, sy); while (ty < H && hit(box(tx, ty, w, h), placed)) ty += h * 1.05; if (ty < H) at = [tx, ty, box(tx, ty, w, h)]; }
         }
         if (!at) continue;
+        if (Math.abs(at[1] - (L.y + h * 0.35)) > (r + h * 1.4 + gap) && Math.abs(at[0] - L.x) < w / 2 + 1) {   // stepped away – a thin leader back to the icon
+          g.save(); g.strokeStyle = 'rgba(233,225,210,.35)'; g.lineWidth = 1 * s; g.beginPath(); g.moveTo(L.x, L.y + Math.sign(at[1] - L.y) * r); g.lineTo(L.x, at[1] - (at[1] > L.y ? h * 0.9 : -h * 0.2)); g.stroke(); g.restore();
+        }
         placed.push(at[2]);
         g.lineWidth = 3 * s; g.strokeStyle = 'rgba(12,10,8,.78)'; g.strokeText(L.txt, at[0], at[1]); g.fillStyle = L.col; g.fillText(L.txt, at[0], at[1]);
       }
       g.textAlign = 'left';
     };
-    const mpp = s / this.scale;   // metres per CSS pixel at this zoom
+    const mpp = s / this.scale; this._mpp = mpp;   // metres per CSS pixel at this zoom
+    const far = mpp > 1.6;   // v2.5: countryside / zoomed-out – only the names that matter are pinned
     const dot = (x, y, r, fill, stroke) => { g.beginPath(); g.arc(x, y, r, 0, Math.PI * 2); if (fill) { g.fillStyle = fill; g.fill(); } if (stroke) { g.strokeStyle = stroke; g.lineWidth = 1.5 * s; g.stroke(); } };
 
+    // v2.5: an area named after a living (or dead) Plague Heart is not labelled twice
+    const hm = this.hearts?.markers?.() ?? [];
+    const heartNear = (p) => /Plague Heart/.test(p.name) && hm.some((h) => Math.hypot(h.x - p.x, h.z - p.z) < 60);
     // points of interest – important ones first, so the small ones give way
     const PRIO = { home: 8, outpost: 6, shed: 6, precinct: 5, gas: 5, tower: 5, enter: 4, roadblock: 3, house: 1, area: 2 };
     const pois = [...this.pois].sort((a, b) => (PRIO[b.kind] ?? 5) - (PRIO[a.kind] ?? 5));
@@ -530,7 +554,17 @@ export class MapSystem {
         g.fillStyle = '#c9b48c'; g.beginPath(); g.moveTo(x, y - q * 1.3); g.lineTo(x + q, y - q * 0.3); g.lineTo(x + q, y + q); g.lineTo(x - q, y + q); g.lineTo(x - q, y - q * 0.3); g.closePath(); g.fill(); g.stroke();
         continue;
       }
-      else if (p.kind === 'area') { label(p.name, x, y, 'rgba(210,225,190,.75)', 2); continue; }   // v1.7: neighbourhood names
+      else if (p.kind === 'area') {   // v1.7: neighbourhood names. v2.5: zoom-aware – towns always, small places only up close
+        if (heartNear(p)) continue;                                     // "Millbrook Plague Heart" – the heart marker already says it
+        if (far && p.tier === 1 && hm.some((h) => h.name === p.name && Math.hypot(h.x - p.x, h.z - p.z) < 150)) continue;   // "Millbrook · 100%" names the town
+        if (p.tier === 'band') {   // v2.5: the five open-world bands – only on the zoomed-out world view, under everything else
+          if (mpp < 6) continue;
+          label(p.name.toUpperCase(), x, y, 'rgba(200,214,226,.55)', 1, 2 * s); continue;
+        }
+        if (!p.tier && /Pier|Log Yard|Lookout|Woods|Field|Orchard|Pasture|North$/.test(p.name) ? mpp > 1.25 : p.tier !== 1 && mpp > 2.6) continue;
+        label(p.name, x, y, p.tier === 1 ? 'rgba(226,232,200,.9)' : 'rgba(210,225,190,.75)', p.tier === 1 ? 4 : 2, 2 * s);
+        continue;
+      }
       else if (p.kind === 'roadblock') {   // v2.1: police roadblock – striped barrier
         g.fillStyle = '#1d2d5c'; g.fillRect(x - r * 1.2, y - r * 0.55, r * 2.4, r * 1.1); g.strokeRect(x - r * 1.2, y - r * 0.55, r * 2.4, r * 1.1);
         g.fillStyle = '#e8e2d2'; for (let k = 0; k < 3; k++) g.fillRect(x - r * 1.0 + k * r * 0.8, y - r * 0.4, r * 0.4, r * 0.8);
@@ -586,8 +620,9 @@ export class MapSystem {
     }
     // Phase 7: plague hearts (pulsing crimson) + fires
     const now = performance.now() / 1000;
+    const offFrame = (x, y) => x < -20 * s || y < -20 * s || x > W + 20 * s || y > H + 20 * s;   // v2.5: zoomed in – nothing is pinned to the frame edge
     for (const h of this.hearts?.markers?.() ?? []) {
-      const [x, y] = this.toMap(h.x, h.z);
+      const [x, y] = this.toMap(h.x, h.z); if (offFrame(x, y)) continue;
       if (h.dead) {
         g.strokeStyle = 'rgba(150,140,130,.7)'; g.lineWidth = 2 * s; const r = 5 * s;
         g.beginPath(); g.moveTo(x - r, y - r); g.lineTo(x + r, y + r); g.moveTo(x + r, y - r); g.lineTo(x - r, y + r); g.stroke();
@@ -598,12 +633,12 @@ export class MapSystem {
       g.beginPath(); g.arc(x, y, (11 + 7 * pulse) * s, 0, Math.PI * 2); g.fillStyle = `rgba(255,30,40,${0.12 + 0.2 * pulse})`; g.fill();
       dot(x, y, 6.5 * s, COL.heart, 'rgba(0,0,0,.75)');
       g.fillStyle = '#2a0005'; g.font = `800 ${Math.round(9 * s)}px sans-serif`; g.textAlign = 'center'; g.fillText('♥', x, y + 3.2 * s); g.textAlign = 'left';
-      occupy(x, y, 6.5 * s); label(`${h.name} · ${Math.round(h.frac * 100)}%`, x, y, '#ff8a8a', 9, 8 * s, 'above');
+      occupy(x, y, 6.5 * s); label(`${h.name} · ${Math.round(h.frac * 100)}%`, x, y, '#ff8a8a', 9, 8 * s, 'above');   // v2.5: placed clear of the other names
     }
     for (const f of this.throwables?.markers?.() ?? []) { const [x, y] = this.toMap(f.x, f.z); dot(x, y, 3.5 * s, f.kind === 'fire' ? '#ff8a30' : '#ffe27a', null); }
     // v1.6: Juggernauts – a bone-white skull on a dark violet badge; red ring while it hunts. Stash = a small gold crate.
     for (const b of this.bosses?.markers?.() ?? []) {
-      const [x, y] = this.toMap(b.x, b.z);
+      const [x, y] = this.toMap(b.x, b.z); if (offFrame(x, y)) continue;
       if (b.dead) { g.fillStyle = '#d9b456'; g.strokeStyle = 'rgba(0,0,0,.8)'; g.lineWidth = 1.2 * s; g.fillRect(x - 4 * s, y - 3 * s, 8 * s, 6 * s); g.strokeRect(x - 4 * s, y - 3 * s, 8 * s, 6 * s); occupy(x, y, 4 * s); label('stash', x, y, '#e8cf8a', 4, 4 * s); continue; }
       if (b.hunting) { const pulse = Math.max(0, Math.sin(now * 7)) ** 2; g.beginPath(); g.arc(x, y, (12 + 5 * pulse) * s, 0, Math.PI * 2); g.strokeStyle = `rgba(255,60,40,${0.5 + 0.4 * pulse})`; g.lineWidth = 2 * s; g.stroke(); }
       dot(x, y, 9 * s, '#2b1236', '#c9a0ff');
@@ -615,14 +650,15 @@ export class MapSystem {
       g.beginPath(); g.arc(x - 1.9 * s, y - 0.6 * s, 1.35 * s, 0, Math.PI * 2); g.arc(x + 1.9 * s, y - 0.6 * s, 1.35 * s, 0, Math.PI * 2); g.fill();
       g.beginPath(); g.moveTo(x, y + 0.6 * s); g.lineTo(x - 0.8 * s, y + 1.9 * s); g.lineTo(x + 0.8 * s, y + 1.9 * s); g.closePath(); g.fill();
       for (const tx of [-1.5, 0, 1.5]) g.fillRect(x + tx * s - 0.25 * s, y + 2.6 * s, 0.5 * s, 1.3 * s);
-      occupy(x, y, 9 * s); label(b.name, x, y, '#d8b8ff', 9, 9 * s, 'above');
+      // v2.5: far out, only a hunting Juggernaut is always named – the skull badge speaks for the rest
+      occupy(x, y, 9 * s); label(b.name, x, y, '#d8b8ff', b.hunting || !far ? 9 : 6, 9 * s, 'above');
     }
     // radio events
     for (const ev of this.radio?.mapMarkers?.() ?? []) {
       const [x, y] = this.toMap(ev.x, ev.z);
-      const col = ev.kind === 'trader' ? COL.trader : COL.sos;
+      const col = ev.kind === 'trader' ? COL.trader : ev.kind === 'grid' ? COL.grid : COL.sos;   // v2.5b: 'grid' = the substation
       dot(x, y, 7 * s, 'rgba(0,0,0,.45)', col);
-      glyph(ev.kind === 'trader' ? '$' : 'SOS', x, y + 3.5 * s, col, ev.kind === 'trader' ? 10 : 7.5); occupy(x, y, 7 * s);
+      glyph(ev.kind === 'trader' ? '$' : ev.kind === 'grid' ? '\u26A1' : 'SOS', x, y + 3.5 * s, col, ev.kind === 'sos' || !ev.kind ? 7.5 : 10); occupy(x, y, 7 * s);
       label(ev.label, x, y, col, 8, 7 * s);
     }
     // v2.4: contacts (role letter), contract objectives (numbered diamonds, green when ready to turn in), Quest Boards
@@ -644,6 +680,16 @@ export class MapSystem {
         g.fillStyle = '#3a2c1a'; for (let k = 0; k < 3; k++) g.fillRect(x - 3 * s, y - 2 * s + k * 1.8 * s, 6 * s, 0.8 * s);
         occupy(x, y, 5 * s); label(m.label, x, y, 'rgba(233,210,160,.85)', 4, 5 * s);
       }
+    }
+    // v2.5: discovery / lore pins (toggle with the Lore button) – found: a teal compass rose, not yet: a faint '?'
+    if (this.lore.show) for (const L of this.lore.pins) {
+      const found = this.lore.found.has(L.id); if (!found && !L.reveal) continue;
+      const [x, y] = this.toMap(L.x, L.z);
+      if (x < -20 * s || y < -20 * s || x > W + 20 * s || y > H + 20 * s) continue;
+      g.save(); g.translate(x, y); g.rotate(Math.PI / 4); g.fillStyle = found ? '#1d3a3a' : 'rgba(29,58,58,.55)'; g.strokeStyle = found ? '#7fd6c8' : 'rgba(127,214,200,.5)'; g.lineWidth = 1.4 * s;
+      g.fillRect(-4.5 * s, -4.5 * s, 9 * s, 9 * s); g.strokeRect(-4.5 * s, -4.5 * s, 9 * s, 9 * s); g.restore();
+      glyph(found ? '◆' : '?', x, y + 3 * s, found ? '#bff3ea' : 'rgba(191,243,234,.7)', found ? 7 : 8);
+      occupy(x, y, 6 * s); if (found && !far) label(L.title, x, y, '#9fe3d6', 3, 6 * s);
     }
     // truck + v1.5 drivable police cruisers (black & white body, red / blue bar; flashing when the siren is on)
     for (const v of this.vehicle?.list ?? (this.vehicle ? [this.vehicle] : [])) {
@@ -673,12 +719,16 @@ export class MapSystem {
     // player arrow (forward = (−sin yaw, −cos yaw))
     const p = this.controller.position; let [px, py] = this.toMap(p.x, p.z);
     const off = px < 0 || py < 0 || px > W || py > H;
-    occupy(px, py, 9 * s);
+    let edge = null;
+    if (off) {   // v2.3f: zoomed / panned away – an arrow on the frame edge points back to you (v2.5: placed before the names)
+      const cx = W / 2, cy = H / 2, dx = px - cx, dy = py - cy, k = Math.min((W / 2 - 14 * s) / Math.abs(dx || 1e-6), (H / 2 - 14 * s) / Math.abs(dy || 1e-6));
+      edge = { x: cx + dx * k, y: cy + dy * k, dx, dy };
+      occupy(edge.x, edge.y, 10 * s); occupy(edge.x, edge.y + (dy > 0 ? -12 : 20) * s - 4 * s, 11 * s);
+    } else occupy(px, py, 9 * s);
     placeLabels();   // names go under the player arrow / waypoint, never over them
     if (this.waypoint) { const [x, y] = this.toMap(this.waypoint.x, this.waypoint.z); dot(x, y, 2.5 * s, COL.way); }
-    if (off) {   // v2.3f: zoomed / panned away – an arrow on the frame edge points back to you
-      const cx = W / 2, cy = H / 2, dx = px - cx, dy = py - cy, k = Math.min((W / 2 - 14 * s) / Math.abs(dx || 1e-6), (H / 2 - 14 * s) / Math.abs(dy || 1e-6));
-      px = cx + dx * k; py = cy + dy * k;
+    if (edge) {
+      const { dx, dy } = edge; px = edge.x; py = edge.y;
       g.save(); g.translate(px, py); g.rotate(Math.atan2(dy, dx) + Math.PI / 2); g.globalAlpha = 0.85;
       g.beginPath(); g.moveTo(0, -10 * s); g.lineTo(7 * s, 6 * s); g.lineTo(-7 * s, 6 * s); g.closePath(); g.fillStyle = COL.player; g.fill(); g.strokeStyle = '#000'; g.lineWidth = 1.5 * s; g.stroke(); g.restore();
       glyph('YOU', px, py + (dy > 0 ? -12 : 20) * s, COL.player, 8);
@@ -732,6 +782,10 @@ export class MapSystem {
       const p = this.controller.position;
       if (Math.hypot(p.x - this.waypoint.x, p.z - this.waypoint.z) < 4) { this.setWaypoint(null, { silent: true }); this.hud.toast('Waypoint reached'); }
     }
+    if (this.lore.pins.length && (this._loreT = (this._loreT ?? 0) - dt) <= 0) {   // v2.5: walk up to a pin to find it
+      this._loreT = 0.5; const p = this.controller.position;
+      for (const L of this.lore.pins) if (!this.lore.found.has(L.id) && Math.hypot(p.x - L.x, p.z - L.z) < (L.r ?? 18)) this.discoverLore(L.id);
+    }
     if (this.isOpen) { this._drawT = (this._drawT ?? 0) - dt; if (this._drawT <= 0) { this._drawT = 0.05; this.#draw(); } }
     this.#drawCompass();
     if (this.city?.CENTRAL && !this.isOpen && !this.mini.classList.contains('off')) { this._miniT -= dt; if (this._miniT <= 0) { this._miniT = 0.1; this.#drawMini(); } }
@@ -767,7 +821,7 @@ export class MapSystem {
       g.closePath(); g.fill();
       if (text) { g.font = '600 13px "Segoe UI", sans-serif'; g.fillStyle = col; g.fillText(`${text} ${Math.round(dist)} m`, Math.min(W - 60, Math.max(60, x)), 12); }
     };
-    for (const ev of this.radio?.mapMarkers?.() ?? []) mark(ev, ev.kind === 'trader' ? COL.trader : COL.sos, ev.kind === 'trader' ? '$' : 'SOS', !this.waypoint);
+    for (const ev of this.radio?.mapMarkers?.() ?? []) mark(ev, ev.kind === 'trader' ? COL.trader : ev.kind === 'grid' ? COL.grid : COL.sos, ev.kind === 'trader' ? '$' : ev.kind === 'grid' ? '\u26A1' : 'SOS', !this.waypoint);
     const home = this.pois.find((q) => q.kind === 'home');
     if (home && Math.hypot(home.x - p.x, home.z - p.z) > 25) mark(home, 'rgba(227,201,140,.75)', null);
     if (this.waypoint) mark(this.waypoint, COL.way, '◆', true);
@@ -778,11 +832,11 @@ export class MapSystem {
   get minimap() { return !this.mini.classList.contains('off'); }
   /** draw the static layers for `bounds` at k px / m into an offscreen canvas (same code as the full map) */
   #renderBase(bounds, k, region) {
-    const save = { B: BOUNDS, scale: this.scale, rot: this.rot, dpr: this.dpr, region: this.region };
+    const save = { B: BOUNDS, scale: this.scale, rot: this.rot, dpr: this.dpr, region: this.region, bb: this._bBoxes };   // v2.5: + the full map's label boxes
     BOUNDS = bounds; this.scale = k; this.rot = false; this.dpr = 1; this.region = region;
     let cv;
     try { cv = this.#cityLayer(Math.ceil((bounds.x1 - bounds.x0) * k), Math.ceil((bounds.z1 - bounds.z0) * k)); }
-    finally { BOUNDS = save.B; this.scale = save.scale; this.rot = save.rot; this.dpr = save.dpr; this.region = save.region; }
+    finally { BOUNDS = save.B; this.scale = save.scale; this.rot = save.rot; this.dpr = save.dpr; this.region = save.region; this._bBoxes = save.bb; }
     return { cv, B: bounds, k };
   }
   #drawMini() {
@@ -832,6 +886,27 @@ export class MapSystem {
   }
 
   // ------------------------------------------------------------------ save / load
+  /** v2.5: discovery / lore pins. pins: [{ id, x, z, title, sector?, r? (discover radius, m), reveal? (show '?' before found) }] */
+  setLorePins(pins = []) {
+    this.lore.pins = pins.filter((p) => p && p.id && Number.isFinite(p.x) && Number.isFinite(p.z));
+    for (const p of this.lore.pins) if (p.found) this.lore.found.add(p.id);
+    if (this.loreBtn) this.loreBtn.hidden = !this.lore.pins.length;
+    if (this.isOpen) this.#draw();
+  }
+  addLorePin(p) { this.setLorePins([...this.lore.pins.filter((q) => q.id !== p.id), p]); }
+  /** mark a pin found (by walking up to it, or from a note / radio log); returns true the first time */
+  discoverLore(id, { silent = false } = {}) {
+    if (this.lore.found.has(id)) return false;
+    this.lore.found.add(id); const p = this.lore.pins.find((q) => q.id === id);
+    if (p && !silent) this.hud.toast?.(`Discovered: ${p.title}${p.sector ? ` · ${p.sector}` : ''}`);
+    if (this.isOpen) this.#draw();
+    return true;
+  }
+  setLoreLayer(on) { this.lore.show = !!on; if (this.loreBtn) this.loreBtn.textContent = `Lore: ${on ? 'on' : 'off'}`; if (this.isOpen) this.#draw(); }
+  /** save: only what differs from a fresh game (found ids, the layer switched off) – null when nothing has happened */
+  loreState() { const f = [...this.lore.found]; return f.length || !this.lore.show ? { found: f, show: this.lore.show } : null; }
+  restoreLore(d) { if (!d) return; for (const id of d.found ?? []) if (typeof id === 'string') this.lore.found.add(id); this.setLoreLayer(d.show !== false); }
+
   serialize() { return this.waypoint ? { x: this.waypoint.x, z: this.waypoint.z } : null; }
   restore(d) { if (d && Number.isFinite(d.x)) this.setWaypoint(d, { silent: true }); }
 }

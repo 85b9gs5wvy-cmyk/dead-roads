@@ -5,6 +5,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import * as CITY from './CityLayout.js';
+import { signMaterialsZ } from './TownSigns.js';                    // v2.5: lettered welcome boards
 import { millY, oakY, riverWaterY, clearOfRoads } from './Environment.js';
 import { fbm2D, rng } from './ProceduralTextures.js';
 
@@ -103,7 +104,7 @@ export class Towns {
     this.#inst(grp, lampGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.3 }), lamps, 'MillbrookLamp', !!this.shadows);
     // ---- welcome sign at the west edge, by the road
     { const sx = 250, sz = -98, sy = this.heightAt(sx, sz);
-      const b = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.3, 0.12), new THREE.MeshStandardMaterial({ color: 0x2b4a6a, roughness: 0.7 })); b.position.set(sx, sy + 2.1, sz); b.rotation.y = 0.55; grp.add(b);
+      const b = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.3, 0.12), signMaterialsZ({ name: CITY.MILLBROOK.name, sub: 'A river town · drive slow', bg: 0x2b4a6a, fg: 0xe8e0c8 }));   // v2.5: lettered b.position.set(sx, sy + 2.1, sz); b.rotation.y = 0.55; grp.add(b);
       for (const d of [-1.3, 1.3]) { const p = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.6, 0.1), wood); p.position.set(sx + Math.cos(0.55) * d, sy + 0.8, sz - Math.sin(0.55) * d); grp.add(p); }
       this.#col(grp, sx, sy + 1, sz, 3.6, 2.6, 0.4, 0.55); }
     grp.traverse((o) => { if (o.isMesh && o.castShadow === undefined) o.castShadow = false; });
@@ -166,7 +167,7 @@ export class Towns {
     }
     this.#inst(grp, lampGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 }), lamps, 'OakridgeLamp', !!this.shadows);
     { const sx = -286, sz = 98, sy = this.heightAt(sx, sz);   // welcome sign on the way in
-      const b = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.3, 0.14), new THREE.MeshStandardMaterial({ color: 0x3a5a30, roughness: 0.8 })); b.position.set(sx, sy + 2.1, sz); b.rotation.y = 0.45; grp.add(b);
+      const b = new THREE.Mesh(new THREE.BoxGeometry(3.4, 1.3, 0.14), signMaterialsZ({ name: CITY.OAKRIDGE.name, sub: 'Timber country', bg: 0x3a5a30, fg: 0xeae2c6 }));   // v2.5: lettered b.position.set(sx, sy + 2.1, sz); b.rotation.y = 0.45; grp.add(b);
       for (const d of [-1.3, 1.3]) { const p = new THREE.Mesh(new THREE.BoxGeometry(0.14, 1.6, 0.14), wood); p.position.set(sx + Math.cos(0.45) * d, sy + 0.8, sz - Math.sin(0.45) * d); grp.add(p); }
       this.#col(grp, sx, sy + 1, sz, 3.6, 2.6, 0.4, 0.45); }
     this.scene.add(grp); this.groups.push({ obj: grp, x: (O.x0 + O.x1) / 2, z: (O.z0 + O.z1) / 2, r: 80 });
@@ -281,8 +282,10 @@ export class Towns {
     const white = new THREE.MeshBasicMaterial({ color: 0xd8d4c8, polygonOffset: true, polygonOffsetFactor: -2 });
     // parking lots in front of the shops (paint stripes), a pylon sign, lamps along Commerce Avenue
     for (const [x0, x1, z0, z1] of [[127, 145, 18, 40], [123, 146, -60, -38], [173, 198, -10, 8], [176, 198, -58, -32]]) {
-      const lot = new THREE.Mesh(new THREE.BoxGeometry(x1 - x0, 0.04, z1 - z0), asphalt); lot.position.set((x0 + x1) / 2, this.heightAt((x0 + x1) / 2, (z0 + z1) / 2) + 0.02, (z0 + z1) / 2); grp.add(lot);
-      for (let z = z0 + 1.5; z < z1 - 1; z += 2.8) { const st = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.02, 0.1), white); st.position.set(x0 + 2.4, lot.position.y + 0.03, z); grp.add(st); }
+      // v2.5: the lot drapes over the ground (2 m grid, 1.5 cm up) instead of a flat 4 cm slab at the centre height –
+      // parked and driven cars sit on heightAt(), so a slab above it on any slope swallowed the wheels on one end
+      const lot = new THREE.Mesh(this.#drape(x0, x1, z0, z1, 0.015), asphalt); grp.add(lot);
+      for (let z = z0 + 1.5; z < z1 - 1; z += 2.8) { const st = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.02, 0.1), white); st.position.set(x0 + 2.4, this.heightAt(x0 + 2.4, z) + 0.03, z); grp.add(st); }
     }
     const pyl = new THREE.Group();
     const pole = new THREE.Mesh(new THREE.BoxGeometry(0.5, 7, 0.5), new THREE.MeshStandardMaterial({ color: 0x555555, roughness: 0.6, metalness: 0.5 })); pole.position.y = 3.5; pyl.add(pole);
@@ -293,6 +296,16 @@ export class Towns {
     for (const [x, z, ry] of [[131, 30, Math.PI / 2], [140, 22, Math.PI / 2 + 0.1], [185, 0, -Math.PI / 2], [128, -44, 1.4], [186, -48, -1.6]]) await this.#wreck(x, z, ry);
     await this.#crate('strip:0', 190, -2, 0.3, { bias: 'meds', label: 'the pharmacy delivery' });
     await this.#crate('strip:1', 132, -55, 0.1, { bias: 'food', label: 'the grocery pallet' });
+  }
+
+  /** v2.5: a flat surface patch that follows the terrain (step ≤ 2 m) – parking lots, pads */
+  #drape(x0, x1, z0, z1, lift = 0.015, step = 2) {
+    const nx = Math.max(1, Math.ceil((x1 - x0) / step)), nz = Math.max(1, Math.ceil((z1 - z0) / step));
+    const g = new THREE.PlaneGeometry(x1 - x0, z1 - z0, nx, nz); g.rotateX(-Math.PI / 2);
+    const P = g.attributes.position, cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+    for (let i = 0; i < P.count; i++) { const x = P.getX(i) + cx, z = P.getZ(i) + cz; P.setXYZ(i, x, this.heightAt(x, z) + lift, z); }
+    g.computeVertexNormals(); g.computeBoundingSphere(); g.computeBoundingBox();
+    return g;
   }
 
   cull(px, pz, view) { for (const g of this.groups) { const v = Math.hypot(px - g.x, pz - g.z) - g.r <= view + 20; if (g.obj.visible !== v) g.obj.visible = v; } }

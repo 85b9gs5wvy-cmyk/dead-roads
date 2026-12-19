@@ -31,6 +31,8 @@ const CSS = `
   background: rgba(20,17,14,.55); color: #8fd59a; font: 700 11px ui-monospace, monospace; letter-spacing: .15em; touch-action: none; cursor: pointer; }
 #devbtn.desk { top: 210px; right: 14px; height: 28px; font-size: 10px; }   /* v2.2: desktop too, under the minimap */
 #devbtn:active { background: rgba(95,179,107,.35); }
+/* v2.5: the cheat strip is a debug overlay – only with Pause → Display → Debug overlays (or ?debug in the URL) */
+body:not(.debug-hud) #cheatbadge { display: none !important; }
 #cheatbadge { position: fixed; z-index: 7; left: 50%; bottom: 8px; transform: translateX(-50%); font: 700 9px ui-monospace, monospace; letter-spacing: .2em;
   color: #8fd59a; opacity: .75; pointer-events: none; display: none; }
 `;

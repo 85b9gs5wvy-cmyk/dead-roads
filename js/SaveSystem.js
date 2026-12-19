@@ -67,6 +67,8 @@ export class SaveManager {
       // Phase 6 – plain values only
       followers: this.followers?.serialize() ?? null,
       waypoint: this.map?.serialize() ?? null,
+      mapLore: this.map?.loreState?.() ?? undefined,   // v2.5: found lore pins + layer switch (omitted when untouched)
+      grid: this.grid?.serialize?.() ?? undefined,      // v2.5b: county grid – delta-only (omitted while the county is pristine)
       radio: this.radio?.serialize() ?? null,
       // Phase 7 – plain values only
       inventory: { ...(game.inventory ?? {}) },
@@ -87,8 +89,13 @@ export class SaveManager {
   saveNow(reason = 'auto') {
     if (!this.enabled || this.game.dead) return false;
     const data = this.collect();
-    try { JSON.stringify(data); } catch (e) { console.error('Save aborted – not plain JSON', e); return false; }   // v1.6 guard
+    let body;
+    try { body = JSON.stringify({ ...data, savedAt: 0 }); } catch (e) { console.error('Save aborted – not plain JSON', e); return false; }   // v1.6 guard
+    // v2.5: an autosave that would write exactly what is already stored is skipped (no localStorage churn on iOS while
+    // you stand still); event saves (contract, relocation, quit …) always write.
+    if (reason === 'auto' && body === this._lastBody) { this.timer = this.interval; return true; }
     const ok = SaveSystem.save(data);
+    if (ok) this._lastBody = body;
     if (ok) this.hud?.saved?.(reason);
     this.timer = this.interval;
     return ok;
@@ -118,6 +125,7 @@ export class SaveManager {
     if (idx < 0) return false;
     community.survivors.forEach((s) => { if (s.status === 'active') s.status = 'base'; });
     community.activeIndex = idx; community.survivors[idx].status = 'active';
+    community.clampAll?.();   // v2.5: a save made mid-frame could hold health above the Trauma cap (97/96)
     community.applyActive();
     this.hud?.setSurvivor?.(community.active);
 
@@ -138,6 +146,8 @@ export class SaveManager {
     this.siege?.restore(d.siege);
     this.followers?.restore(d.followers);
     this.map?.restore(d.waypoint);
+    this.map?.restoreLore?.(d.mapLore);     // v2.5: old saves have none – nothing changes
+    this.grid?.restore?.(d.grid);           // v2.5b: old saves have none – the grid starts down, as in a new game
     this.radio?.restore(d.radio);
     this.fort?.restore(d.fort);             // v1.6: door armour first, so the saved door hp fits the reinforced maximum
     this.bosses?.restore(d.bosses);
