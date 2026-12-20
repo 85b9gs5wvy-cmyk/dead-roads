@@ -76,7 +76,7 @@ export class Districts {
   /** @param {object} o { scene, loader, heightAt, addCollider(mesh), shadows, shadowSplit, shadowNear } */
   constructor(o) {
     Object.assign(this, { shadowSplit: false, shadowNear: 25 }, o);
-    this.cullables = []; this.colliders = []; this.crates = []; this.lamps = []; this.drawn = 0;
+    this.cullables = []; this.colliders = []; this.crates = []; this.lamps = []; this.lampHeads = []; this.drawn = 0;   // v2.5e lampHeads: bulb spots for GridVisuals
     this.lots = CITY.districtLots().filter((l) => !l.enter);
   }
 
@@ -208,7 +208,9 @@ export class Districts {
           const o = sd * (road.half + road.shoulder - 0.5), lx = x + tz / l * o, lz = z - tx / l * o;
           if (CITY.districtLots().some((L) => CITY.inLot(L, lx, lz, 0.8))) continue;
           const q = CITY.roadQuery(lx, lz); if (q && q.road !== road && q.d < q.road.half + 1) continue;
-          list.push(M(lx, this.heightAt(lx, lz), lz, Math.atan2(-tz, tx) + (sd < 0 ? Math.PI : 0)));
+          const ry = Math.atan2(-tz, tx) + (sd < 0 ? Math.PI : 0);
+          list.push(M(lx, this.heightAt(lx, lz), lz, ry));
+          this.lampHeads.push({ x: lx + 1.1 * Math.cos(ry), y: this.heightAt(lx, lz) + 4.88, z: lz - 1.1 * Math.sin(ry) });   // v2.5e
           this.#col(lx, this.heightAt(lx, lz) + 1.5, lz, 0.3, 3, 0.3);
           this.lamps.push(new THREE.Vector3(lx, this.heightAt(lx, lz) + 5, lz));
         }

@@ -16,9 +16,18 @@
 //   Radio: RadioSystem.gridHook – while the grid is down the next transmission can be the line crew giving the
 //   substation's location (it then shows on the map / compass as ⚡); surges are announced on the radio too.
 //   Save: delta-only (SaveSystem `grid`) – nothing is written until something has changed from a fresh county.
+//
+//   v2.5e Step 3 – visuals: every PowerGrid event this adapter handles is re-broadcast to subscribers (on('grid', fn) →
+//   { type, id?, …, view }), plus 'surge-warn' (30 s before a surge) and 'restored' (after a load). view() is the one
+//   read-only snapshot GridVisuals renders from (mains on / wave / energised / seconds to the surge while warned, and
+//   per building live / blown / fed / generator). The Route 9 utility poles (r9-<i>) hang on the same feeder: a surge
+//   blows them (one 'pole-blown' each) and the next energising heals them. They are kept HERE, not as PowerGrid poles,
+//   so the feeder length – and with it the energising time, the surge clock and every existing grid rule – is unchanged.
+//   js/PowerGrid.js itself is untouched (parity).
 import * as THREE from 'three';
 import { createGrid } from './PowerGrid.js';
 import { signMaterialsZ } from './TownSigns.js';
+import { route9PoleSpots } from './CityLayout.js';
 
 export const SUBSTATION = { x: 62, z: -266, ry: 0, name: 'County Substation' };   // a free 12 × 8 m pad in the yard (checked against roads, rail, containers, crates, the Freight Warehouse)
 const ROUTE = 1.25;           // feeder length ≈ straight-line distance × 1.25 (lines follow the roads)
@@ -34,6 +43,25 @@ export class GridSystem {
     this.heard = false;            // the line crew has told you where the substation is
     this.props = {}; this.root = null; this.lamp = null;
     this._known = new Set();
+    this.events = new EventTarget();   // v2.5e
+    // v2.5e: the Route 9 poles on the county feeder (distance along the line ≈ straight line × ROUTE)
+    this.r9 = route9PoleSpots().map((P) => ({ id: `r9-${P.i}`, x: P.x, z: P.z, d: Math.hypot(P.x - SUBSTATION.x, P.z - SUBSTATION.z) * ROUTE, dead: false }));
+  }
+
+  // ------------------------------------------------------------------------------------------------ v2.5e: subscriptions
+  /** subscribe: fn({ type, ...event, view }) for every grid event ('energised', 'shutdown', 'live', 'dark', 'trip',
+   *  'fuses-blown', 'fuses-replaced', 'pole-blown', 'pole-healed', 'surge', 'surge-warn', 'restored'). Returns an unsubscribe. */
+  on(fn) { const h = (e) => fn(e.detail); this.events.addEventListener('grid', h); return () => this.events.removeEventListener('grid', h); }
+  #broadcast(e) { this.events.dispatchEvent(new CustomEvent('grid', { detail: { ...e, view: this.view() } })); }
+  /** the read-only state the visuals render from */
+  view() {
+    const G = this.grid;
+    return {
+      on: G.on, wave: G.wave, len2: G.len2, energised: G.energised, route: ROUTE, source: { x: SUBSTATION.x, z: SUBSTATION.z },
+      warnIn: G.on && this.surgeT != null && this.surgeT <= SURGE.warn ? Math.max(0, this.surgeT) : null,
+      building: (id) => { const b = G.building(id); return b ? { live: b.live, blown: b.blown, fed: G.feeds(id), gen: b.gen.on, brk: b.brk } : null; },
+      poles: () => this.r9.map((p) => ({ id: p.id, d: p.d, dead: p.dead, live: G.on && !p.dead && (G.energised || G.wave >= p.d) })),
+    };
   }
 
   async build() {
@@ -115,7 +143,7 @@ export class GridSystem {
     if (G.on && G.energised) {
       this.surgeT ??= SURGE.min + Math.random() * (SURGE.max - SURGE.min);
       this.surgeT -= dt;
-      if (this.surgeT <= SURGE.warn && !this._warned) { this._warned = true; this.radio?.broadcast?.('Radio · line crew', '“…the whole county line is singing. Something big is coming down it — get clear of anything with a switch on it.”', 7); }
+      if (this.surgeT <= SURGE.warn && !this._warned) { this._warned = true; this.#broadcast({ type: 'surge-warn', in: this.surgeT }); this.radio?.broadcast?.('Radio · line crew', '“…the whole county line is singing. Something big is coming down it — get clear of anything with a switch on it.”', 7); }
       if (this.surgeT <= 0) this.#surge();
     }
     this.#syncLamp();
@@ -145,6 +173,10 @@ export class GridSystem {
   #emit(events) {
     const U = this.utility, me = this.controller?.position;
     for (const e of events) {
+      if (e.type === 'trip' && e.id) { const s0 = U?.st(e.id); if (s0) s0.sw = false; }   // (state first, so subscribers see it)
+      this.#broadcast(e);   // v2.5e: GridVisuals and anything else listening
+      if (e.type === 'surge') for (const p of this.r9) if (!p.dead) { p.dead = true; this.#broadcast({ type: 'pole-blown', id: p.id }); }
+      if (e.type === 'energised') for (const p of this.r9) if (p.dead) { p.dead = false; this.#broadcast({ type: 'pole-healed', id: p.id }); }
       const s = e.id ? U?.st(e.id) : null, near = e.id && me && this._pos?.[e.id] ? Math.hypot(me.x - this._pos[e.id].x, me.z - this._pos[e.id].z) < 60 : false;
       if (e.type === 'trip') {
         if (s) s.sw = false;
@@ -189,5 +221,6 @@ export class GridSystem {
     this.grid.restore(d.g ?? null);
     this.heard = !!d.h; this.surgeT = Number.isFinite(d.s) ? d.s : null; this._warned = false;
     this.#syncLamp();
+    this.#broadcast({ type: 'restored' });   // v2.5e
   }
 }

@@ -87,6 +87,30 @@ export function cullInstanced(im, px, pz, far, near = 0) {
 }
 
 /**
+ * v2.5e (county grid visuals): an emissive overlay that rides on an instanced building / lamp part – same geometry and
+ * matrices, its own shared material, and ONLY the copies `setLitInstances` keeps (lit windows, live bulbs). It goes
+ * through cullInstanced() with the same distance rules as the part it overlays, never casts or receives shadows, and is
+ * one extra draw call for the whole set (zero while nothing in range is lit). `src` may be an InstancedMesh (its cull
+ * pack is used) or a plain { mats, origins } list.
+ */
+export function glowTwin(src, geometry, material, name) {
+  const pack = src.isInstancedMesh ? packInstances(src) : src;
+  const twin = new THREE.InstancedMesh(geometry ?? src.geometry, material, Math.max(1, pack.mats.length));
+  twin.name = name; twin.castShadow = false; twin.receiveShadow = false;
+  twin.frustumCulled = false; twin.count = 0; twin.visible = false;
+  twin.userData.src = pack; twin.userData.cull = { mats: [], origins: [], colors: [] };
+  twin.setColorAt(0, _c.setRGB(0, 0, 0));   // allocates instanceColor (per-copy tint / brightness)
+  return twin;
+}
+/** keep(i) → a THREE.Color (that copy is drawn with it) or null (not drawn). Returns how many are kept. */
+export function setLitInstances(twin, keep) {
+  const src = twin.userData.src, mats = [], origins = [], colors = [];
+  for (let i = 0; i < src.mats.length; i++) { const c = keep(i); if (!c) continue; mats.push(src.mats[i]); origins.push(src.origins[i]); colors.push(c.clone ? c.clone() : c); }
+  twin.userData.cull = { mats, origins, colors };
+  return mats.length;
+}
+
+/**
  * Plain scene objects (crates, parked props, vehicles): remember which meshes cast shadows so a shadow LOD can switch
  * them off past `near` metres and back on – without touching meshes another system toggles.
  * @param {THREE.Object3D} root

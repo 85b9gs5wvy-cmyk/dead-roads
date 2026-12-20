@@ -19,6 +19,8 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import * as CITY from './CityLayout.js';
 import { terrainHeight, groundColor, ridgeMask, clearOfRoads } from './Environment.js';
+import { campKeepOut } from './FactionSites.js';   // v2.5g
+import { heroKeepOut } from './HeroSites.js';   // v2.5f
 import { fbm2D } from './ProceduralTextures.js';
 import { bandAt, BANDS, edgeDist, FENCE_INSET } from './WorldBands.js';
 import { signMaterialsZ } from './TownSigns.js';
@@ -139,6 +141,7 @@ export class FarTerrain {
       const x = x0 + hash(i, j, t * 3) * SIZE, z = z0 + hash(i, j, t * 3 + 1) * SIZE, r = hash(i, j, t * 3 + 2);
       if (CITY.outsideCounty(x, z) < 40 || !clearOfRoads(x, z, 5) || Math.abs(z - CITY.ashZ(x)) < CITY.ASH_RIVER.half + 6) continue;
       if (CITY.POIS.some((P) => Math.hypot(P.x - x, P.z - z) < 45)) continue;
+      if (heroKeepOut(x, z, 6) || campKeepOut(x, z, 6)) continue;   // v2.5f: no trees / rocks in a hero plot · v2.5g: or a faction camp
       if (edgeDist(x, z) < FENCE_INSET + 6) continue;                                  // keep the fence line clear
       const F = BANDS[bandAt(x, z)].flora;
       if (hash(i, j, t * 3 + 7) > F.tries / Math.max(0.5, F0.tries) + 0.001) continue;   // this sample's own band density

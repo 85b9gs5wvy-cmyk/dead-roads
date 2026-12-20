@@ -45,7 +45,11 @@ import { collectMeshes, LandmarkStreamer } from './Culling.js';
 import { TEX_KEYS } from './ModelLoader.js';
 import { FortificationSystem } from './FortificationSystem.js';   // v1.6
 import { BossSystem } from './BossSystem.js';                     // v1.6
-import { Countryside } from './Countryside.js';                   // v1.7
+import { Countryside } from './Countryside.js';
+import { GrassField } from './GrassField.js';
+import { PerimeterSystem, PERIM } from './PerimeterSystem.js';                 // v2.5c Step 2: yard walls / gate / barricades
+import { YARD, YARD_IDS, OUTPOST_UTILITY } from './BaseUpgrades.js';          // v2.5c Step 2
+import { AMMO_RECIPES, AMMO_IDS, ammoYield, roundsYield, perRound, recipeFor } from './AmmoCrafting.js';   // v2.5c Step 2                    // v2.5c: streamed countryside grass                   // v1.7
 import { LandmarkLoader } from './LandmarkLoader.js';
 import { QuestSystem } from './QuestSystem.js';                   // v1.8
 import { ContractSystem } from './ContractSystem.js';             // v2.4: NPC contracts, Quest Boards, gun tiers
@@ -53,6 +57,13 @@ import { Roads } from './Roads.js';                               // v2.0
 import { LORE_PINS } from './LorePins.js';
 import { bandLabels } from './WorldBands.js';
 import { FarmYards } from './FarmYards.js';
+import { claimableBases, enforceHearts, MIN_CLAIMED } from './SafeZones.js';   // v2.5c
+import { GridVisuals } from './GridVisuals.js';
+import { HERO_SITES, heroRects } from './HeroSites.js';                   // v2.5f Step 4: Dead Harvest hero plots
+import { HeroPlotSystem } from './HeroPlots.js';
+import { FactionSystem } from './FactionSystem.js';                        // v2.5g Step 5: Black Pine factions, nemeses, traitor camps
+import { CAMPS, campRects } from './FactionSites.js';                      // v2.5g
+import { SideQuestSystem } from './SideQuestSystem.js';                    // v2.5f Step 4: Dead Harvest weapon side quests                     // v2.5e Step 3: windows / lamps / Route 9 poles follow the grid
 import { GridSystem } from './GridSystem.js';                       // v2.5b: Dead Harvest power grid (js/PowerGrid.js) wired to the county                         // v2.5: farm / mill sub-areas (instanced, distance-culled)                       // v2.5: open-world bands (Old Town Core … Outer Quarantine Rim)                         // v2.5: discovery / lore pin layer
 import { Towns } from './Towns.js';                               // v2.0             // v1.7
 
@@ -304,14 +315,18 @@ const GAS = { x: -22.4, z: -150, ry: Math.PI / 2 };
 addFlatPad(GAS.x + 3, GAS.z, 13, 18);
 const HEARTS = [
   { id: 'gas', name: 'Gas Station', x: -33.9, z: -150, guards: 2 },
-  { id: 'garage', name: 'Depot', x: 22, z: -64, guards: 2 },
+  { id: 'garage', name: 'Depot', x: 110, z: -113, guards: 2 },   // v2.5c: was (22, −64) – 10 m from the Route 9 Garage; now an open Eastside lot 104 m away (id kept: saves)
   { id: 'south', name: 'Far South', x: 18, z: -189, guards: 3, sprinter: true },
   { id: 'creek', name: 'Pine Creek', x: -30, z: 751, guards: 3, sprinter: true },   // v1.7: guarded by a Juggernaut
   { id: 'millbrook', name: 'Millbrook', x: 322, z: -98, guards: 3, sprinter: true },   // v2.0
   { id: 'oakridge', name: 'Oakridge', x: -300, z: 170, guards: 3, sprinter: true },     // v2.0: a Juggernaut walks past it
 ];
+const SAFE_BASES = claimableBases({ CITY, house: HOUSE, outpost: OUTPOST });   // v2.5c: claimable bases keep hearts and their waves away
+enforceHearts(HEARTS, SAFE_BASES);
 for (const h of HEARTS) addFlatPad(h.x, h.z, 4, 8, h.z > 600 ? townY() : CITY.inMillbrook(h.x, h.z) ? millY() : CITY.inOakridge(h.x, h.z) ? oakY() : 0);
 addFlatPad(-49, 497, 24, 35);   // v1.7: Ridge Farm yard (farmhouse, barn, silo)
+for (const S of Object.values(HERO_SITES)) addFlatPad(S.x, S.z, S.pad.r0, S.pad.r1, levelHere(S.x, S.z));   // v2.5f: Dead Harvest hero plots
+for (const C of CAMPS) addFlatPad(C.x, C.z, 20, 30, levelHere(C.x, C.z));   // v2.5g: Black Pine faction camps
 
 const env = new Environment(scene, { quality: Q, anisotropy: Q.stripPBR ? 1 : renderer.capabilities.getMaxAnisotropy(), onStatus: (m) => setStatus(m), shadowSplit: SHADOW_SPLIT, shadowNear: SHADOW_NEAR });
 
@@ -381,10 +396,15 @@ let settings = null;
 let cityProps = null;
 let elevators = null;
 let fort = null, bosses = null;   // v1.6
+let perimeter = null;            // v2.5c Step 2
 let streamer = null;              // v1.7: landmark GPU streaming
 let contracts = null;   // v2.4
 let country = null, outer = null, quests = null, roads = null, towns = null, far = null, pois = null, districts = null;
 let farmYards = null;   // v2.5
+let grassField = null;  // v2.5c
+let gridVis = null;     // v2.5e
+let heroes = null, sideQuests = null;   // v2.5f
+let factions = null;                    // v2.5g
 let gridSys = null;     // v2.5b   // v2.1: far terrain + countryside POIs
 const ruralOutposts = [];   // v2.0: roads   // v1.8: quests // v1.7: Route 9 North props, lazily streamed outer landmarks
 
@@ -593,6 +613,12 @@ async function boot() {
   setStatus('Growing grass…', 0.9);
   await nextFrame();
   env.buildGrass(exclusions);
+  // v2.5c: grass out past the district (spawn farm, meadows), streamed round the camera – never in an enterable interior
+  const _fp = new WeakMap(), _bx = new THREE.Box3();
+  grassField = new GrassField({ scene, env, quality: Q, exclusions: [...exclusions, ...heroRects(1), ...campRects(1)], footprints: () => interior.buildings.map((b) => {
+    let r = _fp.get(b); if (!r) { _bx.setFromObject(b.root); r = { x0: _bx.min.x - 0.6, x1: _bx.max.x + 0.6, z0: _bx.min.z - 0.6, z1: _bx.max.z + 0.6 }; _fp.set(b, r); }
+    return r;
+  }) });
 
   // ---- Phase 2 ----------------------------------------------------------------------
   setStatus('Waking the dead…', 0.93);
@@ -776,6 +802,7 @@ async function boot() {
       const op = new OutpostSystem({ scene, model, game, hud, zombies, controller, camera, base, audio, name: P.name, cost: 5 });
       interior.gates[P.id] = () => op.claimed; ruralOutposts.push(op);
     }
+    for (const op of [outpost, ...ruralOutposts]) op.safeRadius = Math.max(op.safeRadius ?? 0, MIN_CLAIMED);   // v2.5c: a claimed outpost always blocks spawns this far out
   }
   interior.gates = { ...(interior.gates ?? {}) };
   for (const id of TOWER_IDS) interior.gates[id] = () => !!elevators?.powered(id);
@@ -815,6 +842,12 @@ async function boot() {
     siege.fort = base.homeId === 'safehouse' ? fort : null;
     fort.addEventListener('changed', () => saves?.saveNow('fort'));
   }
+  // ---- v2.5c Step 2: yard walls / gate / barricades, garden plots, outpost utilities, ammo crafting -------------------
+  perimeter = new PerimeterSystem({ scene, controller, zombies, heightAt: groundHeight, siege, vehicle, hud, audio });
+  { const spikes = zombies.hazard; zombies.hazard = (z, dt) => Math.min(spikes ? spikes(z, dt) : 1, perimeter.hazard(z, dt)); }
+  base.outposts = saves.outposts;
+  for (const op of saves.outposts) { op.onMenu = (o) => openOutpost(o); op.addEventListener('upgraded', () => saves.saveNow('outpost')); }
+  base.addEventListener('yard', () => { applyYard(); saves.saveNow('yard'); siege.addNoise(12, 'construction'); });
   hud.weapon = weapon; hud.siege = siege;
   weather.addEventListener('change', (e) => { if (e.detail === 'storm') hud.toast('A storm is rolling in…'); });
   base.addEventListener('upgraded', () => siege.addNoise(18, 'construction'));
@@ -1089,6 +1122,7 @@ async function boot() {
   // v2.1 Stage D: district names; v2.1: the countryside points of interest (rural sheds are bases once claimed)
   for (const D of CITY.CITY_DISTRICTS) mapPois.push({ name: D.name, kind: 'area', x: (D.x0 + D.x1) / 2, z: D.id === 'park' ? 30 : (D.z0 + D.z1) / 2 });
   mapPois.push({ name: CITY.QUAY.name, kind: 'area', x: 206, z: -226 });
+  for (const S of Object.values(HERO_SITES)) mapPois.push({ name: S.name, kind: 'area', x: S.x, z: S.z });   // v2.5f hero plots
   for (const P of CITY.POIS) if (P.kind === 'roadblock' || P.kind === 'shed') mapPois.push({ name: P.name, kind: P.kind, x: P.x, z: P.z, ref: ruralOutposts.find((o) => o.name === P.name) ?? null });
   mapPois.push({ name: CITY.INDUSTRIAL.name, kind: 'area', x: 60, z: -280 }, { name: CITY.COMMERCIAL.name, kind: 'area', x: 186, z: 36 });   // v2.0 Stage D
   mapPois.push({ name: CITY.OAKRIDGE.name, kind: 'area', x: -330, z: 90, tier: 1 }, { name: 'Log Yard', kind: 'area', x: -376, z: 84 }, { name: 'Oakridge Plague Heart', kind: 'area', x: -300, z: 182 });   // v2.0
@@ -1137,6 +1171,7 @@ async function boot() {
   hearts = new PlagueHeartSystem({
     scene, loader: models, zombies, game, hud, audio, controller, particles, community, dayNight,
     spots: HEARTS.map((h) => ({ ...h, pos: new THREE.Vector3(h.x, groundHeight(h.x, h.z), h.z), yaw: Math.random() * 6.28 })),
+    safeBases: SAFE_BASES,   // v2.5c: waves never land inside SAFE.wave of a claimable base
     onOpen: () => overlayOpen(heartSt), onClose: () => overlayClose(heartSt),
     onNewGame: () => { SaveSystem.clear(); location.reload(); },
   });
@@ -1203,13 +1238,27 @@ async function boot() {
     { const k0 = zombies.onKill; zombies.onKill = (z) => { k0?.(z); contracts.onKill(z); }; }
     { const s0 = scavenge.onSearched; scavenge.onSearched = (c) => { s0?.(c); contracts.onSearched(c); }; }
     contracts.addEventListener('changed', () => saves?.saveNow('contract'));
+    // v2.5f Step 4: the seven Dead Harvest weapon side quests, on every Quest Board ("Side jobs")
+    sideQuests = new SideQuestSystem({ scene, zombies, weapon, game, hud, map, controller, heightAt: groundHeight, audio, contracts });
+    contracts.sideQuests = sideQuests; saves.sideQuests = sideQuests;
+    { const k0 = zombies.onKill; zombies.onKill = (z) => { k0?.(z); sideQuests.onKill(z); }; }
+    sideQuests.addEventListener('changed', () => saves?.saveNow('sidequest'));
     dayNight.addEventListener('newDay', () => contracts.onNewDay());
     saves.contracts = contracts;
     // a Quest Board at every claimable base: each home site (beside its supply locker) and every outpost shed
+    // v2.5c: the starting safehouse's board stands OUT IN THE YARD beside the new-game spawn (it was beside the supply
+    // locker indoors, where the wider v2.5b board often found no free spot); every other home tries its locker first and
+    // falls back to the yard in front of the building
+    const yard = (A) => () => (A ? { x: A.x, y: groundHeight(A.x, A.z), z: A.z, yaw: A.ry } : null);
+    const front = { safehouse: HOUSE, precinct: CITY.ENTERABLE.precinct, waterfront: CITY.OUTER_LANDMARKS.find((l) => l.id === 'mill'), ranger: CITY.OUTER_LANDMARKS.find((l) => l.id === 'ranger'), farmhouse: CITY.OUTER_LANDMARKS.find((l) => l.id === 'farmhouse') };
+    const YARD_SAFEHOUSE = [[4.6, 8.4], [-4.6, 8.4], [5.4, 11.5], [-5.4, 11.5], [3.8, 6.4], [-3.8, 6.4], [6.8, 9.6], [-6.8, 9.6]];
+    const YARD_FRONT = [[4.6, 3.6], [-4.6, 3.6], [6.2, 5.2], [-6.2, 5.2], [0, 6.4], [8, 3.4], [-8, 3.4]];
     for (const [id, site] of Object.entries(base.sites)) {
       const bld = HOME_BASES[id]?.building ?? id;
+      const locker = () => (site.locker ? { x: site.locker.pos.x, y: site.locker.pos.y, z: site.locker.pos.z, yaw: site.locker.yaw } : { x: site.spawn.x, y: site.spawn.y, z: site.spawn.z, yaw: site.spawnYaw ?? 0 });
+      const outside = { anchor: yard(front[id]), offsets: id === 'safehouse' ? YARD_SAFEHOUSE : YARD_FRONT };
       contracts.addBoardSite({ key: `home_${id}`, name: HOME_BASES[id]?.name ?? 'Home', kind: 'home',
-        anchor: () => (site.locker ? { x: site.locker.pos.x, y: site.locker.pos.y, z: site.locker.pos.z, yaw: site.locker.yaw } : { x: site.spawn.x, y: site.spawn.y, z: site.spawn.z, yaw: site.spawnYaw ?? 0 }),
+        ...(id === 'safehouse' ? { anchor: outside.anchor, offsets: outside.offsets, alt: [{ anchor: locker }] } : { anchor: locker, alt: front[id] ? [outside] : [] }),
         needs: () => interior.buildings.some((b) => b.id === bld),
         usable: () => base.homeId === id, why: () => `Move your community here to use this board (base menu → Home)` });
     }
@@ -1233,6 +1282,20 @@ async function boot() {
   gridSys.onChange = () => saves?.saveNow('grid');
   if (radio) radio.gridHook = gridSys;
   saves.grid = gridSys;
+  // v2.5f Step 4: the Dead Harvest hero plots (The Rusty Anchor on Route 9, Riverside Power Station on Highway 12)
+  heroes = new HeroPlotSystem({ scene, loader: models, controller, heightAt: groundHeight, quality: { ...Q, mobile: IS_MOBILE } }).build();
+  // v2.5e Step 3: lights that follow the live grid (subscribes to gridSys.on – no PointLights, shared emissive materials)
+  // v2.5g Step 5: Black Pine factions & nemeses – three camps (Ash Reavers / Greenline Wardens / Ironroad Traders),
+  // named infected that remember you, Juggernauts promoted in place, siege captains, revenge parties, traitor camps
+  factions = new FactionSystem({ scene, loader: models, zombies, game, hud, radio, audio, controller, heightAt: groundHeight, dayNight, siege, bases: SAFE_BASES });
+  bosses.nemesis = factions; siege.nemesis = factions;
+  for (const b of bosses.bosses) if (b.z) factions.bossSpawned(b.id, b.z);
+  { const k0 = zombies.onKill; zombies.onKill = (z) => { if (!z.cfg?.human) k0?.(z); factions.onKill(z); }; }   // raiders are not zombie kills
+  if (contracts) contracts.factions = factions;
+  map.factions = factions; saves.factions = factions;
+  factions.addEventListener('changed', () => saves?.saveNow('factions'));
+  gridVis = new GridVisuals({ scene, gridSys, env, interior, heroes, countryside: country, districts, towns, quality: Q }).build();
+  window.__GRIDVIS = gridVis;
   // v2.2a: a save made in the old 1st Street safehouse yard (the house has moved out of town) wakes you at home instead
   saves.isValidPos = (x, z, y = 0) => CITY.isValidStandPoint(x, z) && interior.standOk(x, z, y) && !CITY.inZone(CITY.LOTS.safehouse, x, z, 1);
   saves.relocate = (what) => {
@@ -1252,6 +1315,7 @@ async function boot() {
     controller._eyeY = controller.position.y + controller.eyeHeight;
   }
 
+  applyYard();   // v2.5c Step 2: walls / gate / barricades / garden plots from the (restored) tiers – nothing at tier 0
   setStatus('Preparing city…', 0.998);
   await nextFrame();
   await nextFrame();
@@ -1314,6 +1378,42 @@ function placeAtBase() {
   controller._eyeY = controller.position.y + controller.eyeHeight;
 }
 
+// ---- v2.5c Step 2 --------------------------------------------------------------------------------------------------------
+/** the walled yard round the starting safehouse, grown by the barricade ring – FarmYards puts the garden plots outside it */
+const HOME_PLOT_ANCHOR = { x: STARTING_SAFEHOUSE_POS.x, z: STARTING_SAFEHOUSE_POS.z, ry: STARTING_SAFEHOUSE_POS.ry,
+  body: [{ x0: PERIM.x0 - 4, x1: PERIM.x1 + 4, z0: PERIM.z0 - 4, z1: PERIM.z1 + 4 }] };
+function applyYard() {
+  const t = base?.yard?.tiers; if (!t) return;
+  perimeter?.setTiers(t);
+  farmYards?.homePlot(HOME_PLOT_ANCHOR, t.plots);
+}
+function yardModel() {
+  return { ids: YARD_IDS, defs: YARD, tiers: { ...base.yard.tiers }, check: (id) => base.yardCheck(id), crew: base.crew, crewNames: community.crewNames?.() ?? [],
+    atSafehouse: base.atSafehouse, dawn: base.dawnExtras() };
+}
+function ammoModel() {
+  const bench = base.benchAt();
+  return { bench, ammo: game.resources.ammo ?? 0, infinite: !!game.cheats?.infAmmo,
+    recipes: AMMO_IDS.map((id) => ({ id, ...AMMO_RECIPES[id], perRound: perRound(id), rounds: roundsYield(id, Math.max(1, bench.tier)), ammo: ammoYield(id, Math.max(1, bench.tier)), for: recipeFor(id), check: base.ammoCheck(id) })) };
+}
+function craftAmmoUi(id) {
+  const r = base.craftAmmo(id);
+  hud.toast(r.ok ? `Crafted ${r.rounds} × ${r.name} (+${r.ammo} Ammo) at the ${r.where}` : r.why);
+  return r;
+}
+function openOutpost(op) {
+  if (!community || kiaOpen || game.dead || hud.menuOpen) return;
+  paused = true; audio.ui(); hud.prompt(null); hud.progress(0);
+  const model = () => ({ name: op.name, tier: op.utility, U: OUTPOST_UTILITY, check: op.utilityCheck(base.crew), crew: base.crew, materials: game.resources.materials, ammo: ammoModel() });
+  const handlers = {
+    onUtility: () => { const r = op.upgradeUtility(base.crew); hud.toast(r.ok ? `${op.name}: ${OUTPOST_UTILITY.tiers[r.tier]}` : r.why); hud.showOutpostMenu(model(), handlers); },
+    onAmmo: (id) => { craftAmmoUi(id); hud.showOutpostMenu(model(), handlers); },
+    onClose: () => closeMenu(),
+  };
+  hud.showOutpostMenu(model(), handlers);
+  controller.releaseLock();
+}
+
 function menuModel() {
   return {
     survivors: community.survivors, activeIndex: community.activeIndex,
@@ -1326,6 +1426,7 @@ function menuModel() {
     crafts: CRAFTS, canCraft: (id) => base.canCraft(id), craftCost: (id) => base.craftCost(id), inventory: game.inventory,
     fort: base.homeId === 'safehouse' ? fort?.menuModel() ?? null : null,   // v1.6 (v1.7: only while the safehouse is home)
     quest: quests?.menuModel() ?? null,   // v1.8
+    yard: yardModel(), ammo: ammoModel(),  // v2.5c Step 2
     home: { name: base.homeName, options: Object.entries(HOME_BASES).filter(([id]) => base.sites[id]).map(([id, B]) => ({ id, ...B, current: id === base.homeId, ...base.canRelocate(id) })) },
   };
 }
@@ -1353,6 +1454,8 @@ function openMenu() {
       if (r.ok) { hud.toast(`Home is now the ${HOME_BASES[id].name}`); saves?.saveNow('relocate'); closeMenu(); placeAtBase(); return; }
       hud.toast(r.why); hud.showBaseMenu(menuModel(), handlers);
     },
+    onYard: (id) => { const r = base.yardUpgrade(id); hud.toast(r.ok ? `${YARD[id].name}: ${YARD[id].tiers[r.tier]}` : r.why); hud.showBaseMenu(menuModel(), handlers); },   // v2.5c
+    onAmmo: (id) => { craftAmmoUi(id); hud.showBaseMenu(menuModel(), handlers); },                                                                                  // v2.5c
     onFort: (a) => { const r = fort?.act(a) ?? { ok: false, why: '' }; if (!r.ok && r.why) hud.toast(r.why); hud.showBaseMenu(menuModel(), handlers); },   // v1.6
     onClose: () => closeMenu(),
   };
@@ -1506,6 +1609,8 @@ function updateCulling(dt, force = false) {
   farmYards?.cull(_cam.x, _cam.z, view);  // v2.5
   gridSys?.cull(_cam.x, _cam.z, view);    // v2.5b: the substation
   districts?.cull(_cam.x, _cam.z, view);  // v2.1 Stage D
+  gridVis?.cull(_cam.x, _cam.z, view);    // v2.5e: lit windows / bulbs / insulators – same distance rule
+  heroes?.cull(_cam.x, _cam.z, view);     // v2.5f: hero plots load near, hide past their view
   if (zombies) zombies.viewDist = indoor ? INDOOR_VIEW : Infinity;
   let roots = 0;
   for (const c of cullRoots) {
@@ -1520,10 +1625,12 @@ function updateCulling(dt, force = false) {
     const cast = !SHADOW_SPLIT || d <= SHADOW_NEAR;
     if (cast !== c.cast) { c.cast = cast; for (const m of c.casters) m.castShadow = cast; }
   }
-  window.__CULL = { indoor, view, props, env: envDrawn, roots, of: cullRoots.length, stream: `${streamer?.summary ?? ''} ${outer?.summary ?? ''} ${far?.summary ?? ''}`.trim(), districts: districts?.drawn ?? 0 };   // console / perf debugging
+  grassField?.update(_cam.x, _cam.z, indoor);   // v2.5c (also every 0.25 s from the loop below while it fills)
+  window.__CULL = { indoor, view, props, env: envDrawn, grassField: grassField?.stats, roots, of: cullRoots.length, stream: `${streamer?.summary ?? ''} ${outer?.summary ?? ''} ${far?.summary ?? ''}`.trim(), districts: districts?.drawn ?? 0 };   // console / perf debugging
 }
 
 const clock = new THREE.Clock();
+const _gfp = new THREE.Vector3();   // v2.5c
 let fpsAcc = 0, fpsFrames = 0, sprintNoiseT = 0, shelterTold = false;
 function loop() {
   requestAnimationFrame(loop);
@@ -1540,6 +1647,7 @@ function loop() {
   }
   camFeel.update(dt, !paused && !driving && !game?.dead);
   vehicle?.update(dt, { paused, lowFx: Q.post === false });
+  if (grassField && !paused && (grassField._t = (grassField._t ?? 0) - dt) <= 0) { grassField._t = 0.12; camera.getWorldPosition(_gfp); grassField.update(_gfp.x, _gfp.z, !vehicle?.driving && !!interior.enclosed); }   // v2.5c: one cell per tick
   if (zombies) zombies.damageMul = driving ? 0.5 : 1;
   weapon?.update(dt);
   if (zombies) zombies.playerCrouched = controller.crouched && !driving;   // v1.6 stealth
@@ -1548,6 +1656,7 @@ function loop() {
     if (!driving) scavenge?.update(dt);
     utility?.update(dt, { paused, driving });   // v2.1: generators, switches, monitors, phones, cellars
     gridSys?.update(dt, { paused });            // v2.5b: county grid wave, breaker trips, surges
+    gridVis?.update(dt);                        // v2.5e: lit / dark / surge-warning dips
     particles?.update(dt * ts);
     throwables?.update(dt * ts);
     dayNight?.update(dt);
@@ -1579,8 +1688,11 @@ function loop() {
     radio?.update(dt, { paused, driving });
     if (!paused) quests?.update(dt);   // v1.8
     contracts?.update(dt, { paused, driving });   // v2.4
+    sideQuests?.update(dt, { paused, driving });  // v2.5f
+    factions?.update(dt, { paused, driving });    // v2.5g
     hearts?.update(dt, { paused });
     fort?.update(dt, { paused, driving, view: renderDist, focus: _cam });   // v1.6
+    if (!paused) perimeter?.update(dt);   // v2.5c: the yard gate
     bosses?.update(dt, { paused, driving });
     updateStealth(driving);
     saves?.update(dt);
@@ -1620,7 +1732,7 @@ function loop() {
   far?.update(_cam.x, _cam.z, renderDist, _camVel.x, _camVel.z);              // v2.1: open-world terrain chunks – every frame, at the outdoor view distance
   if (!paused) outer?.update(_cam.x, _cam.z, renderDist + 60, _camVel.x, _camVel.z);   // v2.0: streaming radius render distance + 60 m
   updateSun(controller.position);
-  reflections?.update(dt, { sky, dayNight, weather, lamps: env.lightLevel !== undefined ? 1 - Math.min(1, env.lightLevel * 2) : 1 });
+  reflections?.update(dt, { sky, dayNight, weather, lamps: (env.lightLevel !== undefined ? 1 - Math.min(1, env.lightLevel * 2) : 1) * (gridVis ? gridVis.mainsLevel : 1) });   // v2.5e: the far town glow follows the grid
   sky.position.copy(camera.position);
   sky.material.uniforms.time.value = t;
 

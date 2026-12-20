@@ -32,7 +32,7 @@ body.touch #p6map button { min-height: 36px; }
    overlap the frame on phones) and come back exactly as they were when it closes */
 body.map-open > :not(#p6map):not(canvas):not(script):not(style):not(#rotate-hint):not(#p8guide) { visibility: hidden !important; }
 @media (max-height: 560px) { #p6map .legend, #p6map header small, #p6map .mbar .hint { display: none; } #p6map header { padding-bottom: 4px; } #p6map .frame { padding: 6px; } #p6map .mbar { padding-top: 6px; } #p6map button { padding: 6px 10px; } }
-.p6-compass { position: absolute; left: 50%; top: 34px; transform: translateX(-50%); width: 340px; height: 26px; pointer-events: none; }
+.p6-compass { position: absolute; left: 50%; top: 34px; transform: translateX(-50%); width: 340px; height: 29px; pointer-events: none; }
 .p6-compass canvas { width: 100%; height: 100%; display: block; }
 body.touch .p6-compass { top: 78px; width: 210px; height: 24px; }
 body.touch.driving .p6-compass { top: 10px; }
@@ -58,6 +58,7 @@ export class MapSystem {
     this.#setBounds();
     this.radio = null;          // set later (RadioSystem) – adds event icons
     this.hearts = null;         // Phase 7: PlagueHeartSystem – pulsing crimson icons
+    this.factions = null;       // v2.5g: FactionSystem – camps once found (hostile / TRAITOR / friendly …) and live nemeses nearby
     this.bosses = null;         // v1.6: BossSystem – skull icons for living Juggernauts, a crate for an untouched stash
     this.throwables = null;     // Phase 7: fires / firecrackers
     this.contracts = null;      // v2.4: ContractSystem – contacts, contract pins, Quest Boards
@@ -107,7 +108,8 @@ export class MapSystem {
 
     // ---- HUD compass strip
     this.compass = document.createElement('div'); this.compass.className = 'p6-compass';
-    this.compass.innerHTML = '<canvas width="680" height="52"></canvas>';
+    // v2.5c: the canvas keeps the element's aspect (touch 210 × 24 css px was drawn from 680 × 52 – squashed text)
+    this.compass.innerHTML = `<canvas width="680" height="${this.touch ? 78 : 58}"></canvas>`;
     (this.hud.root ?? document.body).appendChild(this.compass);
     this.cctx = this.compass.querySelector('canvas').getContext('2d');
 
@@ -256,6 +258,7 @@ export class MapSystem {
   /** v2.3f: a street / district / road name on the static layer – outlined so it reads over any ground, and skipped
    *  when it would land on a name already drawn (zoom in and the skipped ones appear) */
   #baseLabel(g, t, px, py, angle) {
+    if (this.dpr / this.scale > 1.6 && !this._baseAllow) return;   // v2.5c: zoomed out only the highways (and Route 9) are named
     const w = g.measureText(t).width, h = parseFloat(g.font.match(/(\d+(?:\.\d+)?)px/)?.[1] ?? 10), ca = Math.cos(angle), sa = Math.sin(angle);
     const xs = [], ys = [];
     for (const [lx, ly] of [[0, 0], [w, 0], [0, -h], [w, -h]]) { xs.push(px + lx * ca - ly * sa); ys.push(py + lx * sa + ly * ca); }
@@ -374,10 +377,16 @@ export class MapSystem {
       if (C.QUAY) { R(C.QUAY, '#8a867e'); R(C.PIER, '#8a7454'); }
     }
     g.save(); g.fillStyle = 'rgba(233,225,210,.5)'; g.font = `600 ${Math.round(9 * s)}px "Segoe UI", sans-serif`;
-    for (const [t, x, z] of [['PERIMETER LOOP', 300, -292], ['CR 1', 6, -250], ['MILL VALLEY RD', 175, -140], ['OAKRIDGE HILL RD', -235, 30], ['BRAMBLE RIVER', 250, 300], ['COMMERCE AVE', 160, -100], ['YARD RD', 150, -246],
-      ...(C.ROADS ?? []).filter((q) => q.city || q.dirt || /^hwy/.test(q.id) || q.id === 'yard_w').map((q) => { const m = q.samples[Math.floor(q.samples.length * (q.dirt || /^hwy/.test(q.id) ? 0.5 : 0.35))]; return [q.name.toUpperCase().replace(' STREET', ' ST').replace(' AVENUE', ' AVE'), m[0] + 2, m[1] + 1.5]; })]) {   // v2.1
+    // v2.5c: zoomed out (> 1.6 m per css px) only the highways keep their names – the county, dirt and city road names
+    // piled into the towns' icons, hearts and bosses ("HUNT▣'S TRACK", "RIDGE LOGGIN▣RAIL"). Zoom in and they come back.
+    const farBase = this.dpr / this.scale > 1.6;
+    const hwyNames = (C.ROADS ?? []).filter((q) => /^hwy/.test(q.id)).map((q) => { const m = q.samples[Math.floor(q.samples.length * 0.5)]; return [q.name.toUpperCase(), m[0] + 2, m[1] + 1.5]; });
+    this._baseAllow = true;
+    for (const [t, x, z] of farBase ? hwyNames : [['PERIMETER LOOP', 300, -292], ['CR 1', 6, -250], ['MILL VALLEY RD', 175, -140], ['OAKRIDGE HILL RD', -235, 30], ['BRAMBLE RIVER', 250, 300], ['COMMERCE AVE', 160, -100], ['YARD RD', 150, -246],
+      ...(C.ROADS ?? []).filter((q) => q.city || q.dirt || /^hwy/.test(q.id) || q.id === 'yard_w').map((q) => { const m = q.samples[Math.floor(q.samples.length * (q.dirt || /^hwy/.test(q.id) ? 0.5 : 0.35))]; return [q.name.toUpperCase().replace(' STREET', ' ST').replace(' AVENUE', ' AVE'), m[0] + 2, m[1] + 1.5]; })]) {   // v2.1 (v2.5c: or only the highways, zoomed out)
       const [px, py] = this.toMap(x, z); this.#baseLabel(g, t, px, py, this.turn);
     }
+    this._baseAllow = false;
     g.restore();
     R(C.WOODS, 'rgba(20,44,22,.75)');
     for (const [x, z, r] of C.CLEARINGS) poly(Array.from({ length: 16 }, (_, i) => [x + Math.cos(i / 16 * 6.283) * r, z + Math.sin(i / 16 * 6.283) * r]), 'rgba(70,78,46,.9)');
@@ -428,7 +437,7 @@ export class MapSystem {
       poly([w(b.x0, b.z0), w(b.x1, b.z0), w(b.x1, b.z1), w(b.x0, b.z1)], o.id === 'barn' ? '#6a2a22' : '#4d4234');
     }
     g.save(); g.fillStyle = 'rgba(233,225,210,.5)'; g.font = `600 ${Math.round(9 * s)}px "Segoe UI", sans-serif`;
-    const [tx, ty] = this.toMap(C.highwayX(300) + 7, 300); this.#baseLabel(g, 'ROUTE 9', tx, ty, Math.PI / 2 + this.turn); g.restore();
+    const [tx, ty] = this.toMap(C.highwayX(300) + 7, 300); this._baseAllow = true; this.#baseLabel(g, 'ROUTE 9', tx, ty, Math.PI / 2 + this.turn); this._baseAllow = false; g.restore();
   }
 
   /** hill-shaded terrain, contour lines, the road – drawn once */
@@ -498,7 +507,15 @@ export class MapSystem {
       const placed = []; g.font = `600 ${fs}px "Segoe UI", sans-serif`; g.textAlign = 'center'; g.lineJoin = 'round';
       const box = (tx, ty, w, h) => [tx - w / 2 - 2 * s, ty - h * 0.85 - 1 * s, tx + w / 2 + 2 * s, ty + h * 0.25 + 1 * s];
       const inFrame = (b) => b[0] >= 0 && b[2] <= W && b[1] >= 0 && b[3] <= H;
+      // v2.5c: one name per cluster – the same text anchored within 48 css px (two "Juggernaut"s at the world zoom) is drawn once,
+      // as "Juggernaut ×2", at the higher-priority anchor
+      const merged = [];
       for (const L of labels.sort((a, b) => b.prio - a.prio)) {
+        const twin = merged.find((M) => M.base === L.txt && Math.hypot(M.x - L.x, M.y - L.y) < 48 * s);
+        if (twin) { twin.n++; twin.txt = `${twin.base} \u00D7${twin.n}`; continue; }
+        merged.push({ ...L, base: L.txt, n: 1 });
+      }
+      for (const L of merged) {
         const w = g.measureText(L.txt).width, h = fs, gap = 3 * s, r = L.r;
         const spots = { below: [L.x, L.y + r + gap + h * 0.85], above: [L.x, L.y - r - gap], right: [L.x + r + gap + w / 2, L.y + h * 0.35], left: [L.x - r - gap - w / 2, L.y + h * 0.35] };
         const order = L.first === 'above' ? ['above', 'below', 'right', 'left'] : r ? ['below', 'above', 'right', 'left'] : ['below'];
@@ -509,14 +526,16 @@ export class MapSystem {
         let at = null;
         for (const [tx, ty] of cands) {
           const b = box(tx, ty, w, h);
-          if (!inFrame(b) || hit(b, placed) || hit(b, own) || (L.prio < 9 && hit(b, baked))) continue;
+          if (!inFrame(b) || hit(b, placed) || hit(b, own) || hit(b, baked)) continue;
           at = [tx, ty, b]; break;
         }
+        // v2.5c: hearts / hunting bosses may cover a baked street name, but only once no clear spot exists – and never an icon
+        if (!at && L.prio >= 9) for (const [tx, ty] of cands) { const b = box(tx, ty, w, h); if (inFrame(b) && !hit(b, placed) && !hit(b, own)) { at = [tx, ty, b]; break; } }
         if (!at && L.prio >= 9 && L.x >= 0 && L.x <= W && L.y >= 0 && L.y <= H) {   // bosses / hearts on screen are always named – kept inside the frame, stepped clear of other names
           const [sx, sy] = cands[0], tx = Math.min(W - w / 2 - 3 * s, Math.max(w / 2 + 3 * s, sx));
-          for (let k = 0; k < 10 && !at; k++) {
+          for (const clearIcons of [true, false]) for (let k = 0; k < (clearIcons ? 5 : 10) && !at; k++) {   // v2.5c: off the icons first, within two lines
             const ty = Math.min(H - 3 * s, Math.max(h, sy + (k % 2 ? -1 : 1) * Math.ceil(k / 2) * h * 1.05)), b = box(tx, ty, w, h);
-            if (!hit(b, placed)) at = [tx, ty, b];
+            if (!hit(b, placed) && (!clearIcons || !hit(b, own))) at = [tx, ty, b];
           }
           // still nothing (a pile of hearts and bosses at a far zoom): stack it at the first free slot under the anchor
           if (!at) { let ty = Math.max(h, sy); while (ty < H && hit(box(tx, ty, w, h), placed)) ty += h * 1.05; if (ty < H) at = [tx, ty, box(tx, ty, w, h)]; }
@@ -636,6 +655,22 @@ export class MapSystem {
       occupy(x, y, 6.5 * s); label(`${h.name} · ${Math.round(h.frac * 100)}%`, x, y, '#ff8a8a', 9, 8 * s, 'above');   // v2.5: placed clear of the other names
     }
     for (const f of this.throwables?.markers?.() ?? []) { const [x, y] = this.toMap(f.x, f.z); dot(x, y, 3.5 * s, f.kind === 'fire' ? '#ff8a30' : '#ffe27a', null); }
+    // v2.5g: faction camps – a shield in the faction colour ringed in the state colour (hostile red, traitor pink with a
+    // pulse, friendly blue …); a traitor camp is always named. Nemeses nearby – a dark badge with rank pips.
+    for (const m of this.factions?.markers?.() ?? []) {
+      const [x, y] = this.toMap(m.x, m.z); if (offFrame(x, y)) continue;
+      if (m.kind === 'camp') {
+        const tr = m.state === 'traitor';
+        if (tr) { const pulse = Math.max(0, Math.sin(now * 4)) ** 2; g.beginPath(); g.arc(x, y, (11 + 4 * pulse) * s, 0, Math.PI * 2); g.strokeStyle = `rgba(255,59,107,${0.45 + 0.4 * pulse})`; g.lineWidth = 2 * s; g.stroke(); }
+        g.beginPath(); g.moveTo(x - 5.5 * s, y - 5 * s); g.lineTo(x + 5.5 * s, y - 5 * s); g.lineTo(x + 5.5 * s, y + 0.5 * s); g.lineTo(x, y + 6 * s); g.lineTo(x - 5.5 * s, y + 0.5 * s); g.closePath();
+        g.fillStyle = m.fcol; g.fill(); g.strokeStyle = m.col; g.lineWidth = 2 * s; g.stroke();
+        occupy(x, y, 7 * s); label(tr ? `TRAITOR · ${m.name}` : `${m.name} · ${m.label}`, x, y, m.col, tr || !far ? 9 : 6, 8 * s, 'above');
+      } else {
+        dot(x, y, 5.5 * s, '#1a1016', m.col);
+        g.fillStyle = m.col; for (let i = 0; i < m.rank; i++) g.fillRect(x - 4.5 * s + i * 2 * s, y - 1 * s, 1.3 * s, 2 * s);
+        occupy(x, y, 6 * s); if (!far) label(m.name, x, y, m.col, 7, 7 * s, 'above');
+      }
+    }
     // v1.6: Juggernauts – a bone-white skull on a dark violet badge; red ring while it hunts. Stash = a small gold crate.
     for (const b of this.bosses?.markers?.() ?? []) {
       const [x, y] = this.toMap(b.x, b.z); if (offFrame(x, y)) continue;
@@ -792,39 +827,46 @@ export class MapSystem {
   }
 
   #drawCompass() {
-    const g = this.cctx, W = 680, H = 52, span = Math.PI * 0.85;   // ±76° visible
+    const g = this.cctx, W = 680, H = g.canvas.height, span = Math.PI * 0.85;   // ±76° visible
+    const y0 = this.touch ? 26 : 18;                                 // v2.5c: top of the strip; a label row above and below it
     const heading = -this.controller.yaw;                           // bearing, clockwise from north (−Z)
     g.clearRect(0, 0, W, H);
     const grd = g.createLinearGradient(0, 0, W, 0);
     grd.addColorStop(0, 'rgba(0,0,0,0)'); grd.addColorStop(0.15, 'rgba(0,0,0,.35)'); grd.addColorStop(0.85, 'rgba(0,0,0,.35)'); grd.addColorStop(1, 'rgba(0,0,0,0)');
-    g.fillStyle = grd; g.fillRect(0, 18, W, 22);
+    g.fillStyle = grd; g.fillRect(0, y0, W, 22);
     const xOf = (bearing) => { let d = bearing - heading; d = Math.atan2(Math.sin(d), Math.cos(d)); return Math.abs(d) > span / 2 ? null : W / 2 + (d / (span / 2)) * (W / 2 - 20); };
     g.textAlign = 'center';
     for (let deg = 0; deg < 360; deg += 15) {
       const x = xOf(deg * Math.PI / 180); if (x === null) continue;
       const card = { 0: 'N', 90: 'E', 180: 'S', 270: 'W', 45: 'NE', 135: 'SE', 225: 'SW', 315: 'NW' }[deg];
       const alpha = 1 - Math.abs(x - W / 2) / (W / 2);
-      if (card) { g.fillStyle = `rgba(233,225,210,${0.35 + 0.6 * alpha})`; g.font = `${card.length === 1 ? 700 : 500} ${card.length === 1 ? 20 : 15}px "Segoe UI", sans-serif`; g.fillText(card, x, 36); }
-      else { g.fillStyle = `rgba(233,225,210,${0.25 * alpha + 0.1})`; g.fillRect(x - 1, 22, 2, 8); }
+      if (card) { g.fillStyle = `rgba(233,225,210,${0.35 + 0.6 * alpha})`; g.font = `${card.length === 1 ? 700 : 500} ${card.length === 1 ? 20 : 15}px "Segoe UI", sans-serif`; g.fillText(card, x, y0 + 18); }
+      else { g.fillStyle = `rgba(233,225,210,${0.25 * alpha + 0.1})`; g.fillRect(x - 1, y0 + 4, 2, 8); }
     }
-    g.fillStyle = 'rgba(227,201,140,.9)'; g.fillRect(W / 2 - 1, 14, 2, 6);
+    g.fillStyle = 'rgba(227,201,140,.9)'; g.fillRect(W / 2 - 1, y0 - 4, 2, 6);
     const p = this.controller.position;
-    const mark = (pos, col, text, always = false) => {
+    const labels = [];
+    const mark = (pos, col, text, always = false, prio = 9) => {
       const b = Math.atan2(pos.x - p.x, -(pos.z - p.z));
       let x = xOf(b);
       const dist = Math.hypot(pos.x - p.x, pos.z - p.z);
       let edge = false;
       if (x === null) { if (!always) return; let d = b - heading; d = Math.atan2(Math.sin(d), Math.cos(d)); x = d > 0 ? W - 16 : 16; edge = true; }
       g.fillStyle = col; g.beginPath();
-      if (edge) { const dir = x > W / 2 ? 1 : -1; g.moveTo(x + dir * 9, 29); g.lineTo(x - dir * 3, 21); g.lineTo(x - dir * 3, 37); }
-      else { g.moveTo(x, 40); g.lineTo(x - 7, 28); g.lineTo(x + 7, 28); }
+      if (edge) { const dir = x > W / 2 ? 1 : -1; g.moveTo(x + dir * 9, y0 + 11); g.lineTo(x - dir * 3, y0 + 3); g.lineTo(x - dir * 3, y0 + 19); }
+      else { g.moveTo(x, y0 + 22); g.lineTo(x - 7, y0 + 10); g.lineTo(x + 7, y0 + 10); }
       g.closePath(); g.fill();
-      if (text) { g.font = '600 13px "Segoe UI", sans-serif'; g.fillStyle = col; g.fillText(`${text} ${Math.round(dist)} m`, Math.min(W - 60, Math.max(60, x)), 12); }
+      if (text) labels.push({ x, col, text, dist, prio });
     };
-    for (const ev of this.radio?.mapMarkers?.() ?? []) mark(ev, ev.kind === 'trader' ? COL.trader : ev.kind === 'grid' ? COL.grid : COL.sos, ev.kind === 'trader' ? '$' : ev.kind === 'grid' ? '\u26A1' : 'SOS', !this.waypoint);
+    for (const ev of this.radio?.mapMarkers?.() ?? []) mark(ev, ev.kind === 'trader' ? COL.trader : ev.kind === 'grid' ? COL.grid : COL.sos, ev.kind === 'trader' ? '$' : ev.kind === 'grid' ? '\u26A1' : 'SOS', !this.waypoint, ev.kind === 'grid' ? 1 : ev.kind === 'sos' ? 2 : 3);
     const home = this.pois.find((q) => q.kind === 'home');
     if (home && Math.hypot(home.x - p.x, home.z - p.z) > 25) mark(home, 'rgba(227,201,140,.75)', null);
-    if (this.waypoint) mark(this.waypoint, COL.way, '◆', true);
+    if (this.waypoint) mark(this.waypoint, COL.way, '◆', true, 0);
+    this.compassLabels = compassLayout(labels, W, this.touch ? 20 : 13);
+    for (const L of this.compassLabels) {
+      g.font = `600 ${L.size}px "Segoe UI", sans-serif`; g.fillStyle = L.col; g.textAlign = 'center';
+      g.fillText(L.str, L.cx, L.row ? H - 2 : y0 - 4);
+    }
   }
 
   // ------------------------------------------------------------------ v2.1 Stage D: minimap
@@ -868,6 +910,11 @@ export class MapSystem {
     for (const z of awake) { const [x, y] = toM(z.pos.x, z.pos.z); dot(x, y, 1.8 * s, z.type === 'screamer' ? COL.screamer : 'rgba(210,68,47,.85)'); }
     const now = performance.now() / 1000;
     for (const h of this.hearts?.markers?.() ?? []) { if (h.dead) continue; const [x, y] = pin(h.x, h.z), pulse = Math.max(0, Math.sin(now * 5.6)) ** 4; dot(x, y, (4.5 + 2 * pulse) * s, COL.heart, 'rgba(0,0,0,.75)'); }
+    for (const m of this.factions?.markers?.() ?? []) {   // v2.5g: camps (pinned to the rim when off the minimap) and nemeses in range
+      const [x, y, e] = pin(m.x, m.z);
+      if (m.kind === 'camp') { if (e && m.state !== 'traitor' && m.state !== 'hostile') continue; dot(x, y, 4 * s, m.fcol, m.col); }
+      else if (!e) dot(x, y, 3.6 * s, '#1a1016', m.col);
+    }
     for (const b of this.bosses?.markers?.() ?? []) { if (b.dead) continue; const [x, y] = pin(b.x, b.z); dot(x, y, 5 * s, '#2b1236', b.hunting ? '#ff5a3c' : '#c9a0ff'); g.fillStyle = '#efe7d6'; g.beginPath(); g.arc(x, y - 0.6 * s, 2.6 * s, 0, 6.283); g.fill(); }
     for (const v of this.vehicle?.list ?? []) { if (v.driving) continue; const [x, y, e] = pin(v.pos.x, v.pos.z); if (!e) { g.fillStyle = v.cfg?.siren ? '#e8e8e4' : COL.truck; g.fillRect(x - 1.8 * s, y - 1.8 * s, 3.6 * s, 3.6 * s); } }
     for (const m of this.contracts?.mapPins?.() ?? []) {   // v2.4: contacts (in range) and contract diamonds (pinned to the rim)
@@ -909,4 +956,28 @@ export class MapSystem {
 
   serialize() { return this.waypoint ? { x: this.waypoint.x, z: this.waypoint.z } : null; }
   restore(d) { if (d && Number.isFinite(d.x)) this.setWaypoint(d, { silent: true }); }
+}
+
+/**
+ * v2.5c: compass label placement (pure – tested). labels: [{x, text, dist, col, prio}] → [{cx, row, str, size, col, w}].
+ * Two rows (0 above the strip, 1 below), ~0.58·size px per character; a label that fits nowhere with its distance tries
+ * without it, and is skipped if it still collides (its arrow stays).
+ */
+export function compassLayout(labels, W = 680, size = 13) {
+  const cw = size * 0.6, pad = 6, out = [], rows = [[], []];
+  const fits = (row, a, b) => rows[row].every(([l, r]) => b + pad <= l || a >= r + pad);
+  for (const L of [...labels].sort((a, b) => a.prio - b.prio || a.dist - b.dist)) {
+    let done = false;
+    for (const str of [`${L.text} ${Math.round(L.dist)} m`, L.text]) {
+      const w = str.length * cw;
+      for (const off of [0, 0.6, -0.6, 1.2, -1.2]) {   // slide up to ~1 label width off the arrow before giving up on a row
+        const cx = Math.min(W - w / 2 - 2, Math.max(w / 2 + 2, L.x + off * w)), a = cx - w / 2, b = cx + w / 2;
+        const row = fits(0, a, b) ? 0 : fits(1, a, b) ? 1 : -1;
+        if (row < 0) continue;
+        rows[row].push([a, b]); out.push({ cx, row, str, size, col: L.col, w }); done = true; break;
+      }
+      if (done) break;
+    }
+  }
+  return out;
 }

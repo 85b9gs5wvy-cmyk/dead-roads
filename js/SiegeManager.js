@@ -26,6 +26,8 @@ export class SiegeManager extends EventTarget {
     this.pool = null; this._poolLoading = null; this.siegeCount = 0;
     this.isInside = null;          // v1.2: (pos) => bool – a breach is a zombie that gets INSIDE the safehouse
     this.fort = null;              // v1.6: FortificationSystem – window raiders
+    this.nemesis = null;           // v2.5g: FactionSystem – notoriety makes waves bigger, a named captain can lead one,
+                                   //        a hostile faction can join one (Black Pine fxWave / fxRaidMul / raidBroken)
     dayNight.addEventListener('phase', (e) => {
       if (e.detail !== 'Night') return;
       this.nightsSince++;
@@ -62,7 +64,7 @@ export class SiegeManager extends EventTarget {
   async #begin() {
     const pool = this.pool ?? await this.#ensurePool();
     const day = this.dayNight.day;
-    const n = Math.min(this.maxWave, 3 + day);
+    const n = Math.min(this.maxWave, Math.round((3 + day) * (this.nemesis?.raidMul?.() ?? 1)));
     const special = this.siegeCount % 2 === 0 ? 'sprinter' : 'screamer';
     const picks = [pool.find((z) => z.type === special), ...pool.filter((z) => z.type === 'walker').slice(0, n)].filter(Boolean);
     const c = this.center;
@@ -83,6 +85,7 @@ export class SiegeManager extends EventTarget {
       this.wave.push(z);
     });
     this.state = 'active'; this.siegeCount++;
+    try { const extra = await this.nemesis?.siegeBegin?.(this.wave, this.siegeCount, c); if (extra?.length) this.wave.push(...extra); } catch (e) { console.warn('siege captain', e); }
     this.audio?.siegeDrums(3);
     this.hud.toast(`The horde is here — ${this.wave.length} incoming`, true);
     this.dispatchEvent(new CustomEvent('begin'));
@@ -163,6 +166,7 @@ export class SiegeManager extends EventTarget {
       } else this.hud.banner('The base was overrun', ['They smashed what they could and moved on']);
     }
     for (const z of this.wave) { z.raidWin = undefined; z.hold = null; z.banging = null; }
+    this.nemesis?.siegeEnd?.(won, this.wave);   // v2.5g: captains still standing got away (promoted); a won siege calms notoriety
     this.state = 'idle'; this.wave = [];
     this.dispatchEvent(new CustomEvent('ended', { detail: { won } }));
   }

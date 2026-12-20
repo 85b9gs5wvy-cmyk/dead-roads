@@ -35,6 +35,10 @@ export class CommunityManager extends EventTarget {
 
   get active() { return this.survivors[this.activeIndex]; }
   get living() { return this.survivors.filter((s) => s.status !== 'kia'); }
+  /** v2.5c Step 2: hands for a build or the garden – you plus everyone resting at home (followers are out with you) */
+  workforce() { return this.survivors.filter((s) => s.status === 'active' || s.status === 'base').length; }
+  /** v2.5c: who is at home to do a job (names, for the menus) */
+  crewNames() { return this.survivors.filter((s) => s.status === 'active' || s.status === 'base').map((s) => s.name.split(' ')[0]); }
   traitOf(s = this.active) { return TRAITS[s.trait] ?? {}; }
   staminaBase(s) { return this.traitOf(s).staminaBase ?? 100; }
   maxHealth(s) { return Math.max(CAP_FLOOR, 100 - s.trauma); }

@@ -12,6 +12,9 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import * as CITY from './CityLayout.js';
 import { signMaterialsX } from './TownSigns.js';                    // v2.5: lettered welcome board
 import { fbm2D, rng } from './ProceduralTextures.js';
+import { surfaceHeight } from './Environment.js';
+import { campKeepOut } from './FactionSites.js';   // v2.5g
+import { heroKeepOut } from './HeroSites.js';   // v2.5f: nothing grows inside a hero plot   // v2.5c: small scatter sits on the drawn ground
 
 const CELL = 48;
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _e = new THREE.Euler(), _p = new THREE.Vector3(), _s = new THREE.Vector3();
@@ -137,17 +140,17 @@ export class Countryside {
   }
 
   #poles() {
-    const H = CITY.HIGHWAY, pts = [];
+    const pts = [];
     const pole = painted([
       [new THREE.CylinderGeometry(0.11, 0.16, 9, 6).translate(0, 4.5, 0), C3(0x4a3a2a)],
       [new THREE.BoxGeometry(2.2, 0.14, 0.14).translate(0, 8.4, 0), C3(0x3e3226)],
       ...[-0.9, 0, 0.9].map((x) => [new THREE.CylinderGeometry(0.05, 0.05, 0.2, 5).translate(x, 8.6, 0), C3(0x6f8a7a)]),
     ]);
-    for (let z = CITY.HIGHWAY.z0 + 14; z < CITY.HIGHWAY.z1 - 10; z += 38) {
-      const [tx, tz] = this.#tangent(z), o = H.half + H.shoulder + 2.6, x = CITY.highwayX(z) + tz * o, zz = z - tx * o;
-      const y = this.heightAt(x, zz), ry = Math.atan2(tx, tz) + Math.PI / 2;
-      pts.push({ m: M(x, y, zz, ry), top: [x, y + 8.65, zz], ry }); this.#collider(x, y + 3, zz, 0.35, 6, 0.35);
+    for (const P of CITY.route9PoleSpots()) {   // v2.5e: one list shared with the county grid (GridSystem poles r9-<i>)
+      const x = P.x, zz = P.z, ry = P.ry, y = this.heightAt(x, zz);
+      pts.push({ m: M(x, y, zz, ry), top: [x, y + 8.65, zz], ry, i: P.i }); this.#collider(x, y + 3, zz, 0.35, 6, 0.35);
     }
+    this.poleTops = pts.map((p) => ({ i: p.i, x: p.top[0], y: p.top[1], z: p.top[2], ry: p.ry }));   // v2.5e: GridVisuals insulator glow
     this.#cells(pts, pole, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 }), 'UtilityPole', { cast: this.shadows });
     // sagging wires (one LineSegments for the whole road)
     const seg = [];
@@ -208,12 +211,12 @@ export class Countryside {
         for (let x = f.x0 + 2; x < f.x1 - 2; x += 1.6 / Math.sqrt(qf)) for (let z = f.z0 + 2; z < f.z1 - 2; z += 0.95 / Math.sqrt(qf)) {
           if (r() < 0.06) continue;   // gaps
           const s = 0.75 + r() * 0.4;
-          cornItems.push({ m: M(x + (r() - 0.5) * 0.3, H(x, z) - 0.05, z, r() * 6.28, s, s * (0.85 + r() * 0.3), s, (r() - 0.5) * 0.12, (r() - 0.5) * 0.12), c: new THREE.Color().setHSL(0.15, 0.4, 0.5 + r() * 0.25) });
+          cornItems.push({ m: M(x + (r() - 0.5) * 0.3, surfaceHeight(x, z) - 0.05, z, r() * 6.28, s, s * (0.85 + r() * 0.3), s, (r() - 0.5) * 0.12, (r() - 0.5) * 0.12), c: new THREE.Color().setHSL(0.15, 0.4, 0.5 + r() * 0.25) });
         }
       } else if (f.kind === 'wheat') {
         for (let x = f.x0 + 1.5; x < f.x1 - 1.5; x += 1.15 / Math.sqrt(qf)) for (let z = f.z0 + 1.5; z < f.z1 - 1.5; z += 1.15 / Math.sqrt(qf)) {
           const jx = x + (r() - 0.5) * 0.8, jz = z + (r() - 0.5) * 0.8, s = 0.8 + r() * 0.4;
-          wheatItems.push({ m: M(jx, H(jx, jz) - 0.03, jz, r() * 6.28, s * 1.3, s, s * 1.3), c: new THREE.Color().setHSL(0.11, 0.55, 0.62 + r() * 0.12) });
+          wheatItems.push({ m: M(jx, surfaceHeight(jx, jz) - 0.04, jz, r() * 6.28, s * 1.3, s, s * 1.3), c: new THREE.Color().setHSL(0.11, 0.55, 0.62 + r() * 0.12) });
         }
       } else {   // pasture: round bales + a tractor
         for (let i = 0; i < 14; i++) {
@@ -262,16 +265,28 @@ export class Countryside {
     this.#cells(tractors.map((t) => ({ m: M(t.x, H(t.x, t.z) - 0.05, t.z, t.ry) })), tg, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.75, metalness: 0.3 }), 'Tractor', { cast: this.shadows });
     for (const t of tractors) this.#collider(t.x + Math.cos(t.ry) * 0.4, H(t.x, t.z) + 0.9, t.z - Math.sin(t.ry) * 0.4, 3.6, 1.8, 2.1, t.ry);
     // wildflowers on the verges and meadows (not in the fields, the woods or on the road)
-    const flower = painted([[new THREE.PlaneGeometry(0.35, 0.4).translate(0, 0.2, 0), C3(0xffffff)], [new THREE.PlaneGeometry(0.35, 0.4).translate(0, 0.2, 0).rotateY(Math.PI / 2), C3(0xffffff)]]);
+    // v2.5c: these were two crossed 0.35 × 0.4 m cards, untextured and painted one flat colour per instance – from more than
+    // a few metres away each read as a stray floating red / violet / blue / white rectangle on the meadow slopes (they were
+    // also set on the analytic height, up to 0.2 m above the drawn triangles). Now: green stems, a leaf, and three small
+    // tinted heads (≈ 7 cm), only the heads take the instance colour; the stems start 6 cm below the drawn ground.
+    const STEM = C3(0x7f8f4c), TUFT = [[0, 0], [0.09, 0.05], [-0.07, 0.07]];
+    const flowerStem = painted([   // own mesh, NOT instance-tinted (one InstancedMesh colour multiplies every vertex)
+      ...TUFT.map(([ox, oz], i) => [new THREE.CylinderGeometry(0.006, 0.009, 0.36 + i * 0.07, 3).translate(ox, (0.36 + i * 0.07) / 2 - 0.06, oz), STEM]),
+      [new THREE.PlaneGeometry(0.05, 0.16).rotateZ(0.5).translate(0.03, 0.04, 0.01), STEM],
+    ]);
+    const flower = painted(TUFT.map(([ox, oz], i) => [new THREE.IcosahedronGeometry(0.035 + (i === 0 ? 0.012 : 0), 0).scale(1, 0.6, 1).translate(ox, 0.3 + i * 0.07, oz), C3(0xffffff)]));
     const hues = [0.0, 0.13, 0.78, 0.6, 0.15], flowers = [];
     for (let i = 0; i < 1400 * qf; i++) {
       const x = CITY.COUNTRY.x0 + 10 + r() * (CITY.COUNTRY.x1 - CITY.COUNTRY.x0 - 20), z = 258 + r() * (CITY.WOODS.z0 - 262);
       if (CITY.highwayDist(x, z) < CITY.HIGHWAY.half + 1 || CITY.FIELDS.some((f) => x > f.x0 - 1 && x < f.x1 + 1 && z > f.z0 - 1 && z < f.z1 + 1)) continue;
       if (fbm2D(x * 0.03, z * 0.03, 2, 77) < 0.48) continue;   // patches
-      const s = 0.6 + r() * 0.6, h = hues[Math.floor(r() * hues.length)];
-      flowers.push({ m: M(x, H(x, z) - 0.02, z, r() * 6.28, s, s, s), c: new THREE.Color().setHSL(h, h === 0.13 ? 0.1 : 0.75, h === 0.13 ? 0.95 : 0.55) });
+      if (heroKeepOut(x, z, 1) || campKeepOut(x, z, 1)) continue;   // v2.5f: The Rusty Anchor · v2.5g: faction camps
+      const s = 0.75 + r() * 0.5, h = hues[Math.floor(r() * hues.length)];
+      flowers.push({ m: M(x, surfaceHeight(x, z), z, r() * 6.28, s, s, s), c: new THREE.Color().setHSL(h, h === 0.13 ? 0.1 : 0.55, h === 0.13 ? 0.95 : 0.62) });
     }
-    this.#cells(flowers, flower, new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.8 }), 'Wildflowers', { crop: true });
+    const fMat = new THREE.MeshStandardMaterial({ vertexColors: true, side: THREE.DoubleSide, roughness: 0.8 });
+    this.#cells(flowers.map((f) => ({ m: f.m })), flowerStem, fMat, 'WildflowerStems', { crop: true });
+    this.#cells(flowers, flower, fMat, 'Wildflowers', { crop: true });
   }
 
   // ------------------------------------------------------------------------ deep woods

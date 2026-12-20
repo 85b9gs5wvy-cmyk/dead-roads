@@ -46,6 +46,17 @@ export function highwayX(z) {
 export function inCountry(x, z, pad = 0) { const W = WORLD_BOUNDS; return x > W.x0 - pad && x < W.x1 + pad && z > W.z0 - pad && z < W.z1 + pad; }
 export function inNorthCountry(x, z, pad = 0) { return x > COUNTRY.x0 - pad && x < COUNTRY.x1 + pad && z > COUNTRY.z0 - pad && z < COUNTRY.z1 + pad; }
 export function highwayDist(x, z) { return Math.abs(x - highwayX(z)); }
+/** v2.5e Step 3: the Route 9 utility poles (Countryside draws them, the county grid feeds them) – every 38 m on the east
+ *  verge. { i, x, z, ry, top: [x, y-less height 8.65] } – y comes from the caller's heightAt. */
+export function route9PoleSpots() {
+  const H = HIGHWAY, out = [];
+  const tangent = (z) => { const d = highwayX(z + 0.5) - highwayX(z - 0.5), l = Math.hypot(d, 1); return [d / l, 1 / l]; };
+  for (let z = H.z0 + 14, i = 0; z < H.z1 - 10; z += 38, i++) {
+    const [tx, tz] = tangent(z), o = H.half + H.shoulder + 2.6;
+    out.push({ i, x: highwayX(z) + tz * o, z: z - tx * o, ry: Math.atan2(tx, tz) + Math.PI / 2 });
+  }
+  return out;
+}
 /** v1.7 farmland & farm (world rects / spots, shared by Environment, the countryside props, the map and loot) */
 export const FIELDS = [
   { kind: 'corn', name: 'Corn field', x0: -112, x1: -40, z0: 290, z1: 352 },

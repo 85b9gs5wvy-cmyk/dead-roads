@@ -17,8 +17,17 @@
 //
 // Models: see tools/build_models_v12.py (Shell_NoCol / Interior_NoCol / Col_* / Door_Hinge / Loot_* / LightAnchor).
 import * as THREE from 'three';
+import * as CITY from './CityLayout.js';   // v2.5c: sealed-building feedback
 
 /** Per-model data in building-local coordinates (front = +Z). Must match tools/build_models_v12.py. */
+/** v2.5c: the door's collider in hinge space – the leaf's REAL extents (it was assumed to start at x=0 and be 7 cm thick;
+ *  the safehouse / apartment leaves run x −0.02…0.96 and are up to 19 cm deep), never thinner than 7 cm */
+function DOORBOX(box, w, h) {
+  if (box.isEmpty()) return new THREE.Box3(new THREE.Vector3(0, 0, -0.035), new THREE.Vector3(w || 0.96, h || 2.1, 0.035));
+  const zc = (box.min.z + box.max.z) / 2, zh = Math.max(0.035, (box.max.z - box.min.z) / 2);
+  return new THREE.Box3(new THREE.Vector3(Math.min(0, box.min.x), Math.max(0, box.min.y), zc - zh), new THREE.Vector3(box.max.x, box.max.y, zc + zh));
+}
+
 export const INTERIOR_SPECS = {
   safehouse: {
     name: 'Safehouse', home: true,
@@ -442,9 +451,11 @@ export class InteriorSystem extends EventTarget {
       id: idx ? `${b.id}#${idx + 1}` : b.id, label: spec.label ? `${b.name} ${spec.label}` : b.name, b, hinge, leaf, meshes, angle: 0, target: 0, speed: 3.0, hp: spec.hp, maxHp: spec.hp, jamT: 0, quietT: 0,
       npcOpened: false, npcT: 0, bangers: 0, bangTold: -1e9, warned: false,
       c: { x: spec.c[0], z: spec.c[1] }, n: { x: spec.n[0], z: spec.n[1] }, half: spec.w / 2,
-      col: { box: new THREE.Box3(new THREE.Vector3(0, 0, -0.035), new THREE.Vector3(w, h, 0.035)), matrix: new THREE.Matrix4(), inverse: new THREE.Matrix4(), top: 0, bottom: 0, cx: 0, cz: 0, reach: w + 0.6, tag: b.id },
+      col: { box: DOORBOX(box, w, h), matrix: new THREE.Matrix4(), inverse: new THREE.Matrix4(), top: 0, bottom: 0, cx: 0, cz: 0, reach: w + 0.6, tag: b.id },
     };
-    for (const m of meshes) m.userData.doorId = this.doors.length;
+    // v2.5c: the leaf meshes point at the door OBJECT. They held an index into this.doors, which went stale as soon as a
+    // streamed landmark was removed (filter() shifts every later door) – looking at one door then opened another, or none.
+    for (const m of meshes) m.userData.door = d;
     d.world = b.root.localToWorld(new THREE.Vector3(d.c.x, 0, d.c.z));
     this.#syncCollider(d);
     this.controller.colliders.push(d.col);
@@ -786,14 +797,48 @@ export class InteriorSystem extends EventTarget {
 
   #lookDoor() {
     if (!this.doors.length) return null;
-    const meshes = [];
+    const meshes = [], near = [];
     const p = this.controller.position;
-    for (const d of this.doors) if (Math.hypot(d.world.x - p.x, d.world.z - p.z) < 4) meshes.push(...d.meshes);
-    if (!meshes.length) return null;
+    for (const d of this.doors) if (Math.hypot(d.world.x - p.x, d.world.z - p.z) < 4) { meshes.push(...d.meshes); near.push(d); }
+    if (!near.length) return null;
     this.camera.getWorldPosition(_v); this.camera.getWorldDirection(_w);
-    this._ray.set(_v, _w); this._ray.far = 2.6;
-    const hit = this._ray.intersectObjects(meshes, false)[0];
-    return hit ? this.doors[hit.object.userData.doorId] : null;
+    this._ray.set(_v, _w); this._ray.far = 3.0;
+    const hit = meshes.length ? this._ray.intersectObjects(meshes, false)[0] : null, hd = hit?.object.userData.door;
+    if (hd && this.doors.includes(hd)) return hd;
+    // v2.5c touch bounds: the leaf is a 7–19 cm slab, and an OPEN door is edge-on to you – a thumb-aimed crosshair
+    // missed it. Fall back to the doorway itself: within 1.9 m of its centre and within ~55° of where you look.
+    const fx = _w.x, fz = _w.z, fl = Math.hypot(fx, fz) || 1;
+    let best = null, bs = Infinity;
+    for (const d of near) {
+      const dx = d.world.x - p.x, dz = d.world.z - p.z, dist = Math.hypot(dx, dz);
+      if (dist > 1.9 || Math.abs((d.world.y ?? p.y) - p.y) > 1.6) continue;
+      const cos = dist < 0.35 ? 1 : (dx * fx + dz * fz) / (dist * fl);
+      if (cos < 0.57) continue;
+      const score = dist * (2 - cos);
+      if (score < bs) { bs = score; best = d; }
+    }
+    return best;
+  }
+
+  /** v2.5c: facing a building that cannot be entered (boarded up) – once per building a minute, after 0.6 s */
+  #sealedHint(dt, p) {
+    this._sealT = (this._sealT ?? 0) - dt; if (this._sealT > 0) return;
+    this._sealT = 0.2;
+    this.camera.getWorldDirection(_w); const l = Math.hypot(_w.x, _w.z) || 1;
+    const x = p.x + (_w.x / l) * 1.1, z = p.z + (_w.z / l) * 1.1;
+    let key = null;
+    if (CITY.insideBuilding(x, z, 0.2)) key = `s${Math.round(x / 8)},${Math.round(z / 8)}`;
+    else { const L = this._lots ??= CITY.districtLots(); const hit = L.find((q) => CITY.inLot(q, x, z, 0.2)); if (hit && !hit.enter) key = `l${hit.x | 0},${hit.z | 0}`; }
+    // never about a building you CAN enter (its door may be round the far side, or not streamed in yet)
+    if (key && (this.buildings.some((b) => Math.hypot(b.root.position.x - x, b.root.position.z - z) < 22) || Object.values(CITY.ENTERABLE ?? {}).some((E) => Math.hypot(E.x - x, E.z - z) < 22))) key = null;
+    if (!key || this.insideWhich(new THREE.Vector3(x, p.y, z)) || this.doors.some((d) => Math.hypot(d.world.x - p.x, d.world.z - p.z) < 6)) { this._sealKey = null; this._sealAcc = 0; return; }
+    if (key !== this._sealKey) { this._sealKey = key; this._sealAcc = 0; return; }
+    this._sealAcc += 0.2;
+    this._sealTold ??= new Map();
+    if (this._sealAcc >= 0.6 && performance.now() - (this._sealTold.get(key) ?? -1e9) > 60000 && performance.now() - (this._sealAny ?? -1e9) > 8000) {
+      this._sealTold.set(key, performance.now()); this._sealAny = performance.now();
+      this.hud.toast('Boarded up from inside — no way in here. Buildings you can enter have a door you can open (pinned on the map).');
+    }
   }
 
   // ======================================================================== frame
@@ -827,7 +872,10 @@ export class InteriorSystem extends EventTarget {
         const fix = d.b.spec.home ? this.reinforceInfo?.(d) : null;   // v1.6: { text } – Shift+E reinforces / repairs
         const shift = this.controller.keys.has('ShiftLeft') || this.controller.keys.has('ShiftRight');
         const armor = d.armor ? ` · reinforced ${['', 'I', 'II', 'III'][d.armor]}` : '';
-        if (d.jamT > 0) this.hud.prompt(`${d.label} door — smashed open`, `Jammed: you can shut it again in ${Math.ceil(d.jamT)} s`, null);
+        if (d.jamT > 0) {   // v2.5c: barred feedback – a press (or a tap on touch, where Use shows) explains why nothing moves
+          this.hud.prompt(`${d.label} door — smashed open`, `Jammed: you can shut it again in ${Math.ceil(d.jamT)} s`, this.touch ? 'interact' : null);
+          if (pressed) this.hud.toast(`The ${d.label.toLowerCase()} door is off its hinges — ${Math.ceil(d.jamT)} s before it will shut`);
+        }
         else if (fix && pressed && shift) { this.onReinforce?.(d); }
         else {
           this.hud.prompt(`<kbd>E</kbd> — ${open ? 'close' : 'open'} door`, `${d.label}${armor}${cond}${fix ? ` · <kbd>Shift</kbd>+<kbd>E</kbd> ${fix.text}` : ''}`, fix ? 'reinforce' : 'interact');
@@ -840,6 +888,7 @@ export class InteriorSystem extends EventTarget {
           }
         }
       }
+      else if (!this.insideWhich(p)) this.#sealedHint(dt, p);
     } else this._ePrev = this.controller.keys.has('KeyE');
 
     // indoor state (player)

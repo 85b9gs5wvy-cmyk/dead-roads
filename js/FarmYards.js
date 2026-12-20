@@ -19,9 +19,14 @@
 // cloned per site). v2.5b: the trough is the Dead Harvest barn-yard water trough (staging/dead-harvest, baked to
 // models/water_trough.glb). Still missing (flagged, not invented): a silo – no source in Dead Roads or Dead Harvest –
 // so that slot stays empty and no request is made. Fences and hay stay procedural (as everywhere else in the county).
+//
+// v2.5c Step 2 – homePlot(anchor, tier): the safehouse's garden plots (BaseUpgrades YARD.plots). The spot is picked once,
+// at the tier-3 footprint (11 × 9 m), with the same #pick / #free rules as the farm yards, outside the walled yard, so the
+// beds never move as the plot grows: tier 1 = 8 beds, 2 = 20, 3 = 30 + the water trough (models/water_trough.glb) and a
+// reserved silo slot (FARM_ASSETS.silo is still null – flagged, nothing is requested).
 import * as THREE from 'three';
 import * as CITY from './CityLayout.js';
-import { clearOfRoads } from './Environment.js';
+import { clearOfRoads, offRoads } from './Environment.js';
 import { packInstances, cullInstanced } from './Culling.js';
 
 export const FARM_ASSETS = {
@@ -76,7 +81,7 @@ export class FarmYards {
     const allL = CITY.OUTER_LANDMARKS;
     for (let a = -0.5; a <= 0.5001; a += 0.25) for (let b = -0.5; b <= 0.5001; b += 0.25) {
       const lx = a * w, lz = b * d, x = cx + lx * c + lz * s, z = cz - lx * s + lz * c;
-      if (!clearOfRoads(x, z, 2.5)) return false;
+      if (!(site.home ? offRoads(x, z, 2.5) : clearOfRoads(x, z, 2.5))) return false;   // v2.5c: the home plot may sit in the safehouse's cleared ring
       if (blds.some((B) => this.#inBody(B, x, z, 3))) return false;
       if (allL.some((B) => Math.abs(B.x - x) < 40 && Math.abs(B.z - z) < 40 && this.#inBody(B, x, z, 2))) return false;
       if (CITY.FIELDS.some((f) => x > f.x0 - 2 && x < f.x1 + 2 && z > f.z0 - 2 && z < f.z1 + 2)) return false;
@@ -232,8 +237,51 @@ export class FarmYards {
     }
   }
 
+  // ------------------------------------------------------------------------------------------------ v2.5c: home plots
+  /** anchor: { x, z, ry, body: [local boxes] } – the walled safehouse yard. Returns the plot spot (or null when none fits). */
+  homePlot(anchor, tier) {
+    if (this._plot === undefined) {
+      const site = { id: 'home', home: true, house: anchor, cx: anchor.x, cz: anchor.z, avoid: this.plotAvoid ?? [] };
+      this._plot = this.#pick(site, anchor, 11, 9, 0.7, { reach: 10, prefer: [0, -22] });
+      if (this._plot) this.slots.push({ site: 'home', kind: 'silo', ...this.#plotLocal(4.4, 6.4) });   // reserved, see FARM_ASSETS.silo
+    }
+    const at = this._plot; if (!at) return null;
+    if (this.plotGroup) { this.scene.remove(this.plotGroup); this.plotGroup.traverse((o) => { if (o.isInstancedMesh) o.dispose?.(); }); this.plotGroup = null; }
+    tier = Math.max(0, Math.min(3, tier | 0)); this.plotTier = tier;
+    if (!tier) return at;
+    const [rows, cols] = [[0, 0], [2, 4], [4, 5], [6, 5]][tier];
+    const soil = [], crop = [];
+    const c = Math.cos(at.ry), s = Math.sin(at.ry), P = (lx, lz) => ({ x: at.x + lx * c + lz * s, z: at.z - lx * s + lz * c });
+    for (let r = 0; r < rows; r++) for (let k = 0; k < cols; k++) {
+      const lz = -3.75 + r * 1.5, lx = -3.8 + k * 1.9 + (cols === 4 ? 0.95 : 0), p = P(lx, lz), y = this.#low(p.x, p.z, 0.5);
+      soil.push(new THREE.Matrix4().compose(new THREE.Vector3(p.x, y, p.z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), at.ry), new THREE.Vector3(1.7, 1, 1)));
+      for (const o of [-0.5, 0.1, 0.6]) {
+        const q = P(lx + o, lz + ((k + r) % 2 ? 0.08 : -0.08));
+        crop.push(new THREE.Matrix4().compose(new THREE.Vector3(q.x, this.#low(q.x, q.z, 0.15) + 0.12, q.z), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), (k * 1.3 + r) % 6.28), new THREE.Vector3(1, 0.8 + ((k * 7 + r * 3) % 5) * 0.08, 1)));
+      }
+    }
+    const g = new THREE.Group(); g.name = 'HomePlot_NoCol';
+    for (const [kind, list] of [['soil', soil], ['crop', crop]]) {
+      const [geo, mat] = this.kit[kind], im = new THREE.InstancedMesh(geo, mat, list.length);
+      list.forEach((m, i) => im.setMatrixAt(i, m)); im.instanceMatrix.needsUpdate = true; im.computeBoundingSphere?.();
+      im.castShadow = false; im.receiveShadow = true; im.name = `HomePlot_${kind}_NoCol`; g.add(im);
+    }
+    this.scene.add(g); this.plotGroup = g;
+    if (tier >= 3 && !this.plotTrough && FARM_ASSETS.trough && this.loader) {   // irrigated: the Dead Harvest trough at the head of the rows
+      const t = this.#plotLocal(0, 5.6);
+      this.plotTrough = 'loading';
+      this.loader.load(FARM_ASSETS.trough).then((inst) => {
+        const o = inst.scene.clone(true); o.position.set(t.x, this.#low(t.x, t.z, 1.4), t.z); o.rotation.y = t.ry; o.name = 'FarmYard_trough_home';
+        this.scene.add(o); o.updateMatrixWorld(true); this.addCollider?.(o, 'farmyard:trough:home'); this.extras.push(o); this.plotTrough = o;
+      }).catch((e) => { this.plotTrough = null; console.warn('FarmYards: home trough failed to load', e); });
+    }
+    return at;
+  }
+  #plotLocal(lx, lz) { const at = this._plot, c = Math.cos(at.ry), s = Math.sin(at.ry); return { x: at.x + lx * c + lz * s, z: at.z - lx * s + lz * c, ry: at.ry }; }
+
   cull(px, pz, view) {
     const far = Math.min(view, 240);
+    if (this.plotGroup && this._plot) { const v = Math.hypot(this._plot.x - px, this._plot.z - pz) <= far; if (this.plotGroup.visible !== v) this.plotGroup.visible = v; }   // v2.5c
     for (const im of this.meshes) cullInstanced(im, px, pz, far);
     for (const o of this.extras) { const v = Math.hypot(o.position.x - px, o.position.z - pz) <= far; if (o.visible !== v) o.visible = v; }   // v2.5b: slot models, same rule
   }

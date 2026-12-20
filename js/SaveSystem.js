@@ -14,6 +14,9 @@
 // `fleet: [cruiser, …]` (position, fuel, condition, trunk, siren 0/1) and `active` (index of the vehicle you drove last).
 // v1.6: `fort` – door tier, windows [[tier, hp]×8], spike barricades [[tier, hp]×10], watchtower 0/1 + guard id;
 // `bosses` – { list: [{ id, dead 0/1, loot 0/1 (stash taken), x, z }] }. Numbers and strings only (no object references).
+// v2.5c Step 2: `upgrades` – the yard & plot tiers { v: 1, t: { walls, gate, barricades, plots, bench }, m: { recipe: batches } },
+// only the non-zero entries, and the whole key omitted until something is built; `outposts[i].u` – an outpost's utility
+// tier, only when > 0. Crafted ammo is plain `resources.ammo`. A save from before Step 2 has neither and loads as tier 0.
 
 const KEY = 'deadroads.save.v1';
 export const WORLD = 'city-1';   // v1.1: positions in saves made before the city overhaul are re-checked on load
@@ -56,6 +59,7 @@ export class SaveManager {
           health: s.health, stamina: s.stamina, trauma: s.trauma, fatigue: s.fatigue, status: s.status, kills: s.kills, diedDay: s.diedDay })),
       },
       base: { ...base.levels },
+      upgrades: base.yard?.serialize?.() ?? undefined,  // v2.5c Step 2: delta – absent while nothing is built
       crates: scavenge.serialize(),
       vehicle: vehicle?.serialize() ?? null,
       outposts: outposts.map((o) => o.serialize()),
@@ -69,6 +73,8 @@ export class SaveManager {
       waypoint: this.map?.serialize() ?? null,
       mapLore: this.map?.loreState?.() ?? undefined,   // v2.5: found lore pins + layer switch (omitted when untouched)
       grid: this.grid?.serialize?.() ?? undefined,      // v2.5b: county grid – delta-only (omitted while the county is pristine)
+      sq: this.sideQuests?.serialize?.() ?? undefined,  // v2.5f: weapon side quests – Dead Harvest shape, omitted until one is touched
+      fx: this.factions?.serialize?.() ?? undefined,   // v2.5g: Black Pine factions + nemeses (+ camp flags), omitted until something happens
       radio: this.radio?.serialize() ?? null,
       // Phase 7 – plain values only
       inventory: { ...(game.inventory ?? {}) },
@@ -133,6 +139,7 @@ export class SaveManager {
     game.setRucksack(d.rucksack ?? null);
     game.weaponDurability = d.durability ?? 100;
     Object.assign(base.levels, d.base ?? {});
+    base.yard?.restore?.(d.upgrades);   // v2.5c Step 2: missing (older saves) → every tier 0; main.js applyYard() builds the rest
     if (d.homeBase && d.homeBase !== base.homeId && base.sites?.[d.homeBase]) base.relocate(d.homeBase, { free: true });   // v1.7
     dayNight.day = d.day ?? 1; dayNight.hour = d.hour ?? 16.5; game.day = dayNight.day; dayNight.apply();
     scavenge.restore(d.crates ?? []);
@@ -148,6 +155,8 @@ export class SaveManager {
     this.map?.restore(d.waypoint);
     this.map?.restoreLore?.(d.mapLore);     // v2.5: old saves have none – nothing changes
     this.grid?.restore?.(d.grid);           // v2.5b: old saves have none – the grid starts down, as in a new game
+    this.sideQuests?.restore?.(d.sq);       // v2.5f: missing → every side quest available (Dead Harvest sqLoad migration)
+    this.factions?.restore?.(d.fx);         // v2.5g: missing → base standings, a fresh roster of captains (Black Pine fxLoad)
     this.radio?.restore(d.radio);
     this.fort?.restore(d.fort);             // v1.6: door armour first, so the saved door hp fits the reinforced maximum
     this.bosses?.restore(d.bosses);

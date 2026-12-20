@@ -203,13 +203,23 @@ body.touch .p6-sub { -webkit-line-clamp: 3; }
 body.touch .p4-veh { top: 6px; left: 50%; right: auto; bottom: auto; transform: translateX(-50%); width: auto; padding: 4px 10px; gap: 4px 12px;
   grid-template-columns: auto auto auto; grid-auto-flow: column; grid-template-rows: auto auto; align-items: center; border-left-width: 2px; }
 body.touch .p4-veh .spd { grid-row: 1 / 3; font-size: 22px; } body.touch .p4-veh .spd small { font-size: 9px; margin-left: 3px; letter-spacing: .1em; }
-body.touch .p4-veh .row { grid-template-columns: 30px 44px 32px; gap: 4px; font-size: 9px; letter-spacing: .08em; white-space: nowrap; }
+body.touch .p4-veh .row { grid-template-columns: max-content 44px max-content; gap: 5px; font-size: 9px; letter-spacing: .06em; white-space: nowrap; overflow: visible; }   /* v2.5c: labels size to their text (SF caps clipped in a 30 px column) */
 body.touch .p4-veh.tight .row:not(.fuel):not(.cond) { display: none; }   /* narrowest phones: speed, fuel, body only */
 body.touch .p3-clock.tight .ph { display: block; font-size: 9px; text-align: center; margin-top: 1px; }
 body.touch .p3-clock.tight { line-height: 1.1; }
 body.touch .p4-veh .row b { font-size: 10px; min-width: 32px; }
 body.touch .p4-veh .row:not(.fuel):not(.cond) { grid-template-columns: auto auto; } body.touch .p4-veh .row:not(.fuel):not(.cond) > span:first-child { display: none; }
 .p4-veh .row b { min-width: 36px; white-space: nowrap; }
+/* v2.5c: the noise meter sat 34 px under the crosshair – on a phone that is the prompt's row (40 px), so the orange bars
+   flared in the middle of "Use — Talk to …"; while driving it lit up constantly in the windscreen. Now: beside the reticle
+   on foot (touch), and down by the bottom edge while driving (any device). */
+body.touch .p2-noise { left: calc(50% + 24px); top: calc(50% - 9px); transform: none; }
+body.touch .p2-noise span { font-size: 8px; letter-spacing: .18em; margin-left: 4px; }
+body.driving .p2-noise { left: 50%; top: auto; bottom: 14px; transform: translateX(-50%); }
+body.driving .p2-noise:not(.loud) { filter: saturate(.6); }
+/* v2.5c: SAVED sat at right 18 / top 32 – under the touch menu button. On touch #layout() puts it below the minimap. */
+.p4-saved { white-space: nowrap; pointer-events: none; }
+body.touch .p4-saved { top: 140px; right: 3%; padding: 2px 7px; border-radius: 3px; background: rgba(14,12,10,.55); color: rgba(233,225,210,.8); letter-spacing: .22em; font-size: 9px; }
 `;
 
 const ICONS = {
@@ -509,6 +519,8 @@ export class HUD {
         ${fortHtml}
         ${questHtml}
         ${homeHtml}
+        ${this.#yardHtml(m.yard)}
+        ${this.#ammoHtml(m.ammo)}
         ${m.crafts ? `<h4>Workshop · crafting</h4>${Object.entries(m.crafts).map(([id, c]) => { const ok = m.canCraft(id), cost = m.craftCost(id), have = m.inventory?.[id] ?? 0;
           return `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">${c.name}</div><div class="tr">Carrying ${have}</div></div>
           <button class="p3-btn" data-craft="${id}" ${ok.ok ? '' : 'disabled'} title="${ok.why ?? ''}">Craft · ${Object.entries(cost).map(([k, n]) => `${n} ${k === 'materials' ? 'mats' : k}`).join(' + ')}</button></div>
@@ -525,12 +537,64 @@ export class HUD {
     this.menuEl.querySelectorAll('[data-quest]').forEach((b) => b.addEventListener('click', () => h.onQuest?.(b.dataset.quest)));   // v1.8
     this.menuEl.querySelectorAll('[data-home]').forEach((b) => b.addEventListener('click', () => h.onHome?.(b.dataset.home)));   // v1.7
     this.menuEl.querySelectorAll('[data-fort]').forEach((b) => b.addEventListener('click', () => h.onFort?.(b.dataset.fort)));   // v1.6
+    this.menuEl.querySelectorAll('[data-yard]').forEach((b) => b.addEventListener('click', () => h.onYard?.(b.dataset.yard)));   // v2.5c
+    this.menuEl.querySelectorAll('[data-ammo]').forEach((b) => b.addEventListener('click', () => h.onAmmo?.(b.dataset.ammo)));   // v2.5c
     this.menuEl.querySelectorAll('[data-enlist]').forEach((b) => b.addEventListener('click', () => h.onEnlist?.(+b.dataset.enlist)));
     this.menuEl.querySelectorAll('[data-dismiss]').forEach((b) => b.addEventListener('click', () => h.onDismiss?.()));
     this.menuEl.querySelector('[data-close]').addEventListener('click', () => h.onClose());
   }
 
   hideBaseMenu() { this.menuEl.classList.remove('show'); }
+
+  // ---- v2.5c Step 2: yard & plot upgrades, ammo crafting, the outpost panel ------------------------------------------------
+  #tierCard(name, tierName, t, btn, now, next, warn) {
+    return `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">${name}</div><div class="tr">${tierName} · tier ${t}/3</div></div>${btn}</div>
+      <div class="pips">${[1, 2, 3].map((k) => `<i class="${k <= t ? 'on' : ''}"></i>`).join('')}</div>
+      <div class="td">${now}</div>${next ? `<div class="td">Next: ${next}</div>` : ''}${warn ? `<div class="td"><span class="warn">${warn}</span></div>` : ''}</div>`;
+  }
+  #yardHtml(Y) {
+    if (!Y) return '';
+    const cards = Y.ids.map((id) => {
+      const D = Y.defs[id], t = Y.tiers[id] ?? 0, c = Y.check(id);
+      const btn = t >= 3 ? '<span class="tr">Maxed</span>' : `<button class="p3-btn" data-yard="${id}" ${c.ok ? '' : 'disabled'} title="${c.why ?? ''}">${D.tiers[t + 1]} · ${D.costs[t]} mats</button>`;
+      const need = t < 3 ? ` · needs ${D.crew[t]} at home${D.workshop?.[t] ? `, Workshop ${D.workshop[t]}` : ''}` : '';
+      return this.#tierCard(D.name, D.tiers[t], t, btn, D.desc[t], t < 3 ? D.desc[t + 1] + need : '', c.ok || c.maxed ? '' : c.why);
+    }).join('');
+    const d = Y.dawn ?? {};
+    return `<h4>Yard &amp; plots</h4>${cards}
+      <div class="p3-note">Walls, gate, barricades and garden plots are built at the Highway 12 safehouse${Y.atSafehouse ? '' : ' — <span class="warn">you are away from it</span>'}; the reloading bench goes wherever home is.
+      At home now: ${Y.crew} (${(Y.crewNames ?? []).join(', ') || 'nobody'}). Each dawn: garden +${d.plots ?? 0} Food${d.outpostFood ? `, outposts +${d.outpostFood} Food` : ''}${d.outpostMaterials ? `, +${d.outpostMaterials} Materials` : ''}.</div>`;
+  }
+  #ammoHtml(A) {
+    if (!A) return '';
+    const b = A.bench;
+    const head = b.tier > 0 ? `${b.where ?? 'Bench'} · bench tier ${b.tier}${b.tier >= 3 ? ' (+25 %)' : ''}` : 'No bench here — build a reloading bench at home or a workbench at an outpost';
+    const cards = A.recipes.map((r) => {
+      const cost = Object.entries(r.cost).map(([k, n]) => `${n} ${k === 'materials' ? 'mats' : k}`).join(' + ');
+      return `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">${r.name}</div><div class="tr">${r.rounds} rds → +${r.ammo} Ammo</div></div>
+        <button class="p3-btn" data-ammo="${r.id}" ${r.check.ok ? '' : 'disabled'} title="${r.check.why ?? ''}">Craft · ${cost}</button></div>
+        <div class="td">For: ${r.for} · ${r.perRound} Ammo a round · bench tier ${r.bench}+${r.check.ok ? '' : ` · <span class="warn">${r.check.why}</span>`}</div></div>`;
+    }).join('');
+    return `<h4>Ammo crafting <small>${head}</small></h4>
+      <div class="p3-stock"><div>Ammo<b>${A.infinite ? '∞' : A.ammo}</b></div></div>${cards}
+      <div class="p3-note">Every gun draws from the one Ammo stockpile at its own rate per round — a batch adds exactly what firing those rounds costs.</div>`;
+  }
+  /** v2.5c: E at a claimed outpost – its utility upgrade and, from tier 2, the workbench */
+  showOutpostMenu(m, h) {
+    const U = m.U, t = m.tier, c = m.check;
+    const btn = t >= 3 ? '<span class="tr">Maxed</span>' : `<button class="p3-btn" data-util ${c.ok ? '' : 'disabled'} title="${c.why ?? ''}">${U.tiers[t + 1]} · ${U.costs[t]} mats</button>`;
+    this.menuEl.innerHTML = `<div class="p3-panel">
+      <h2>${m.name} <small>Outpost · ${U.tiers[t]}</small></h2>
+      <div><h4>Utility</h4>${this.#tierCard(U.name, U.tiers[t], t, btn, U.desc[t], t < 3 ? `${U.desc[t + 1]} · needs ${U.crew[t]} at home` : '', c.ok || c.maxed ? '' : c.why)}
+        <div class="p3-stock"><div>Materials<b>${m.materials}</b></div><div>At home<b>${m.crew}</b></div></div></div>
+      <div>${t >= 2 ? this.#ammoHtml(m.ammo) : '<h4>Workbench</h4><div class="p3-note">Upgrade this outpost to the Workbench tier to craft ammo here.</div>'}</div>
+      <div class="p3-foot"><span>Paid from the community stockpile. The workbench works while you stand at this outpost.</span><button class="p3-btn" data-close>Back</button></div>
+    </div>`;
+    this.menuEl.classList.add('show');
+    this.menuEl.querySelector('[data-util]')?.addEventListener('click', () => h.onUtility?.());
+    this.menuEl.querySelectorAll('[data-ammo]').forEach((b) => b.addEventListener('click', () => h.onAmmo?.(b.dataset.ammo)));
+    this.menuEl.querySelector('[data-close]').addEventListener('click', () => h.onClose());
+  }
 
   /** Permadeath screen. survivors = the ones still alive (pick one), or [] for game over. */
   showKIA(dead, { day, survivors = [], onPick, onRestart }) {
@@ -646,6 +710,12 @@ export class HUD {
     const leftAt = (top, bottom) => Math.max(14, ...lefts.filter((r) => r.top < bottom && r.bottom > top).map((r) => r.right + 10));
     // ---------- right boundary of the centre column
     const mini = R($('.p6-mini')), dev = R($('#devbtn'));
+    // v2.5c: SAVED goes under the minimap (or under the top-right buttons when the minimap is off) – never on a button
+    if (touch && this.el.saved) {
+      const btm = Math.max(mini?.bottom ?? 0, ...['.pause', '.map', '.menu'].map((k) => R($(`#touchui ${k}`))?.bottom ?? 0), dev?.bottom ?? 0);
+      const right = mini ? W - mini.right : 14;
+      this.el.saved.style.top = `${Math.round((btm || 60) + gap)}px`; this.el.saved.style.right = `${Math.round(Math.max(8, right))}px`;
+    }
     const tops = touch ? ['.pause', '.map', '.menu'].map((k) => R($(`#touchui ${k}`))).filter(Boolean) : [];
     const topBandR = Math.min(W - 14, ...tops.map((r) => r.left), ...(dev && dev.top < 70 ? [dev.left] : []), ...(mini && mini.top < 70 ? [mini.left] : [])) - 8;
     const lowR = Math.min(W - 14, mini ? mini.left : W, dev && dev.top >= 70 ? dev.left : W) - 8;

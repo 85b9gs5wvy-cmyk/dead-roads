@@ -38,11 +38,12 @@ export class BossSystem extends EventTarget {
     Object.assign(this, o);
     this.bosses = [];                    // { id, z, dead, loot: 0|1, pos }
     this.saved = null;
+    this.nemesis = null;                 // v2.5g FactionSystem: Juggernauts that kill you become named nemeses (persisted there)
     this._roarT = 0; this._toldT = -1e9; this._ePrev = false;
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
     this.bar = document.createElement('div'); this.bar.id = 'bossbar';
     this.bar.innerHTML = '<span>The Juggernaut</span><div class="bar"><i></i></div>';
-    document.body.appendChild(this.bar); this.barFill = this.bar.querySelector('i');
+    document.body.appendChild(this.bar); this.barFill = this.bar.querySelector('i'); this.barName = this.bar.querySelector('span');
     const Z = this.zombies;
     Z.onHeavyStep = (z) => {
       const d = Math.hypot(z.pos.x - this.controller.position.x, z.pos.z - this.controller.position.z);
@@ -74,6 +75,7 @@ export class BossSystem extends EventTarget {
         const z = await this.zombies.addSpecial('juggernaut', at);
         z.bossId = id; z.patrol = r.patrol.map(([x, zz]) => new THREE.Vector3(x, 0, zz)); z.home.copy(at);
         b.z = z;
+        this.nemesis?.bossSpawned?.(id, z);   // v2.5g: a Juggernaut that killed you keeps its name, rank and stats
       } catch (e) { console.warn('juggernaut.glb missing – no boss', e); }
     }
   }
@@ -99,7 +101,7 @@ export class BossSystem extends EventTarget {
   markers() {
     const out = [];
     for (const b of this.bosses) {
-      if (!b.dead && b.z) out.push({ x: b.z.pos.x, z: b.z.pos.z, name: ROUTES[b.id].name, hunting: b.z.state === 'Chase' || b.z.state === 'Attack' || (b.z.state === 'Investigate' && b.z.rush), dead: false });
+      if (!b.dead && b.z) out.push({ x: b.z.pos.x, z: b.z.pos.z, name: this.nemesis?.bossName?.(b.z) ?? ROUTES[b.id].name, hunting: b.z.state === 'Chase' || b.z.state === 'Attack' || (b.z.state === 'Investigate' && b.z.rush), dead: false });
       else if (b.dead && !b.loot && b.pos) out.push({ x: b.pos.x, z: b.pos.z, name: 'Juggernaut stash', dead: true });
     }
     return out;
@@ -112,7 +114,8 @@ export class BossSystem extends EventTarget {
     const b = this.bosses.find((x) => x.z === z); if (!b || b.dead) return;
     b.dead = true; b.pos = z.pos.clone();
     this.audio?.juggernautRoar?.(0.2, true);
-    this.hud.banner('The Juggernaut is down', ['It was carrying a stash — search its remains (E)', `+${LOOT.ammo} Ammo · +${LOOT.meds} Meds · +${LOOT.materials} Materials`]);
+    const nm = this.nemesis?.bossName?.(z);
+    this.hud.banner(nm ? `${nm.replace(/\s*[★☆]+$/, '')} is down` : 'The Juggernaut is down', ['It was carrying a stash — search its remains (E)', `+${LOOT.ammo} Ammo · +${LOOT.meds} Meds · +${LOOT.materials} Materials`]);
     this.weapon?.addShake(0.8);
     this.dispatchEvent(new CustomEvent('changed'));
     await this.#dropStash(b);
@@ -140,6 +143,7 @@ export class BossSystem extends EventTarget {
       if (awake && d < bd) { bd = d; show = z; }
     }
     this.bar.classList.toggle('show', !!show && !paused);
+    if (show !== this._barZ) { this._barZ = show; if (this.barName) this.barName.textContent = (show && this.nemesis?.bossName?.(show)) || 'The Juggernaut'; }   // v2.5g
     if (show) this.barFill.style.width = `${Math.max(0, (100 * show.hp) / show.cfg.health).toFixed(1)}%`;
     // the stash
     if (paused || driving || !this.controller.enabled || this.game.dead) { this._ePrev = this.controller.keys.has('KeyE'); return; }

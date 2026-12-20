@@ -70,6 +70,7 @@ const NPCS = [
     trades: [{ give: { materials: 8 }, get: { ammo: 24 } }, { give: { molotov: 2 }, get: { ammo: 16 } }], guns: ['sniper', 'magnum', 'marksman', 'minigun'] },
 ];
 const NPC = Object.fromEntries(NPCS.map((n) => [n.id, n]));
+const STARTER = { npc: 'dale', materials: 3, trust: 3 };   // v2.5c: first job – go and meet the mechanic at the Route 9 Garage
 
 // ------------------------------------------------------------------ job sites
 const FETCH = {
@@ -129,6 +130,7 @@ body.dr-panel > :not(#drq):not(canvas):not(script):not(style):not(#rotate-hint):
 #drq .body { overflow: auto; -webkit-overflow-scrolling: touch; padding: 6px 16px 14px; }
 #drq .card { border: 1px solid rgba(233,225,210,.12); background: rgba(233,225,210,.03); padding: 10px 12px; margin: 8px 0; }
 #drq .card .t { font-size: 14px; font-weight: 600; } #drq .card .k { font-size: 9px; letter-spacing: .2em; text-transform: uppercase; color: var(--acc, #c9a25c); }
+#drq .card.starter { border-color: rgba(227,201,140,.55); border-left: 3px solid #e3c98c; background: rgba(227,201,140,.08); }   /* v2.5c: the first job */
 #drq .card p { margin: 5px 0; font-size: 12px; color: rgba(233,225,210,.7); line-height: 1.4; }
 #drq .card .rw { font-size: 11px; color: #9fd9a8; } #drq .card .st { font-size: 11px; color: #ffd98a; } #drq .card .st.ready { color: #78c98a; font-weight: 700; }
 #drq .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
@@ -197,6 +199,7 @@ export class ContractSystem extends EventTarget {
     super();
     Object.assign(this, o);
     this.trust = 0; this.tier = 1; this.n = 0; this.done = 0; this.byNpc = {}; this.bounties = 0;
+    this.starter = 0;             // v2.5c: 0 not seen · 1 tracking Dale · 2 done (new games get the yard board hook)
     this.active = [];             // contracts (plain JSON)
     this.offers = {};             // npc id → [contract templates]
     this.stock = {};              // npc id → { guns: [ids], left: [n per trade] }
@@ -467,12 +470,15 @@ export class ContractSystem extends EventTarget {
       const d = Math.hypot(p.x - B.anchor().x, p.z - B.anchor().z);
       if (!B.obj && !B.tried && d < 70) this.#placeBoard(B);
       if (!B.obj) continue;
-      const near = Math.hypot(p.x - B.stand.x, p.z - B.stand.z);
+      const near = Math.hypot(p.x - B.stand.x, p.z - B.stand.z), lit = this.starter < 2 && B.kind === 'home' && B.usable();
       B.obj.visible = d < 160;
-      if (!driving && !prompted && near < 1.6 && cdl.enabled && !this.game.dead) {
+      // v2.5c starter hook: a lantern swings on your home board until the first job is done, and a new game says so once
+      if (B.lamp) { B.lamp.visible = lit && B.obj.visible; if (lit) B.lamp.material.color.setRGB(2.2 + Math.sin(performance.now() / 260) * 0.8, 1.3, 0.35); }
+      if (lit && !this._hinted && d < 45 && !driving) { this._hintT = (this._hintT ?? 3) - dt; if (this._hintT <= 0) { this._hinted = true; this.hud.toast('\u{1F4CB} Your first job is posted on the Quest Board in the yard', 6); } }
+      if (!driving && !prompted && near < 2.2 && cdl.enabled && !this.game.dead) {   // v2.5c: 2.2 m (was 1.6) – easy to hit on touch
         const use = B.usable();
         this.hud.prompt(use ? '<kbd>E</kbd> — Quest Board' : 'Quest Board',   // touch reads "Use — Quest Board"
-           use ? `${this.active.length}/${MAX_ACTIVE} contracts · ${this.active.filter((c) => c.state === 'ready').length} ready · Arsenal tier ${this.tier}` : B.why(), use ? 'interact' : null);
+           use && this.starter < 2 && B.kind === 'home' ? 'Your first job is posted here' : use ? `${this.active.length}/${MAX_ACTIVE} contracts · ${this.active.filter((c) => c.state === 'ready').length} ready · Arsenal tier ${this.tier}` : B.why(), use ? 'interact' : null);
         prompted = true; if (use && pressed) this.openBoard(B);
       }
     }
@@ -659,11 +665,17 @@ export class ContractSystem extends EventTarget {
    */
   addBoardSite(s) { this.boards.push({ obj: null, tried: false, ...s }); }
   #placeBoard(B) {
-    const A = B.anchor(); if (!A) return;
+    if (!B.anchor()) return;
     if (B.needs && !B.needs()) return;   // the building has not streamed in yet
     B.tried = true;
+    // v2.5c: B.alt = further { anchor(), offsets } tried in order when no primary spot is free (e.g. inside → the yard)
+    for (const S of [{ anchor: B.anchor, offsets: B.offsets }, ...(B.alt ?? [])]) { const A = S.anchor(); if (A && this.#tryBoard(B, A, S.offsets)) return; }
+    // no free spot found yet (furniture / props): try again in a while
+    setTimeout(() => { B.tried = false; }, 6000);
+  }
+  #tryBoard(B, A, offsets) {
     const c = Math.cos(A.yaw), s = Math.sin(A.yaw), W = (lx, lz) => ({ x: A.x + lx * c + lz * s, z: A.z - lx * s + lz * c });
-    const offs = B.offsets ?? [[1.9, 0], [-1.9, 0], [2.6, 0.6], [-2.6, 0.6], [0, 1.8], [1.9, 1.6], [-1.9, 1.6], [3.3, -0.4], [-3.3, -0.4], [0, 2.8], [3.6, 1.6], [-3.6, 1.6]];
+    const offs = offsets ?? [[1.9, 0], [-1.9, 0], [2.6, 0.6], [-2.6, 0.6], [0, 1.8], [1.9, 1.6], [-1.9, 1.6], [3.3, -0.4], [-3.3, -0.4], [0, 2.8], [3.6, 1.6], [-3.6, 1.6]];
     for (const [lx, lz] of offs) {
       const m = W(lx, lz);
       if (this.#nearDoor(m.x, m.z, 2.4)) continue;
@@ -675,10 +687,14 @@ export class ContractSystem extends EventTarget {
       o.traverse?.((q) => { if (q.isMesh) { q.castShadow = true; q.receiveShadow = true; } });
       this.scene.add(o); o.updateMatrixWorld(true); this.addColliders?.(o, `qboard:${B.key}`);
       B.obj = o; B.stand = stand; B.pos = m;
-      return;
+      if (B.kind === 'home') {   // v2.5c: the starter lantern (shown only while the first job is open)
+        const lamp = new THREE.Mesh(new THREE.SphereGeometry(0.09, 10, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 1.3, 0.35) }));
+        lamp.position.set(m.x + Math.sin(A.yaw) * 0.25, y + 2.2, m.z + Math.cos(A.yaw) * 0.25); lamp.name = 'StarterLamp_NoCol'; lamp.visible = false;
+        this.scene.add(lamp); B.lamp = lamp;
+      }
+      return true;
     }
-    // no free spot found yet (furniture / props): try again in a while
-    setTimeout(() => { B.tried = false; }, 6000);
+    return false;
   }
 
   // ================================================================== map / HUD
@@ -709,7 +725,25 @@ export class ContractSystem extends EventTarget {
 
   // ================================================================== panels
   get isOpen() { return !!this.el?.classList.contains('show'); }
-  openNpc(id, tab = 'jobs') { this.view = { type: 'npc', id, tab }; this.#render(); this.#show(); }
+  openNpc(id, tab = 'jobs') {
+    if (this.starter < 2 && id === STARTER.npc) {   // v2.5c: the first job – find Dale – is done the moment you talk to him
+      this.starter = 2; this.game.addResource('materials', STARTER.materials); this.trust += STARTER.trust;
+      if (this.map?.waypoint && Math.hypot(this.map.waypoint.x - (this.stations.find((S) => S.d.id === id)?.pos?.x ?? 1e9), this.map.waypoint.z - (this.stations.find((S) => S.d.id === id)?.pos?.z ?? 1e9)) < 4) this.map.setWaypoint(null, { silent: true });
+      this.hud.toast(`First job done — +${STARTER.materials} Materials, +${STARTER.trust} Trust. Dale has work for you.`, 6);
+      this.dispatchEvent(new CustomEvent('changed'));
+    }
+    this.view = { type: 'npc', id, tab }; this.#render(); this.#show();
+  }
+  /** v2.5c: the starter card on the home board (Active tab) */
+  #starterCard() {
+    if (this.starter >= 2 || this.view?.B?.kind !== 'home') return '';
+    const S = this.stations.find((x) => x.d.id === STARTER.npc), d = NPC[STARTER.npc], p = this.#player;
+    const pos = S ? (S.pos ??= this.#stationSpot(S)) : null, far = pos ? ` · ${Math.round(Math.hypot(pos.x - p.x, pos.z - p.z))} m` : '';
+    return `<div class="card starter"><div class="k" style="color:${d.color}">First job${this.starter === 1 ? ' · tracking' : ''}</div><div class="t">Find ${esc(d.name)} at the Route 9 Garage</div>
+      <p>${esc(d.name.split(' ')[0])} is a mechanic holed up north of here, up Highway 12. Contacts like him post contracts – clear a pack, fetch a crate, restore power – and pay in Materials, ammo and Trust. Trust opens better guns in the Arsenal.</p>
+      <div class="rw">Reward: +${STARTER.trust} Trust · ${STARTER.materials} Materials — just by talking to him</div>
+      <div class="row"><button class="go" data-starter="track">${this.starter === 1 ? 'Track again' : 'Track Dale'}</button></div></div>`;
+  }
   openBoard(B, tab = 'active') { this.view = { type: 'board', B, tab }; this.#render(); this.#show(); }
   #show() { if (this.isOpen) return; this.el.classList.add('show'); document.body.classList.add('dr-panel'); this.hud.prompt?.(null); this.onOpen?.(); }
   close() { if (!this.isOpen) return; this.el.classList.remove('show'); document.body.classList.remove('dr-panel'); this.onClose?.(); }
@@ -748,13 +782,17 @@ export class ContractSystem extends EventTarget {
     } else {
       const B = V.B; this.el.style.setProperty('--acc', '#c9a25c');
       hd = `<h3>Quest Board<small>${esc(B.name)} · Trust ${this.trust} · Arsenal tier ${this.tier}</small></h3>`;
-      tabs = [['active', 'Active'], ['arsenal', 'Arsenal'], ['people', 'Contacts']];
+      tabs = [['active', 'Active'], ['arsenal', 'Arsenal'], ['people', 'Contacts'], ...(this.sideQuests ? [['side', 'Side jobs']] : []), ...(this.factions ? [['fx', 'Factions']] : [])];   // v2.5f / v2.5g
       const p = this.#player;
       if (V.tab === 'active') {
         const q = this.quests?.active;
-        body = `${this.active.map((c, i) => card(c, i, `<div class="st ${c.state === 'ready' ? 'ready' : ''}">${esc(this.#status(c))} · ${Math.round(Math.hypot(c.x - p.x, c.z - p.z))} m</div>
+        body = `${this.#starterCard()}${this.active.map((c, i) => card(c, i, `<div class="st ${c.state === 'ready' ? 'ready' : ''}">${esc(this.#status(c))} · ${Math.round(Math.hypot(c.x - p.x, c.z - p.z))} m</div>
           <div class="row">${c.state === 'ready' ? `<button class="go" data-turn="${c.id}">Turn in</button>` : ''}<button data-track="${c.id}">Track</button><button data-drop="${c.id}">Abandon</button></div>`)).join('') || '<div class="empty">No contracts. Talk to the contacts pinned on your map (M) — they all have work.</div>'}
           ${q ? `<h4>Personal quest</h4><div class="card"><div class="k">${esc(q.giver)}</div><div class="t">${esc(q.title)}</div><p>${esc(q.text ?? '')}</p><div class="row">${q.x !== undefined ? '<button data-pq="track">Track</button>' : ''}<button data-pq="drop">Abandon</button></div></div>` : ''}`;
+      } else if (V.tab === 'side' && this.sideQuests) {   // v2.5f: the Dead Harvest weapon side quests (SideQuestSystem)
+        body = this.sideQuests.boardHtml(B);
+      } else if (V.tab === 'fx' && this.factions) {        // v2.5g: Black Pine factions & nemeses (FactionSystem) – read-only
+        body = `<div class="fxboard">${this.factions.boardHtml()}</div>`;
       } else if (V.tab === 'arsenal') {
         const S = this.stats(), owned = this.weapon?.owned ?? new Set();
         const val = { trust: `${S.trust}`, farmOutpost: S.outpost ? 'outpost claimed' : `${Math.min(2, S.fo)}/2 jobs`, heartOrBoss: `${S.hearts} hearts · ${S.bosses} Juggernauts`, bounties: `${S.bounties}`, hearts: `${S.hearts}/2` };
@@ -777,9 +815,16 @@ export class ContractSystem extends EventTarget {
     on('[data-turn]', (b) => { const r = this.turnIn(+b.dataset.turn); if (r) this.#flash(`Paid: ${r.got.join(' · ')}`); });
     on('[data-track]', (b) => { const c = this.active.find((x) => x.id === +b.dataset.track); if (c) { this.map?.setWaypoint?.({ x: c.x, z: c.z }, { silent: true }); this.#flash('Waypoint set — open the map (M) or follow the compass'); } });
     on('[data-tracknpc]', (b) => { const S = this.stations.find((s) => s.d.id === b.dataset.tracknpc); if (S?.pos) { this.map?.setWaypoint?.({ x: S.pos.x, z: S.pos.z }, { silent: true }); this.#flash(`Waypoint set on ${S.d.name}`); } });
+    on('[data-starter]', () => {
+      const S = this.stations.find((x) => x.d.id === STARTER.npc); const pos = S ? (S.pos ??= this.#stationSpot(S)) : null;
+      if (!pos) { this.#flash('Dale is at the Route 9 Garage, up Highway 12'); return; }
+      this.starter = Math.max(this.starter, 1); this.map?.setWaypoint?.({ x: pos.x, z: pos.z }, { silent: true });
+      this.#flash('Waypoint set on Dale — follow the compass north'); this.dispatchEvent(new CustomEvent('changed'));
+    });
     on('[data-drop]', (b) => { this.abandon(+b.dataset.drop); this.#flash('Contract abandoned (−2 Trust)'); });
     on('[data-pq]', (b) => { const q = this.quests?.active; if (!q) return; if (b.dataset.pq === 'track') { this.map?.setWaypoint?.({ x: q.x, z: q.z }, { silent: true }); this.#flash('Waypoint set'); } else { this.quests.abandon(); this.#render(); } });
     on("[data-trade]", (b) => this.trade(V.id, +b.dataset.trade));
+    on('[data-sq]', (b) => { const t = this.sideQuests?.boardAction(b.dataset.sq, b.dataset.id); this.#flash(t || ''); });   // v2.5f
     on("[data-gun]", (b) => this.buy(V.id, b.dataset.gun));
   }
 
@@ -818,6 +863,7 @@ export class ContractSystem extends EventTarget {
       active: this.active.map((c) => ({ ...c, reward: { ...c.reward }, person: c.person ? { ...c.person } : undefined })),
       offers: Object.fromEntries(Object.entries(this.offers).map(([k, v]) => [k, v.map((c) => ({ ...c, reward: { ...c.reward } }))])),
       stock: Object.fromEntries(Object.entries(this.stock).map(([k, v]) => [k, { guns: [...v.guns], left: [...v.left] }])),
+      starter: this.starter || undefined,   // v2.5c (omitted while unseen)
       stations: Object.fromEntries(this.stations.filter((S) => S.pos?.fixed).map((S) => [S.d.id, [Math.round(S.pos.x * 100) / 100, Math.round(S.pos.z * 100) / 100]])) };
   }
   /** d may be missing (a save from before v2.4): start from scratch, but credit guns you already own toward the tier */
@@ -830,10 +876,13 @@ export class ContractSystem extends EventTarget {
       for (const [k, v] of Object.entries(d.stock ?? {})) if (NPC[k] && v) this.stock[k] = { guns: (v.guns ?? []).filter((g) => ARSENAL[g]), left: NPC[k].trades.map((_, i) => v.left?.[i] ?? 3) };
       for (const [k, v] of Object.entries(d.stations ?? {})) { const S = this.stations.find((s) => s.d.id === k); if (S && Array.isArray(v)) { S.pos = this.#stationSpot(S); if (S.pos) { S.pos.x = v[0]; S.pos.z = v[1]; S.pos.fixed = true; } } }
       this.active = (d.active ?? []).filter((c) => c && KIND_LABEL[c.kind] && NPC[c.npc]).slice(0, MAX_ACTIVE).map((c) => ({ ...c }));
+      // v2.5c: saves from before the starter existed – anyone who has taken a contract is past it
+      this.starter = [0, 1, 2].includes(d.starter) ? d.starter : this.done > 0 || this.active.length || this.trust > 0 ? 2 : 0;
       for (const c of this.active) this.#begin(c);
     } else {
       const owned = [...(this.weapon?.owned ?? [])];
       this.tier = Math.max(1, ...owned.map(tierOf));   // an older save keeps every gun – and the tier they prove
+      this.starter = 2;                                 // v2.5c: a pre-v2.4 save is a veteran – no starter hook
     }
     this.#checkTier(true);
     this.#pill();

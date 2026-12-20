@@ -4,6 +4,8 @@
 //   • daily upkeep at dawn: Food per living survivor, Materials per facility level
 //   • rucksack weight: slower movement and faster stamina drain until deposited
 import * as THREE from 'three';
+import { YARD, YardUpgrades, plotFood, OUTPOST_UTILITY } from './BaseUpgrades.js';   // v2.5c Step 2
+import { AMMO_RECIPES, craftAmmo, canCraftAmmo } from './AmmoCrafting.js';
 
 /**
  * v2.2a – the ONE source of truth for the starting safehouse: out of town, beside Highway 12 (south of the perimeter
@@ -95,6 +97,52 @@ export class BaseManager extends EventTarget {
     this.homeId = 'safehouse';
     this.sites = { safehouse: { center: this.center.clone(), spawn: this.spawn.clone(), spawnYaw: this.spawnYaw, locker: locker ? { pos: locker.position.clone(), yaw: locker.rotation.y } : null } };
     this.onRelocate = null;   // (id) – main.js re-points the siege, map marker, locker colliders
+    // v2.5c Step 2: yard & plot upgrades (walls / gate / barricades / garden plots at the safehouse, the reloading bench at home)
+    this.yard = new YardUpgrades();
+    this.outposts = [];       // main.js: every OutpostSystem – their utility tiers add to the dawn delivery
+  }
+
+  // ---- v2.5c Step 2: yard & plot upgrades, ammo crafting ---------------------------------------------------------------
+  /** within the starting safehouse's yard (the walls / plots are built round that house, wherever home is) */
+  get atSafehouse() {
+    const S = this.sites.safehouse?.center ?? this.center, p = this.controller.position;
+    return Math.hypot(p.x - S.x, p.z - S.z) < 24;
+  }
+  /** people who can work on a build: you + everyone resting at home (CommunityManager.workforce) */
+  get crew() { return this.community.workforce?.() ?? this.community.living.length; }
+  yardCtx() { return { materials: this.game.resources.materials, crew: this.crew, workshop: this.levels.workshop, atSafehouse: this.atSafehouse, atBase: this.atBase }; }
+  yardCheck(id) { return this.yard.check(id, this.yardCtx()); }
+  yardUpgrade(id) {
+    const r = this.yard.upgrade(id, this.yardCtx(), (cost) => this.game.addResource('materials', -cost));
+    if (!r.ok) return r;
+    this.audio?.upgrade();
+    this.dispatchEvent(new CustomEvent('yard', { detail: { id, tier: r.tier } }));   // PerimeterSystem / FarmYards rebuild · save
+    return r;
+  }
+  /** the bench you can use where you stand: the home bench, or a claimed outpost's workbench */
+  benchAt() {
+    let best = { tier: this.atBase ? this.yard.tier('bench') : 0, where: this.atBase ? this.homeName : null };
+    for (const o of this.outposts) {
+      const t = o.benchTier?.() ?? 0;
+      if (t > best.tier && o.playerNear?.()) best = { tier: t, where: o.name };
+    }
+    return best;
+  }
+  ammoCheck(id) { const b = this.benchAt(); return canCraftAmmo(id, { benchTier: b.tier, resources: this.game.resources, cheats: this.game.cheats }); }
+  craftAmmo(id) {
+    const b = this.benchAt(), r = craftAmmo(id, this.game, b.tier);
+    if (!r.ok) return r;
+    this.yard.logCraft(id);
+    this.audio?.upgrade();
+    this.dispatchEvent(new CustomEvent('crafted', { detail: `ammo:${id}` }));
+    return { ...r, where: b.where, name: AMMO_RECIPES[id].name };
+  }
+  /** what arrives at dawn on top of the claims' food: garden plots + outpost utilities */
+  dawnExtras() {
+    const food = plotFood(this.yard.tier('plots'), this.crew);
+    let ofood = 0, omats = 0;
+    for (const o of this.outposts) { if (!o.claimed) continue; const u = o.utility ?? 0; ofood += OUTPOST_UTILITY.food[u]; omats += OUTPOST_UTILITY.materials[u]; }
+    return { plots: food, outpostFood: ofood, outpostMaterials: omats };
   }
 
   get homeName() { return HOME_BASES[this.homeId]?.name ?? 'Safehouse'; }
@@ -175,6 +223,10 @@ export class BaseManager extends EventTarget {
     const need = this.upkeepForecast(), res = this.game.resources;
     const lines = [`Day ${day} — upkeep: −${need.food} Food, −${need.materials} Materials`];
     if (this.bonusFood > 0) { this.game.addResource('food', this.bonusFood); lines.push(`Outposts delivered +${this.bonusFood} Food`); }
+    const X = this.dawnExtras();   // v2.5c: garden plots and outpost utilities – before upkeep, like the outposts' food
+    if (X.plots > 0) { this.game.addResource('food', X.plots); lines.push(`${YARD.plots.tiers[this.yard.tier('plots')]} gave +${X.plots} Food`); }
+    if (X.outpostFood > 0) { this.game.addResource('food', X.outpostFood); lines.push(`Outpost stoves and barrels: +${X.outpostFood} Food`); }
+    if (X.outpostMaterials > 0) { this.game.addResource('materials', X.outpostMaterials); lines.push(`Outpost generators: +${X.outpostMaterials} Materials`); }
     const foodShort = res.food < need.food, matShort = res.materials < need.materials;
     this.game.addResource('food', -Math.min(res.food, need.food));
     this.game.addResource('materials', -Math.min(res.materials, need.materials));

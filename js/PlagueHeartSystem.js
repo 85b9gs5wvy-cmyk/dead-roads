@@ -1,13 +1,14 @@
 // PlagueHeartSystem.js – Phase 7 endgame.
 //
-//   Three pulsing Plague Hearts (plague_heart.glb) sit in high-risk spots: behind the Gas Station, beside the Route 9
-//   Garage, and far down the road to the south. Each has 700 HP, a crimson PointLight that beats like a heart and
+//   Three pulsing Plague Hearts (plague_heart.glb) sit in high-risk spots: behind the Gas Station, in an Eastside lot (v2.5c: was beside the Route 9
+//   Garage – SafeZones.js), and far down the road to the south. Each has 700 HP, a crimson PointLight that beats like a heart and
 //   a few guards. Hurting one (any weapon, Molotov fire) makes it SHRIEK – a massive NoiseEvent – and every 25 % of
 //   health lost it sends a defensive wave (walkers + Sprinters) after you. Destroy all three and the valley is clear:
 //   the "Legacy Complete" screen offers Endless Mode (keep playing) or a New Game.
 //
 //   WeaponSystem.extraTargets = hearts (meshes(), hitObject()) · ThrowableSystem.hearts = hearts (near(), damageArea())
 import * as THREE from 'three';
+import { pushOut, SAFE } from './SafeZones.js';   // v2.5c: waves stay out of claimable bases
 
 const MAX_HP = 700;
 const CSS = `
@@ -138,7 +139,9 @@ export class PlagueHeartSystem extends EventTarget {
     const target = this.controller.position.clone();
     pick.forEach((z, i) => {
       const a = (i / pick.length) * Math.PI * 2 + Math.random() * 0.4, r = 9 + Math.random() * 6;
-      this.zombies.deploy(z, new THREE.Vector3(h.pos.x + Math.cos(a) * r, 0, h.pos.z + Math.sin(a) * r), target);
+      // v2.5c: never inside a claimable base's wave exclusion – they arrive from outside it
+      const q = pushOut(h.pos.x + Math.cos(a) * r, h.pos.z + Math.sin(a) * r, this.safeBases ?? [], SAFE.wave);
+      this.zombies.deploy(z, new THREE.Vector3(q.x, 0, q.z), target);
     });
     this.hud.toast(`The ${h.name} heart calls its children — ${pick.length} coming`, true);
   }

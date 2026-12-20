@@ -90,6 +90,24 @@ export function groundColor(x, z, out, o) {
 /** v2.1: 0…1 – where the far land rises into pine ridges */
 export function ridgeMask(x, z) { return smoothstep(0.52, 0.72, fbm2D(x * 0.0011 + 7.3, z * 0.0011 - 2.1, 3, 83)); }
 let _noPads = false;
+// v2.5c: the core ground mesh, as drawn (see #ground)
+let _mesh = null;
+const _bin = (a, v) => { let lo = 0, hi = a.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (a[m] <= v) lo = m; else hi = m; } return lo; };
+/**
+ * v2.5c: the height of the RENDERED core ground at (x, z) – exact on its triangles (split b–c, as #ground indexes them).
+ * terrainHeight() is the analytic surface; between grid vertices it differs from the drawn triangles by up to 0.2 m in the
+ * country and (before v2.5c's finer south rows) 0.56 m round the spawn farm – small cards set on it floated on the
+ * convex side of every slope. Outside the core (or before #ground) it falls back to groundHeight().
+ */
+export function surfaceHeight(x, z) {
+  const M = _mesh; if (!M || x < M.xs[0] || x > M.xs[M.xs.length - 1] || z < M.zs[0] || z > M.zs[M.zs.length - 1]) return groundHeight(x, z);
+  const i = _bin(M.xs, x), j = _bin(M.zs, z), n = M.nx;
+  const u = (x - M.xs[i]) / (M.xs[i + 1] - M.xs[i]), v = (z - M.zs[j]) / (M.zs[j + 1] - M.zs[j]);
+  const a = M.y[j * n + i], b = M.y[j * n + i + 1], c = M.y[(j + 1) * n + i], d = M.y[(j + 1) * n + i + 1];
+  return u + v <= 1 ? a + u * (b - a) + v * (c - a) : d + (1 - u) * (c - d) + (1 - v) * (b - d);
+}
+/** v2.5c: inside a building foundation pad (the flattened core of a POI / outpost / heart, not a farm's whole yard) */
+export function onFoundation(x, z, m = 0) { for (const p of pads) if (p.r0 <= 16 && Math.hypot(x - p.x, z - p.z) < p.r0 + m) return true; return false; }
 /** v2.1: the natural ground height at (x, z), ignoring flat pads – what a POI pad should level to */
 export function levelHere(x, z) { _noPads = true; const h = baseHeight(x, z); _noPads = false; return h; }
 /** v2.1 far land: broad meadows, rolling hills and pine ridges, faded in over 300 m outside the county (the county itself is untouched) */
@@ -220,6 +238,14 @@ export function clearOfRoads(x, z, m = 8) {
   return CITY.highwayDist(x, z) > CITY.HIGHWAY.half + m || z < CITY.HIGHWAY.z0 - 4;
 }
 
+/** v2.5c Step 2: off every road (+ its shoulder + m), the river and Route 9 – clearOfRoads WITHOUT its district / safehouse-yard
+ *  bans, for things deliberately built in the safehouse yard (PerimeterSystem, FarmYards.homePlot) */
+export function offRoads(x, z, m = 1) {
+  const q = CITY.roadQuery(x, z); if (q && q.d < q.road.half + q.road.shoulder + m) return false;
+  if (Math.abs(x - CITY.riverX(z)) < CITY.RIVER.half + m * 0.6) return false;
+  return CITY.highwayDist(x, z) > CITY.HIGHWAY.half + m || z < CITY.HIGHWAY.z0 - 4;
+}
+
 // v1.1: streets / alleys sit 3 cm above the base ground, sidewalks are raised 15 cm (curbs)
 export const ROAD_HALF = CITY.AVENUE.x1;
 export function groundHeight(x, z) {
@@ -300,7 +326,7 @@ export class Environment {
     };
     // v2.1: the detailed core is exactly x −400…400, z −400…880 so the streamed far-terrain chunks (160 m) meet it edge to edge
     const xs = axis(400, 92, 1.25, 5);   // v1.4: fine grid over the district and downtown
-    const zs = []; for (let z = -400; z < -225; z += 5) zs.push(z); for (let z = -225; z < 268; z += 1.5) zs.push(z); for (let z = 268; z <= 880; z += 4) zs.push(z);   // v1.7: out past Pine Creek
+    const zs = []; for (let z = -400; z < -225; z += 2.5) zs.push(z); for (let z = -225; z < 268; z += 1.5) zs.push(z); for (let z = 268; z <= 880; z += 4) zs.push(z);   // v1.7: out past Pine Creek
     const nx = xs.length, nz = zs.length;
     const pos = new Float32Array(nx * nz * 3), uv = new Float32Array(nx * nz * 2), col = new Float32Array(nx * nz * 3);
     for (let j = 0; j < nz; j++) for (let i = 0; i < nx; i++) {
@@ -310,6 +336,9 @@ export class Environment {
       pos.set([x, y, z], k * 3); uv.set([x / 7, -z / 7], k * 2);
       groundColor(x, z, col, k * 3);
     }
+    // v2.5c: keep the grid so small scatter (grass, flowers, crops) can sit on the triangles actually drawn
+    _mesh = { xs: Float64Array.from(xs), zs: Float64Array.from(zs), nx, y: new Float32Array(nx * nz) };
+    for (let k = 0; k < nx * nz; k++) _mesh.y[k] = pos[k * 3 + 1];
     const idx = [];
     for (let j = 0; j < nz - 1; j++) for (let i = 0; i < nx - 1; i++) {
       const a = j * nx + i, b = a + 1, c = a + nx, d = c + 1;
@@ -631,10 +660,14 @@ export class Environment {
     const step = (dt, t, camera) => {
       const night = smoothstep(0.25, 0.75, 1 - this.lightLevel);   // dusk ramp → full at night
       // lens heads + flicker levels
+      // v2.5e: with the county grid wired (GridVisuals sets lampPower) a lamp burns only while mains power reaches it –
+      // steady, dark when the grid is down, dipping only in the 30 s surge warning; the random "shorting" lamps are gone.
+      const P = this.lampPower;
       states.forEach((st, i) => {
-        let k = st.dead ? 0.015 : 0.06 + 3.4 * night;
-        st.k = st.dead ? 0 : (st.flicker ? flick(st, t) : 1) * night;
-        if (st.flicker && !st.dead) k *= Math.max(0.05, st.k / Math.max(night, 1e-3));
+        const pw = st.dead ? 0 : P ? P(st.sp.head.x, st.sp.head.z) : (st.flicker ? flick(st, t) : 1);
+        let k = st.dead || pw <= 0 ? 0.015 : 0.06 + 3.4 * night;
+        st.k = st.dead ? 0 : pw * night;
+        if (!st.dead && pw > 0 && pw < 1) k *= Math.max(0.05, pw);
         lenses.setColorAt(i, col.copy(st.white ? LED : SODIUM).multiplyScalar(k));
       });
       lenses.instanceColor.needsUpdate = true;
@@ -663,12 +696,13 @@ export class Environment {
           const d = Math.hypot(l.st.sp.head.x - cam.x, l.st.sp.head.z - cam.z);
           want = 26 * l.st.k * smoothstep(0, 9, 35 - d);            // fades in / out at the 35 m edge
         }
-        l.cur += (want - l.cur) * Math.min(1, dt * (l.st?.flicker ? 30 : 6));
+        l.cur += (want - l.cur) * Math.min(1, dt * ((this.lampPower ? this.lampSurge : l.st?.flicker) ? 30 : 6));
         l.L.intensity = l.cur < 0.02 ? 0 : l.cur;
       }
       // electrical buzz under a shorting lamp
       let best = null, bd = 7;
-      for (const st of live) { if (!st.flicker) continue; const d = Math.hypot(st.sp.head.x - cam.x, st.sp.head.z - cam.z, (st.hy - cam.y) * 0.5); if (d < bd) { bd = d; best = st; } }
+      // v2.5e: with the grid wired the buzz is the surge warning only
+      for (const st of live) { if (this.lampPower ? !(this.lampSurge && st.k > 0) : !st.flicker) continue; const d = Math.hypot(st.sp.head.x - cam.x, st.sp.head.z - cam.z, (st.hy - cam.y) * 0.5); if (d < bd) { bd = d; best = st; } }
       const lvl = best && night > 0.2 ? (1 - bd / 7) * night : 0;
       if (lvl > 0.01 || buzzOn) { this.audio?.lampBuzz?.(lvl, best ? best.k < 0.3 : false); buzzOn = lvl > 0.01; }
     };
@@ -978,6 +1012,8 @@ export class Environment {
         transformed.z += (sway * 0.06) * hh * uWind;`);
     };
     this.updatables.push((dt, t) => { uniforms.uTime.value = t; });
+    this.grassGeo = geo; this.grassMat = mat;   // v2.5c: shared with GrassField (the streamed countryside grass)
+    this.grassShadows = !this.quality.mobile && (this.quality.shadow ?? 0) >= 1024;
 
     const count = this.quality.grass;
     const cells = new Map();   // v1.5.7: "cx,cz" -> { mats, cols }
@@ -1000,7 +1036,7 @@ export class Environment {
       for (const e of excl) if (x > e.x0 && x < e.x1 && z > e.z0 && z < e.z1 && !(e.keep && r() < e.keep)) { blocked = true; break; }
       if (blocked) continue;
       const sc = 0.55 + r() * 0.7, tall = 0.5 + r() * 0.9 * (surf === 'sidewalk' ? 0.4 : 1);
-      p.set(x, groundHeight(x, z) - 0.02, z); q.setFromAxisAngle(up, r() * 6.28); s.set(sc, sc * tall, sc);
+      p.set(x, (surf === 'sidewalk' ? groundHeight(x, z) : surfaceHeight(x, z)) - 0.03, z); q.setFromAxisAngle(up, r() * 6.28); s.set(sc, sc * tall, sc);   // v2.5c: on the drawn ground
       const key = `${Math.floor(x / GRASS_CELL)},${Math.floor(z / GRASS_CELL)}`;
       let cell = cells.get(key); if (!cell) cells.set(key, (cell = { mats: [], cols: [] }));
       cell.mats.push(m.compose(p, q, s).clone());
@@ -1016,7 +1052,7 @@ export class Environment {
       const inst = new THREE.InstancedMesh(geo, mat, cell.mats.length);
       cell.mats.forEach((mm, i) => inst.setMatrixAt(i, mm));
       cell.cols.forEach((cc, i) => inst.setColorAt(i, cc));
-      inst.receiveShadow = true; inst.castShadow = false; inst.name = 'Grass_NoCol';
+      inst.receiveShadow = this.grassShadows; inst.castShadow = false; inst.name = 'Grass_NoCol';   // v2.5c: never casts; receives only on desktop tiers
       inst.instanceMatrix.needsUpdate = true; if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
       inst.computeBoundingSphere?.();
       group.add(inst);

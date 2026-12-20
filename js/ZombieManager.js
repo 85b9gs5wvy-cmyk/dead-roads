@@ -4,6 +4,7 @@
 // v1.6: the Juggernaut boss (its own juggernaut.glb on the same rig), crouch stealth (shorter sight / wake range,
 // silent takedowns from behind), spike-trap hazards (slow + damage, no aggro) and siege window bashing (`hold`).
 import * as THREE from 'three';
+import { RGUN, gunAcc, gunPref, gunGap } from './CoverAI.js';
 import { rampHeight } from './FirstPersonController.js';   // v1.3: staircases
 
 export const STATE = { IDLE: 'Idle', INVESTIGATE: 'Investigate', CHASE: 'Chase', ATTACK: 'Attack', DEAD: 'Dead', SLEEP: 'Sleep', SCREAM: 'Scream' };
@@ -69,11 +70,26 @@ const VARIANTS = {
     // damage taken by kind (body); headshots use `head`
     resist: { bullet: 0.12, buckshot: 0.85, melee: 0.3, heavy: 0.4, fire: 2.4, vehicle: 0.35, trap: 0, head: 1.7 },
   },
+  // v2.5g (Step 5): Black Pine's human raiders on survivor.glb (same skeleton names as the shambler). They shoot
+  // (CoverAI's RGUN table: accuracy falls off with distance), hold a preferred range, duck behind walls when shot at,
+  // and butt-stroke at arm's length. One tint per faction, shared materials (no new downloads, flat draw calls).
+  raider: {
+    model: './models/survivor.glb', human: true, health: 80, wanderSpeed: 1.0, investigateSpeed: 1.6, rushSpeed: 3.4, chaseSpeed: 3.6,
+    lungeMin: 99, lungeMax: 0, sightRange: 42, fovCos: Math.cos(THREE.MathUtils.degToRad(75)), loseSightAfter: 7,
+    attackDamage: 10, attackCooldown: 1.1, respawnAfter: Infinity, knock: 0.6, runClamp: 1.5, scale: [1, 1, 1], eye: null,
+  },
   screamer: {   // weak, never attacks – screams to pull the whole street onto you
     health: 40, sightRange: 28, fovCos: Math.cos(THREE.MathUtils.degToRad(70)), wanderSpeed: 0.45,
     screamCooldown: 16, screamRadius: 80, scale: [0.95, 1.12, 0.95], eye: 0xa8ff6a, skin: [0.86, 0.92, 1.0], noShirt: true,
   },
 };
+// faction tints (linear RGB, like the other variants): jacket / vest / cap / trousers
+export const RAIDER_TINT = {
+  reav:  { jacket: [0.30, 0.06, 0.04], vest: [0.08, 0.07, 0.07], cap: [0.45, 0.08, 0.05], pants: [0.10, 0.09, 0.08] },
+  trade: { jacket: [0.45, 0.33, 0.08], vest: [0.22, 0.15, 0.06], cap: [0.55, 0.42, 0.12], pants: [0.16, 0.13, 0.09] },
+  ward:  { jacket: [0.10, 0.24, 0.12], vest: [0.17, 0.20, 0.12], cap: [0.08, 0.18, 0.09], pants: [0.12, 0.14, 0.10] },
+};
+for (const [f, t] of Object.entries(RAIDER_TINT)) VARIANTS[`raider_${f}`] = { ...VARIANTS.raider, ...t, faction: f };
 const CFG_OF = (type) => ({ ...CFG, runClamp: 1.6, ...(VARIANTS[type] ?? {}) });
 const ZOMBIE_SPHERE = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 2.1);
 const ZOMBIE_BOX = new THREE.Box3(new THREE.Vector3(-1.2, -0.3, -2.0), new THREE.Vector3(1.2, 2.5, 2.0));
@@ -234,6 +250,11 @@ export class ZombieManager {
       const s = root.children[0]?.scale.x ?? 1;
       if (Math.abs(s - z.cfg.size) > 0.01) console.warn(`${z.type}: cfg.size ${z.cfg.size} ≠ model root scale ${s.toFixed(2)}`);
     }
+    if (z.cfg.human) {   // v2.5g: survivor.glb clips → the names the zombie brain plays
+      z.actions = { ...z.actions };
+      if (!z.actions.Shamble && z.actions.Walk) z.actions.Shamble = z.actions.Walk;
+      if (!z.actions.Attack && z.actions.Melee) z.actions.Attack = z.actions.Melee;
+    }
     for (const a of Object.values(z.actions)) a.setEffectiveWeight(1);
     for (const n of ['Attack', 'Hit', 'Death']) {
       const a = z.actions[n]; if (!a) continue;
@@ -246,6 +267,7 @@ export class ZombieManager {
     if (z.type !== 'walker') this.#applyVariant(z);
     if (!z.cfg?.armor && root.userData._armorMeshes) for (const m of root.userData._armorMeshes) m.visible = false;
     bundle.baked = z.type;
+    if (z.look) this.#applyLook(z, true);   // v2.5g nemesis
     this.scene.add(root);
     root.visible = !(z.pooled && z.state === STATE.DEAD);
     this.#place(z, z.pos);
@@ -256,6 +278,7 @@ export class ZombieManager {
 
   #releaseVisual(z) {
     if (!z.visual || !z._bundle) return;
+    if (z.look) this.#applyLook(z, false);   // v2.5g: the spare rig goes back plain
     z.mixer?.stopAllAction(); z.anim = null;
     this.scene.remove(z.root);
     z.root.visible = false;
@@ -315,7 +338,8 @@ export class ZombieManager {
     root.traverse((o) => {
       if (!o.isMesh) return;
       const name = o.material?.name ?? '';
-      if (name === 'Eye') {
+      if (name === 'Eye' && v.eye == null) { /* v2.5g: people keep their own eyes */ }
+      else if (name === 'Eye') {
         cache.eye ??= Object.assign(o.material.clone(), { emissive: new THREE.Color(v.eye), emissiveIntensity: 6 });
         o.material = cache.eye;
       } else if (name === 'Skin' && v.skin) {
@@ -323,6 +347,9 @@ export class ZombieManager {
         o.material = cache.skin;
       } else if (name === 'Shirt' && v.noShirt) o.visible = false;
       else if (name === 'Shirt' && v.shirt) { cache.shirt ??= (() => { const m = o.material.clone(); m.color.setRGB(...v.shirt); return m; })(); o.material = cache.shirt; }
+      else if ((name === 'Jacket' || name === 'Vest' || name === 'Cap') && v[name.toLowerCase()]) {   // v2.5g raider tints
+        const k = name.toLowerCase(); cache[k] ??= (() => { const m = o.material.clone(); m.color.setRGB(...v[k]); return m; })(); o.material = cache[k];
+      }
       else if (name === 'Pants' && v.pants) { cache.pants ??= (() => { const m = o.material.clone(); m.color.setRGB(...v.pants); return m; })(); o.material = cache.pants; }
     });
     if (v.armor) this.#armorUp(z);
@@ -393,6 +420,43 @@ export class ZombieManager {
         b.Head?.rotateZ(Math.sin(t * 70) * 0.05 * k);   // shaking with the scream
       }
     }
+  }
+
+  // ---- v2.5g (Step 5) nemeses -----------------------------------------------------------------------------------
+  /** Mark z as a named nemesis: { rank 1–5, col '#rrggbb' } → bigger, darker, eyes in the faction colour. null = plain. */
+  setLook(z, look) {
+    if (z.look && z.visual) this.#applyLook(z, false);
+    z.look = look ?? null;
+    if (z.look && z.visual) this.#applyLook(z, true);
+  }
+  /** one shared material set per (rank, colour): a handful of nemeses add no draw calls of their own */
+  #applyLook(z, on) {
+    const root = z.root; if (!root) return;
+    if (!on) {
+      root.traverse((o) => { if (o.isMesh && o.userData._nm0) { o.material = o.userData._nm0; o.userData._nm0 = null; } });
+      if (root.userData._nmS) { root.scale.copy(root.userData._nmS); root.userData._nmS = null; }
+      return;
+    }
+    const L = z.look, key = `${L.rank}|${L.col}`;
+    const cache = (this._lookMats ??= {})[key] ?? (this._lookMats[key] = {});
+    root.traverse((o) => {
+      if (!o.isMesh || o.userData._nm0) return;
+      const name = o.material?.name ?? '';
+      if (name === 'Eye' && !z.cfg.human) {
+        o.userData._nm0 = o.material;
+        o.material = cache.eye ??= Object.assign(o.material.clone(), { emissive: new THREE.Color(L.col), emissiveIntensity: 4 + L.rank });
+      } else if (name === 'Skin' && !z.cfg.human) {
+        o.userData._nm0 = o.material;
+        cache.skin ??= {}; o.material = cache.skin[o.material.uuid] ??= (() => { const m = o.material.clone(); m.color.multiplyScalar(1 - 0.07 * L.rank); return m; })();
+      }
+    });
+    if (!z.cfg.model) { root.userData._nmS = root.scale.clone(); root.scale.multiplyScalar(1 + 0.05 * L.rank); }
+  }
+  /** Take a zombie out of the world for good (or until deploy()): hidden, never respawned, skipped by update(). */
+  retire(z) {
+    z.pooled = true; z.state = STATE.DEAD; z.hp = 0; z.deadT = 999; z.speed = 0; z.root.visible = false;
+    z.target = null; z.lastSeen = null; z.hold = null; z.banging = null; z.fly = null;
+    this._hitDirty = true;
   }
 
   // ---- Phase 5 -------------------------------------------------------------------------
@@ -531,6 +595,8 @@ export class ZombieManager {
       if (!head && (kind === 'bullet' || kind === 'melee')) { res = 'armor'; this.onArmorHit?.(z, point, dir, true); }
       if (kind === 'fire') z.burnT = 0.6;
     }
+    if (z.nemArmor) amount *= z.nemArmor;            // v2.5g: an Armored nemesis takes 25 % less
+    if (!byNpc) this.onShot?.(z, kind);              // v2.5g: factions (provoked / under fire → cover)
     if (z.cfg.armor && !z.armorGone && !head) {
       if (kind === 'fire') { amount *= 1.5; z.armor -= amount * 3; }
       else if (kind === 'heavy') { z.armor -= 34; this.onArmorHit?.(z, point, dir, false); }
@@ -567,6 +633,7 @@ export class ZombieManager {
     for (const z of this.zombies) {
       if (z.pooled) { z.state = STATE.DEAD; z.deadT = 999; z.root.visible = false; continue; }   // siege reserve stays hidden
       if (z.cfg.boss) { if (z.state !== STATE.DEAD) this.#respawn(z, z.spawn); continue; }   // v1.6: a slain boss stays dead
+      if (z.cfg.human && z.state === STATE.DEAD) continue;   // v2.5g: a dead raider stays dead (FactionSystem refills camps)
       if (this.#spawnOk(z.spawn)) { this.#respawn(z, z.spawn); continue; }
       const alt = this.spawnPoints.find((p) => this.#spawnOk(p));
       if (alt && !z.sleeper) this.#respawn(z, alt);
@@ -709,7 +776,7 @@ export class ZombieManager {
 
   /** Phase 6: choose between the player and the nearest visible NPC. Sets z.canSee / z.npc. */
   #pickTarget(z, eye) {
-    const seesPlayer = !this.game.dead && this.#canSee(z, eye);
+    const seesPlayer = !this.game.dead && !z.calm && this.#canSee(z, eye);   // v2.5g: a calm (non-hostile) raider lets you pass
     let best = null, bd = seesPlayer ? z.distToPlayer : Infinity;
     for (const n of this.npcs) {
       if (!n.alive || n.riding || n.hidden) continue;
@@ -791,6 +858,7 @@ export class ZombieManager {
       }
       case STATE.CHASE: {
         if (sees) { z.lastSeen = player.clone(); z.unseen = 0; } else z.unseen += dt;
+        if (z.gun && this.#gunner(z, dt, player, sees)) break;   // v2.5g raiders
         if (z.unseen > z.cfg.loseSightAfter || (this.game.dead && !z.npc)) {
           this.#investigate(z, z.lastSeen ?? player, false); break;
         }
@@ -812,13 +880,51 @@ export class ZombieManager {
           const dx = player.x - z.pos.x, dz = player.z - z.pos.z, d = Math.hypot(dx, dz) || 1;
           if (d < z.cfg.attackHitRange && (dx * fwdX + dz * fwdZ) / d > 0.45 && this.nav?.canReach(z.pos, player) !== false) {
             if (z.npc) { if (z.npc.alive) z.npc.hurt(z.cfg.attackDamage, z); }
-            else if (!this.game.dead && !this.ignorePlayer) this.game.damage(z.cfg.attackDamage * this.damageMul, z.pos.clone());
+            else if (!this.game.dead && !this.ignorePlayer) { this.lastAttacker = z; this.lastAttackT = performance.now(); this.game.damage(z.cfg.attackDamage * this.damageMul, z.pos.clone()); }
           }
         }
         if (z.attackT >= 1.1) { z.attackCd = z.cfg.attackCooldown; this.#setState(z, STATE.CHASE); }
         break;
       }
     }
+  }
+
+  /**
+   * v2.5g: Black Pine's gunSiege + aiCover for a raider. true = handled this frame.
+   *   cover first (this.cover(z) → {go} | {hold} | null); then hold the preferred range (gunPref), face the target and
+   *   fire on the gun's cadence; each shot hits with gunAcc(distance); reload 2.2 s when the magazine is empty.
+   */
+  #gunner(z, dt, player, sees) {
+    const G = RGUN[z.gun]; if (!G) return false;
+    z.mag ??= G.mag; z.gcd = Math.max(0, (z.gcd ?? 0.8) - dt);
+    if (z.rl > 0) { z.rl -= dt; if (z.rl <= 0) z.mag = G.mag; } else if (z.mag <= 0) z.rl = 2.2;
+    const cv = this.cover?.(z, dt);
+    if (cv?.go) {
+      z.speed = z.cfg.chaseSpeed; this.#steer(z, _v.set(cv.go.x, z.pos.y, cv.go.z).clone(), dt, 8);
+      this.#play(z, 'Run', 0.15); this.#syncAnimSpeed(z); return true;
+    }
+    if (cv?.hold) {
+      z.speed = 0; this.#steer(z, player, dt, 4); this.#play(z, 'Idle', 0.2);
+      if (z.rl <= 0 && z.mag < G.mag * 0.6) z.rl = 2.2;      // reload behind the wall
+      return true;
+    }
+    const d = z.dist;
+    if (!sees || d > G.range || d < 2.2) return false;      // too far / too close / lost: walk in like anyone else
+    const pref = gunPref(G, z.role);
+    z.speed = d > pref * 1.15 ? z.cfg.investigateSpeed : d < pref * 0.5 ? -0.9 : 0;
+    this.#steer(z, player, dt, 8);
+    if (z.speed < 0) { z.pos.x -= Math.sin(z.yaw) * 0.9 * dt; z.pos.z -= Math.cos(z.yaw) * 0.9 * dt; z.speed = 0; this.#resolve(z); }   // back off a step (never into a wall)
+    this.#play(z, z.speed > 0 ? 'Shamble' : 'Aim', 0.2);
+    if (z.rl > 0 || z.mag <= 0 || z.gcd > 0) return true;
+    if (this.losOk && !this.losOk(z, player)) return true;   // a car or wall in the way: wait for a clear line
+    z.gcd = gunGap(G); z.mag--;
+    const hit = Math.random() < gunAcc(G, d, z.accK ?? 1), dmg = G.dmg * (z.dmgK ?? 1);
+    this.onGunfire?.(z, player, hit);
+    if (hit) {
+      if (z.npc) { if (z.npc.alive) z.npc.hurt(dmg, z); }
+      else if (!this.game.dead && !this.ignorePlayer) { this.lastAttacker = z; this.lastAttackT = performance.now(); this.game.damage(dmg * this.damageMul, z.pos.clone()); }
+    }
+    return true;
   }
 
   /** Screamer: spots you → freezes and shrieks (huge NoiseEvent on your position) → flees → repeat after cooldown. */

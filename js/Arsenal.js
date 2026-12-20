@@ -52,6 +52,8 @@ const LIST = [
 
 export const ARSENAL = Object.fromEntries(LIST.map(([id, name, cls, muzzleY, o]) => [id, { id, name, cls, muzzleY, model: `./models/${id}.glb`, ...C[cls], ...o }]));
 export const ARSENAL_IDS = LIST.map((l) => l[0]);
+/** v2.5c: Ammo drawn per round, by class – AmmoCrafting.js derives every recipe's Ammo yield from this (one source of truth) */
+export const CLASS_COST = Object.freeze(Object.fromEntries(Object.entries(C).map(([k, v]) => [k, v.cost])));
 export const CLASS_LABEL = { handgun: 'Handgun', magnum: 'Magnum', smg: 'SMG', rifle: 'Rifle', marksman: 'Marksman', lmg: 'LMG', shotgun: 'Shotgun', sniper: 'Sniper', minigun: 'Heavy' };
 
 /** a random weapon for a crate (not already owned); boost > 0 shifts the odds toward rare guns. null when nothing rolls. */

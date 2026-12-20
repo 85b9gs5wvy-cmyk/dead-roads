@@ -2,7 +2,10 @@
 // Clear every zombie within `radius`, then press E at the shed to claim it for Materials.
 // A claimed outpost: safe-zone bubble (no zombie spawns/respawns inside), +1 Food every dawn,
 // a lantern and a flag so you can find it at night.
+// v2.5c Step 2: a claimed outpost can be upgraded (OUTPOST_UTILITY): rain barrels & stove → workbench (craft ammo here) →
+// generator & radio mast. E at a claimed outpost opens its panel (onMenu). Saved as { claimed, u } – u only when > 0.
 import * as THREE from 'three';
+import { OUTPOST_UTILITY, utilityCheck } from './BaseUpgrades.js';   // v2.5c Step 2
 
 function flagTexture() {
   const c = document.createElement('canvas'); c.width = 128; c.height = 80;
@@ -22,6 +25,9 @@ export class OutpostSystem extends EventTarget {
     super();
     Object.assign(this, { cost: 6, radius: 22, safeRadius: 30, foodPerDay: 1, name: 'Route 9 Garage', ...o });
     this.claimed = false;
+    this.utility = 0;          // v2.5c
+    this.onMenu = null;        // v2.5c: (outpost) – main.js opens the outpost panel
+    this.zone = null;
     this.center = new THREE.Vector3().copy(this.model.position);
     // v1.3: only the shed's outside shell offers "claim" – the door and the room inside have their own prompts
     this.meshes = []; (this.model.getObjectByName('Shell_NoCol') ?? this.model).traverse((m) => { if (m.isMesh) this.meshes.push(m); });
@@ -43,12 +49,47 @@ export class OutpostSystem extends EventTarget {
       this.game.addResource('materials', -this.cost);
     }
     this.claimed = true;
-    this.zombies.safeZones.push({ x: this.center.x, z: this.center.z, r: this.safeRadius });
+    this.zone = { x: this.center.x, z: this.center.z, r: this.safeRadius + OUTPOST_UTILITY.safe[this.utility] };
+    this.zombies.safeZones.push(this.zone);
     this.base.bonusFood += this.foodPerDay;
     this.#decorate();
     if (!free) { this.audio?.upgrade(); this.hud.banner('Outpost claimed', [this.name, `+${this.foodPerDay} Food every dawn · no zombies will spawn here`, 'The lantern is lit inside – rest there to recover']); }
     this.dispatchEvent(new CustomEvent('claimed'));
     return { ok: true };
+  }
+
+  // ---- v2.5c Step 2: utility upgrades --------------------------------------------------------------------------------
+  benchTier() { return this.claimed ? OUTPOST_UTILITY.bench[this.utility] : 0; }
+  playerNear() { const p = this.controller.position; return Math.hypot(p.x - this.center.x, p.z - this.center.z) < 12; }
+  utilityCheck(crew) { return utilityCheck(this.utility, { claimed: this.claimed, materials: this.game.resources.materials, crew, hostiles: this.hostiles() }); }
+  upgradeUtility(crew) {
+    const c = this.utilityCheck(crew); if (!c.ok) return c;
+    this.game.addResource('materials', -c.cost);
+    this.#setUtility(this.utility + 1);
+    this.audio?.upgrade();
+    this.dispatchEvent(new CustomEvent('upgraded', { detail: this.utility }));
+    return { ok: true, tier: this.utility };
+  }
+  #setUtility(t) {
+    this.utility = Math.max(0, Math.min(3, t | 0));
+    if (this.zone) this.zone.r = this.safeRadius + OUTPOST_UTILITY.safe[this.utility];
+    // a bench you can see by the door (tier 2+), a radio mast with a blinking red light (tier 3)
+    if (this.utility >= 2 && !this.bench && this.scene) {
+      const b = new THREE.Group(); b.name = 'OutpostBench_NoCol';
+      const wood = new THREE.MeshStandardMaterial({ color: 0x7a5c3a, roughness: 0.85 }), steel = new THREE.MeshStandardMaterial({ color: 0x5d5f60, roughness: 0.5, metalness: 0.7 });
+      const top = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.08, 0.7), wood); top.position.y = 0.9; b.add(top);
+      for (const [x, z] of [[-0.72, -0.28], [0.72, -0.28], [-0.72, 0.28], [0.72, 0.28]]) { const l = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.9, 0.07), wood); l.position.set(x, 0.45, z); b.add(l); }
+      const press = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.45, 8), steel); press.position.set(-0.4, 1.16, 0); b.add(press);
+      b.position.copy(this.model.localToWorld(new THREE.Vector3(-1.8, 0.1, 3.4))); b.rotation.y = this.model.rotation.y;
+      this.scene.add(b); this.bench = b;
+    }
+    if (this.utility >= 3 && !this.mast && this.scene) {
+      const m = new THREE.Group(); m.name = 'OutpostMast_NoCol';
+      const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 8, 6), new THREE.MeshStandardMaterial({ color: 0x8a8d90, metalness: 0.7, roughness: 0.4 })); pole.position.y = 4; m.add(pole);
+      const red = new THREE.Mesh(new THREE.SphereGeometry(0.09, 8, 6), new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.3, 0.2) })); red.position.y = 8.1; m.add(red);
+      m.position.copy(this.model.localToWorld(new THREE.Vector3(-3.4, 0, -2.6)));
+      this.scene.add(m); this.mast = m; this.mastLight = red;
+    }
   }
 
   #decorate() {
@@ -81,13 +122,19 @@ export class OutpostSystem extends EventTarget {
       p.needsUpdate = true;
       if (this.lamp) this.lamp.intensity = 5.5 + Math.sin(t * 9) * 0.3 + (Math.random() < 0.02 ? -3 : 0);
     }
+    if (this.mastLight) this.mastLight.visible = (t % 1.6) < 0.8;   // v2.5c: the mast blinks
     const c = this.controller;
     const e = c.keys.has('KeyE'), pressed = e && !this._ePrev; this._ePrev = e;
     if (!c.enabled || !interact) return;
     this.camera.getWorldPosition(this._o); this.camera.getWorldDirection(this._d);
     this._ray.set(this._o, this._d); this._ray.far = 4;
     if (!this._ray.intersectObjects(this.meshes, false).length) return;
-    if (this.claimed) { this.hud.prompt(`Outpost · ${this.name}`, `+${this.foodPerDay} Food each dawn · safe zone · shelter inside`, null); return; }
+    if (this.claimed) {   // v2.5c: E opens the outpost panel (utility upgrades, the workbench)
+      const U = OUTPOST_UTILITY, u = this.utility;
+      this.hud.prompt(`<kbd>E</kbd> — ${this.name} · ${U.tiers[u]}`, `${u >= 2 ? 'Workbench: craft ammo here · ' : ''}${u < 3 ? `upgrade for ${U.costs[u]} Materials` : 'fully upgraded'}`, 'interact');
+      if (pressed) this.onMenu?.(this);
+      return;
+    }
     const n = this.hostiles();
     if (n > 0) { this.hud.prompt(`${this.name} — clear the area`, `${n} zombie${n === 1 ? '' : 's'} still within ${this.radius} m`, null); return; }
     if (this.game.resources.materials < this.cost) { this.hud.prompt(`Claim ${this.name}`, `Needs ${this.cost} Materials (you have ${this.game.resources.materials})`, null); return; }
@@ -95,6 +142,9 @@ export class OutpostSystem extends EventTarget {
     if (pressed) this.claim();
   }
 
-  serialize() { return { claimed: this.claimed }; }
-  restore(d) { if (d?.claimed) this.claim(true); }
+  serialize() { return this.utility > 0 ? { claimed: this.claimed, u: this.utility } : { claimed: this.claimed }; }   // v2.5c: u only when built
+  restore(d) {
+    if (d?.claimed) this.claim(true);
+    if (this.claimed && d?.u) this.#setUtility(Number(d.u) || 0);   // older saves have no u → a bare shed
+  }
 }

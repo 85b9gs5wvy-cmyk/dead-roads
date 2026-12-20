@@ -23,7 +23,7 @@ const C3 = (h) => new THREE.Color(h);
 
 export class Towns {
   /** @param {object} o { scene, loader, heightAt, addCollider(obj), shadows } */
-  constructor(o) { Object.assign(this, o); this.groups = []; this.lamps = []; this.crates = []; }
+  constructor(o) { Object.assign(this, o); this.groups = []; this.lamps = []; this.lampHeads = []; this.crates = []; }   // v2.5e lampHeads: bulb spots for GridVisuals
 
   async build() { await this.#millbrook(); this.#oakridge(); this.#pines(); await this.#industrial(); await this.#commercial(); return this; }
 
@@ -99,6 +99,7 @@ export class Towns {
         const o = s * (road.half + road.shoulder + 0.8), lx = x + tz / l * o, lz = z - tx / l * o;
         lamps.push(M(lx, this.heightAt(lx, lz), lz, Math.atan2(-tz, tx) + (s < 0 ? Math.PI : 0))); this.#col(grp, lx, this.heightAt(lx, lz) + 1.5, lz, 0.3, 3, 0.3);
         this.lamps.push(new THREE.Vector3(lx, this.heightAt(lx, lz) + 4.3, lz));
+        { const ry = Math.atan2(-tz, tx) + (s < 0 ? Math.PI : 0); this.lampHeads.push({ x: lx + 0.9 * Math.cos(ry), y: this.heightAt(lx, lz) + 4.08, z: lz - 0.9 * Math.sin(ry) }); }   // v2.5e
       }
     }
     this.#inst(grp, lampGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.5, metalness: 0.3 }), lamps, 'MillbrookLamp', !!this.shadows);
@@ -163,6 +164,7 @@ export class Towns {
         if (CITY.OUTER_LANDMARKS.some((L) => L.oak && Math.hypot(L.x - lx, L.z - lz) < 9)) continue;
         lamps.push(M(lx, this.heightAt(lx, lz), lz, Math.atan2(-tz, tx))); this.#col(grp, lx, this.heightAt(lx, lz) + 1.5, lz, 0.3, 3, 0.3);
         this.lamps.push(new THREE.Vector3(lx, this.heightAt(lx, lz) + 3.7, lz));
+        { const ry = Math.atan2(-tz, tx); this.lampHeads.push({ x: lx + 0.78 * Math.cos(ry), y: this.heightAt(lx, lz) + 3.46, z: lz - 0.78 * Math.sin(ry) }); }   // v2.5e lantern
       }
     }
     this.#inst(grp, lampGeo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.8 }), lamps, 'OakridgeLamp', !!this.shadows);
@@ -208,6 +210,7 @@ export class Towns {
         { const q = CITY.roadQuery(lx, lz); if (q && q.road !== road && q.d < q.road.half + q.road.shoulder + 0.5) continue; }   // v2.1 Stage D: not in a side street's mouth
         out.push(M(lx, this.heightAt(lx, lz), lz, Math.atan2(-tz, tx) + (sd < 0 ? Math.PI : 0))); this.#col(grp, lx, this.heightAt(lx, lz) + 1.5, lz, 0.3, 3, 0.3);
         this.lamps.push(new THREE.Vector3(lx, this.heightAt(lx, lz) + 4.3, lz));
+        { const ry = Math.atan2(-tz, tx) + (sd < 0 ? Math.PI : 0); this.lampHeads.push({ x: lx + 0.9 * Math.cos(ry), y: this.heightAt(lx, lz) + 4.08, z: lz - 0.9 * Math.sin(ry) }); }   // v2.5e
       }
     }
     return out;
