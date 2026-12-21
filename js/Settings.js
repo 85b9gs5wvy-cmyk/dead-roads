@@ -19,7 +19,18 @@ export const DEFAULTS = {
   fov: 72,            // degrees, 60..90
   controls: 'auto',
   debugHud: false,    // v2.5: the green "DEV · GOD · STAMINA · GHOST" strip – off in normal play (Pause → Display, or ?debug in the URL)
+  daySpeed: 1,        // v2.6: day / night cycle speed multiplier (0.25 – 4; 1 = a 10-minute day)
 };
+
+export const DAY_SPEED_MIN = 0.25;
+export const DAY_SPEED_MAX = 4;
+export const DAY_SPEED_STEP = 0.25;
+/** v2.6: a safe day / night speed (bad or missing values → 1) */
+export function clampDaySpeed(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return 1;
+  return Math.round(Math.min(DAY_SPEED_MAX, Math.max(DAY_SPEED_MIN, n)) / DAY_SPEED_STEP) * DAY_SPEED_STEP;
+}
 
 /** v2.5: debug overlays on? (setting, or `?debug` / `#debug` in the page URL) */
 export function debugHudOn(s) {
@@ -79,6 +90,7 @@ export function loadSettings() {
   }
   s.qualityScale = Math.max(0, Math.min(100, Number(s.qualityScale) || 0));
   s.renderDistance = (typeof raw.renderDistance === 'number') ? clampRenderDistance(raw.renderDistance) : defaultRenderDistance();
+  s.daySpeed = clampDaySpeed(raw.daySpeed ?? 1);
   return s;
 }
 
@@ -86,6 +98,7 @@ export function loadSettings() {
 export function saveSettings(patch) {
   const s = { ...loadSettings(), ...patch };
   if ('renderDistance' in patch) s.renderDistance = clampRenderDistance(patch.renderDistance);
+  if ('daySpeed' in patch) s.daySpeed = clampDaySpeed(patch.daySpeed);
   try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(s)); } catch { /* private mode */ }
   return s;
 }

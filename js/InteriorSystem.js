@@ -18,6 +18,8 @@
 // Models: see tools/build_models_v12.py (Shell_NoCol / Interior_NoCol / Col_* / Door_Hinge / Loot_* / LightAnchor).
 import * as THREE from 'three';
 import * as CITY from './CityLayout.js';   // v2.5c: sealed-building feedback
+/** v2.6: how much of the outdoor ambient a room loses (by day vs at night) – see applyLighting */
+export const INDOOR_FILL = { hemiDay: 0.70, hemiNight: 0.82, envDay: 0.68, envNight: 0.80 };
 
 /** Per-model data in building-local coordinates (front = +Z). Must match tools/build_models_v12.py. */
 /** v2.5c: the door's collider in hinge space – the leaf's REAL extents (it was assumed to start at x=0 and be 7 cm thick;
@@ -965,10 +967,14 @@ export class InteriorSystem extends EventTarget {
   /** DayNightCycle.post hook (after weather): darker ambient indoors, thinner fog, dimmer lightning wash */
   applyLighting(dn, weather) {
     const k = this.indoor; if (k < 0.002) return;
+    const day = dn.daylight ?? 0;                          // v2.6: read before the indoor cut (sun-based, 0 at night)
     const nf = dn.nightFloor;                               // v1.5.1: no outdoor moonlight floor inside – interiors stay dark
     if (nf) { dn.hemi.intensity = Math.max(0, dn.hemi.intensity - nf.hemi * k); dn.sun.intensity = Math.max(0, dn.sun.intensity - nf.sun * k); dn.scene.environmentIntensity = Math.max(0, dn.scene.environmentIntensity - nf.env * k); }
-    dn.hemi.intensity *= 1 - 0.82 * k;
-    dn.scene.environmentIntensity *= 1 - 0.8 * k;
+    // v2.6: a little more daytime fill inside (the cut was 82 % hemi / 80 % environment at any hour – rooms read black at
+    // noon on a phone). By day it eases to 70 % / 68 %; at night it is unchanged, so the flashlight still matters.
+    // No lights are added: this only scales the two global ambient terms (INDOOR_FILL).
+    dn.hemi.intensity *= 1 - (INDOOR_FILL.hemiNight - (INDOOR_FILL.hemiNight - INDOOR_FILL.hemiDay) * day) * k;
+    dn.scene.environmentIntensity *= 1 - (INDOOR_FILL.envNight - (INDOOR_FILL.envNight - INDOOR_FILL.envDay) * day) * k;
     dn.scene.fog.density *= 1 - 0.55 * k;
     if (weather?.lightning) weather.lightning.intensity *= 1 - 0.6 * k;
   }

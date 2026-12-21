@@ -88,8 +88,18 @@ export class WeaponSystem {
     this.trigger = false; this.spin = 0; this.armReloadT = 0; this.armLoading = false;
     this.onArmShot = null;   // (def, hitPoint) – audio
 
+    // v2.6 (Step 6, iPhone input bleed): iOS Safari follows every tap with SYNTHETIC mousedown / mouseup / click events
+    // ~300 ms later – even when the button's pointerdown was preventDefault()ed – and they land on whatever is under the
+    // finger. Tapping Use / Search / Enter / Exit / Gas / a menu button therefore fired (or swung) through this listener.
+    // Touch input reaches the weapon only through the Attack button; the mouse path now ignores touch-mode games, any
+    // mouse event that follows a touch within 900 ms, clicks on UI elements, and anything inside the input guard window.
+    this.inputGuardUntil = 0;           // primary() is ignored until then (UI taps, modal close, vehicle enter / exit)
+    this.blocked = null;                // () => true while the weapon must stay quiet (driving, a modal open) – main.js
+    this._touchT = -1e9;
+    if (typeof document !== 'undefined') document.addEventListener('touchstart', () => { this._touchT = performance.now(); }, { capture: true, passive: true });
     document.addEventListener('mousedown', (e) => {
       if (!controller.enabled) return;
+      if (e.button === 0 && !this.mouseOk(e)) return;
       if (e.button === 0) { this.trigger = true; this.primary(); }
       if (e.button === 2 && this.isGun) this.aiming = true;
     });
@@ -225,8 +235,21 @@ export class WeaponSystem {
   // ---- Phase 5: weapons ------------------------------------------------------------------
   get hasPistol() { return !!this.pistol; }
 
+  /** v2.6: a real mouse click aimed at the game (not a synthetic one after a tap, not a click on HUD / menu UI) */
+  mouseOk(e) {
+    if (this.controller.touchMode) return false;
+    if (performance.now() - this._touchT < 900) return false;
+    if (e?.sourceCapabilities?.firesTouchEvents) return false;
+    if (typeof document !== 'undefined' && !document.pointerLockElement) {
+      const t = e?.target; if (t && t.tagName && t.tagName !== 'CANVAS' && t !== document.body && t !== document.documentElement) return false;
+    }
+    return true;
+  }
+  /** v2.6: ignore primary() for `ms` (a UI tap just happened) and let go of the trigger */
+  guard(ms = 350) { this.inputGuardUntil = Math.max(this.inputGuardUntil, performance.now() + ms); this.trigger = false; }
+  get guarded() { return performance.now() < this.inputGuardUntil || !!this.blocked?.(); }
   /** LMB / Attack button: swing or fire depending on the weapon in hand */
-  primary() { return this.current === 'pistol' ? this.fire() : this.current === 'shotgun' ? this.fireShotgun() : this.current === 'arm' ? this.fireArm() : this.trySwing(); }
+  primary() { if (this.guarded) { this.trigger = false; return false; } return this.current === 'pistol' ? this.fire() : this.current === 'shotgun' ? this.fireShotgun() : this.current === 'arm' ? this.fireArm() : this.trySwing(); }
 
   switchTo(name) {
     if (name === this.current || this.switchT > 0 || this.swinging || this.reloadT > 0 || this.armReloadT > 0) return false;
@@ -515,6 +538,7 @@ export class WeaponSystem {
   #updateArm(dt, lower) {
     const d = this.armDef, e = this.armModels.get(this.armId); if (!d) return;
     if (d.spinUp) this.spin = THREE.MathUtils.clamp(this.spin + (this.trigger ? dt : -dt * 0.7), 0, d.spinUp * 1.4);
+    if (this.trigger && this.guarded) this.trigger = false;   // v2.6: never keep firing into a vehicle / a menu
     if (d.auto && this.trigger && this.fireCd <= 0 && !this.busy()) this.fireArm();
     if (this.armReloadT > 0) {
       this.armReloadT -= dt;
@@ -592,6 +616,7 @@ export class WeaponSystem {
   // -----------------------------------------------------------------------------------
   update(dt) {
     const c = this.controller;
+    if (this.trigger && this.blocked?.()) this.trigger = false;   // v2.6: a held trigger is released by getting in a car / opening a menu
     this.#recoverKick(dt);
     // --- swing animation ------------------------------------------------------------
     let pose = POSES.rest;
@@ -671,6 +696,7 @@ export class WeaponSystem {
     const zh = zHits[0], wh = wHits[0];
     const xh = this.#extraHit(Math.min(zh?.distance ?? Infinity, wh?.distance ?? Infinity) + 0.05);   // Phase 7: plague hearts
     if (xh && this.extraTargets.hitObject(xh.object, this.damage * 1.5 * dmgMul, xh.point, new THREE.Vector3(this._dir.x, 0, this._dir.z).normalize(), 'melee')) {
+      if (xh.object.userData?.vehicle) { this.hitStop = 0.04; this.addShake(0.4); this.game.emitNoise(xh.point, 14, { loudness: 0.4, source: 'impact' }); this.onHitWorld?.(); return; }   // v2.6: a car door, not a body
       this.particles.bloodBurst(xh.point, this._dir, 30); this.hitStop = 0.08; this.addShake(0.6); this.onHitZombie?.(null, false, 'melee'); return;
     }
     if (zh && (!wh || zh.distance <= wh.distance + 0.05)) {

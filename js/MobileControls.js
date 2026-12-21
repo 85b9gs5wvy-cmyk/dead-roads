@@ -99,6 +99,10 @@ export class MobileControls {
       <div class="btn enter hide" data-b="enter">ENTER</div>
       <div class="btn siren hide" data-b="siren">Siren</div>`;
     document.body.appendChild(el);
+    // v2.6: iOS turns a tap into pointer events AND (≈300 ms later) synthetic mouse events + a click on whatever lies
+    // under the finger. preventDefault() on touchstart is the one thing that stops the synthetic ones – so no tap on this
+    // layer can reach WeaponSystem's mouse listener (Use / Search / Gas / Exit firing the gun).
+    el.addEventListener('touchstart', (e) => { if (e.cancelable) e.preventDefault(); }, { passive: false });
     this.b = {}; el.querySelectorAll('[data-b]').forEach((x) => { this.b[x.dataset.b] = x; });
     this.stick = el.querySelector('.stick'); this.knob = el.querySelector('.knob'); this.hint = el.querySelector('.stick-hint');
     this.stickId = null; this.lookId = null; this.R = 56;
@@ -139,6 +143,7 @@ export class MobileControls {
     // buttons
     const hold = (name, keys) => this.#hold(this.b[name], keys);
     const tap = (name, fn) => this.#tap(this.b[name], fn);
+    this.guardMs = 350;   // v2.6: after a Use / Search / Enter / Exit / menu tap, Attack is ignored this long (no bleed)
     tap('attack', () => { this.weapon.trigger = true; return this.weapon.primary ? this.weapon.primary() : this.weapon.trySwing(); });
     for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) this.b.attack.addEventListener(ev, () => { this.weapon.trigger = false; });   // v2.1: hold to fire automatics
     tap('swap', () => this.weapon.toggleWeapon?.());
@@ -152,7 +157,7 @@ export class MobileControls {
     // Phase 7: Throw – tap throws, long-press switches Molotov / Firecrackers
     {
       const b = this.b.throw; let timer = null, cycled = false;
-      b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); b.classList.add('on'); cycled = false;
+      b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); this.weapon.guard?.(this.guardMs); b.classList.add('on'); cycled = false;
         timer = setTimeout(() => { cycled = true; this.throwables?.cycle(); }, 450); });
       const up = (e) => { e?.preventDefault?.(); b.classList.remove('on'); if (timer) { clearTimeout(timer); timer = null; if (!cycled) this.throwables?.throw(); } };
       b.addEventListener('pointerup', up); b.addEventListener('pointercancel', () => { clearTimeout(timer); timer = null; b.classList.remove('on'); });
@@ -182,7 +187,7 @@ export class MobileControls {
 
   #hold(btn, keys) {
     const keySet = this.controller.keys;
-    const down = (e) => { e.preventDefault(); e.stopPropagation(); btn.setPointerCapture?.(e.pointerId); btn.classList.add('on'); keys.forEach((k) => keySet.add(k)); };
+    const down = (e) => { e.preventDefault(); e.stopPropagation(); this.weapon.guard?.(this.guardMs); btn.setPointerCapture?.(e.pointerId); btn.classList.add('on'); keys.forEach((k) => keySet.add(k)); };
     const up = (e) => { e.preventDefault(); btn.classList.remove('on'); keys.forEach((k) => keySet.delete(k)); };
     btn.addEventListener('pointerdown', down);
     btn.addEventListener('pointerup', up); btn.addEventListener('pointercancel', up); btn.addEventListener('lostpointercapture', up);
@@ -190,7 +195,7 @@ export class MobileControls {
   }
 
   #tap(btn, fn) {
-    btn.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); btn.classList.add('on'); fn(); });
+    btn.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); if (btn !== this.b.attack) this.weapon.guard?.(this.guardMs); btn.classList.add('on'); fn(); });
     const up = () => btn.classList.remove('on');
     btn.addEventListener('pointerup', up); btn.addEventListener('pointercancel', up);
   }
@@ -210,6 +215,9 @@ export class MobileControls {
     const driving = !!this.vehicle?.driving;
     const show = (name, v) => this.b[name].classList.toggle('hide', !v);
     for (const n of ['attack', 'torch', 'jump', 'crouch']) show(n, !driving);
+    // v2.6: a hidden button never gets its pointerup – entering a car with a finger on Attack left the trigger held, and
+    // the automatic in your hands kept firing when you got out. Hiding it lets go.
+    if (driving !== this._wasDriving) { this._wasDriving = driving; this.weapon.trigger = false; this.b.attack.classList.remove('on'); this.weapon.guard?.(500); }
     this.b.crouch.classList.toggle('on', !!this.controller.crouched);
     const gun = !driving && !!this.weapon.isGun;
     show('swap', !driving && (!!this.weapon.hasPistol || !!this.weapon.hasShotgun || (this.weapon.owned?.size ?? 0) > 0)); show('aim', gun); show('reload', gun);

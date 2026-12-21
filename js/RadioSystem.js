@@ -85,7 +85,7 @@ export class RadioSystem extends EventTarget {
 
   /** markers for MapSystem / the compass */
   mapMarkers() {
-    const out = [...(this.gridHook?.markers?.() ?? [])];   // v2.5b: the substation while the grid is down
+    const out = [...(this.gridHook?.markers?.() ?? []), ...(this.eventsHook?.markers?.() ?? [])];   // v2.5b: the substation while the grid is down · v2.6: world events
     const e = this.ev; if (!e || e.phase === 'done') return out;
     const p = e.actor?.pos ?? e.site.survivor;
     out.push({ x: p.x, z: p.z, kind: e.type === 'trader' ? 'trader' : 'sos', label: e.type === 'trader' ? e.trader : e.person.name.split(' ')[0] });

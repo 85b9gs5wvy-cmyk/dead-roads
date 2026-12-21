@@ -220,7 +220,7 @@ export class FactionSystem extends EventTarget {
   async #body(type, at) {
     const i = this.retired.findIndex((z) => z.type === type);
     const pos = new THREE.Vector3(at.x, 0, at.z); this.zombies.snap?.(pos); pos.y = this.heightAt(pos.x, pos.z);   // never inside a building
-    if (i >= 0) { const z = this.retired.splice(i, 1)[0]; z.pooled = false; z.fxDeadT = null; z.fxBody = true; this.zombies.deploy(z, pos, pos); z.state = 'Idle'; z.spawn.copy(pos); z.home.copy(pos); return z; }
+    if (i >= 0) { const z = this.retired.splice(i, 1)[0]; z.pooled = false; z.fxDeadT = null; z.fxBody = true; this.zombies.deploy(z, pos, pos); z.spawn.copy(pos);   /* v2.6: deploy() starts the walk clip – never overwrite its state */ z.home.copy(pos); return z; }
     try { const z = await this.zombies.addSpecial(type, pos); z.spawn.copy(pos); z.fxBody = true; return z; } catch (err) { console.warn('FactionSystem: no body for', type, err); return null; }
   }
   #retire(z) {

@@ -63,7 +63,7 @@ export class SaveManager {
       crates: scavenge.serialize(),
       vehicle: vehicle?.serialize() ?? null,
       outposts: outposts.map((o) => o.serialize()),
-      player: { x: p.x, y: p.y, z: p.z, yaw: controller.yaw, driving: !!vehicle?.driving },
+      player: { x: p.x, y: p.y, z: p.z, yaw: controller.yaw, driving: !!vehicle?.driving && !vehicle?.active?.rosterId },   // v2.6: a roster car is put back by RosterSystem (lazy), the player beside it
       // Phase 5 – plain values only (no object references → no circular JSON)
       weapon: this.weapon?.serialize() ?? null,
       weather: this.weather?.serialize() ?? null,
@@ -74,7 +74,9 @@ export class SaveManager {
       mapLore: this.map?.loreState?.() ?? undefined,   // v2.5: found lore pins + layer switch (omitted when untouched)
       grid: this.grid?.serialize?.() ?? undefined,      // v2.5b: county grid – delta-only (omitted while the county is pristine)
       sq: this.sideQuests?.serialize?.() ?? undefined,  // v2.5f: weapon side quests – Dead Harvest shape, omitted until one is touched
-      fx: this.factions?.serialize?.() ?? undefined,   // v2.5g: Black Pine factions + nemeses (+ camp flags), omitted until something happens
+      fx: this.factions?.serialize?.() ?? undefined,
+      vr: this.roster?.serialize?.() ?? undefined,       // v2.6: vehicle roster – unlocked cars + the ones you moved (compact)
+      we: this.events?.serialize?.() ?? undefined,       // v2.6: world-event cooldowns (roadblocks, flares, hordes, drops)   // v2.5g: Black Pine factions + nemeses (+ camp flags), omitted until something happens
       radio: this.radio?.serialize() ?? null,
       // Phase 7 – plain values only
       inventory: { ...(game.inventory ?? {}) },
@@ -156,7 +158,9 @@ export class SaveManager {
     this.map?.restoreLore?.(d.mapLore);     // v2.5: old saves have none – nothing changes
     this.grid?.restore?.(d.grid);           // v2.5b: old saves have none – the grid starts down, as in a new game
     this.sideQuests?.restore?.(d.sq);       // v2.5f: missing → every side quest available (Dead Harvest sqLoad migration)
-    this.factions?.restore?.(d.fx);         // v2.5g: missing → base standings, a fresh roster of captains (Black Pine fxLoad)
+    this.factions?.restore?.(d.fx);
+    this.roster?.restore?.(d.vr);           // v2.6: missing → the six free cars at their spots, nothing unlocked yet
+    this.events?.restore?.(d.we);           // v2.6: missing → fresh cooldowns         // v2.5g: missing → base standings, a fresh roster of captains (Black Pine fxLoad)
     this.radio?.restore(d.radio);
     this.fort?.restore(d.fort);             // v1.6: door armour first, so the saved door hp fits the reinforced maximum
     this.bosses?.restore(d.bosses);

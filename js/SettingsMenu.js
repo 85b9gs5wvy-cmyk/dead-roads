@@ -2,7 +2,7 @@
 //   PC: Esc (leaving mouse-look opens it) or P · Touch: the ‖ button.  The world freezes while it is open.
 //   Master / SFX / Horror-ambience volume · look sensitivity · invert Y · field of view (60–90°) · fullscreen ·
 //   Controls & survival guide · Save & quit to the Main Menu.  Settings persist (Settings.js).
-import { loadSettings, saveSettings, clampRenderDistance, debugHudOn, RENDER_MIN, RENDER_MAX } from './Settings.js';
+import { loadSettings, saveSettings, clampRenderDistance, clampDaySpeed, debugHudOn, RENDER_MIN, RENDER_MAX, DAY_SPEED_MIN, DAY_SPEED_MAX, DAY_SPEED_STEP } from './Settings.js';
 import { showGuide } from './GuideModal.js';
 
 const BASE_MOUSE = 0.0021, BASE_TOUCH = 0.0052;
@@ -51,6 +51,8 @@ export class SettingsMenu {
     this.el = document.createElement('div'); this.el.id = 'p8pause';
     document.body.appendChild(this.el);
     this.el.addEventListener('pointerdown', (e) => { if (e.target === this.el) this.close(); });
+    // v2.6: a drag on a slider (day / night speed, FOV …) stays in this panel – never a camera turn, a shot or a swing
+    for (const ev of ['pointerdown', 'pointermove', 'mousedown', 'touchstart', 'touchmove']) this.el.addEventListener(ev, (e) => { if (e.target !== this.el) e.stopPropagation(); }, { passive: true });
     window.addEventListener('keydown', (e) => {
       if (document.getElementById('p8guide')) return;          // the guide handles its own Esc
       if (e.code === 'Escape' && this.isOpen) { e.preventDefault(); this.close(); }
@@ -72,6 +74,7 @@ export class SettingsMenu {
     document.body.classList.toggle('debug-hud', debugHudOn(s));   // v2.5: gates the DEV cheat strip
     if (w) w.baseFov = s.fov; c.baseFov = s.fov;
     if ('sprintFov' in c) c.sprintFov = s.fov + 8;
+    if (this.dayNight) this.dayNight.speedMul = clampDaySpeed(s.daySpeed);   // v2.6
   }
 
   open() {
@@ -107,6 +110,7 @@ export class SettingsMenu {
       <h4>Display</h4>
       ${slider('fov', 'Field of view', 60, 90, 1, (v) => `${v}°`)}
       ${slider('renderDistance', 'Render distance', RENDER_MIN, RENDER_MAX, 10, (v) => `${v}m`)}
+      ${this.dayNight ? slider('daySpeed', 'Day / night speed', DAY_SPEED_MIN, DAY_SPEED_MAX, DAY_SPEED_STEP, (v) => `${Number(v).toFixed(2).replace(/0$/, '')}×`) : ''}
       ${document.fullscreenEnabled ? `<div class="tog ${fullscreen ? 'on' : ''}" data-tog="fullscreen"><span>Fullscreen</span><div class="sw"></div></div>` : ''}
       <div class="tog ${s.debugHud ? 'on' : ''}" data-tog="debugHud"><span>Debug overlays (cheat status strip)</span><div class="sw"></div></div>
       <div class="btns">
@@ -117,9 +121,9 @@ export class SettingsMenu {
     this.el.querySelectorAll('input[type=range]').forEach((r) => r.addEventListener('input', () => {
       const k = r.dataset.k;
       const v = k === 'fov' || k === 'renderDistance' ? Math.round(+r.value) : +r.value;
-      this.s = saveSettings({ [k]: k === 'renderDistance' ? clampRenderDistance(v) : v });
+      this.s = saveSettings({ [k]: k === 'renderDistance' ? clampRenderDistance(v) : k === 'daySpeed' ? clampDaySpeed(v) : v });
       const o = this.el.querySelector(`[data-o="${k}"]`);
-      o.textContent = k === 'fov' ? `${v}°` : k === 'renderDistance' ? `${this.s.renderDistance}m` : k === 'sensitivity' ? `${v.toFixed(2)}×` : `${Math.round(v * 100)}%`;
+      o.textContent = k === 'fov' ? `${v}°` : k === 'renderDistance' ? `${this.s.renderDistance}m` : k === 'sensitivity' ? `${v.toFixed(2)}×` : k === 'daySpeed' ? `${this.s.daySpeed.toFixed(2).replace(/0$/, '')}×` : `${Math.round(v * 100)}%`;
       this.apply();
       if (k === 'renderDistance') this.onRenderDistance?.(this.s.renderDistance);
       if (k === 'sfx' || k === 'master') this.audio?.click?.();

@@ -1102,6 +1102,7 @@ export class DayNightCycle extends EventTarget {
     this.hour = startHour;
     this.day = 1;
     this.paused = false;
+    this.speedMul = 1;   // v2.6: Pause → Display "Day / night speed" (only the clock – siege, surge and quest timers run on real time)
     const flat = new THREE.Vector3(sunDir.x, 0, sunDir.z).normalize();
     this.azimuth = Math.atan2(flat.x, flat.z);
     this.phase = this.#phaseOf(this.hour);
@@ -1129,7 +1130,8 @@ export class DayNightCycle extends EventTarget {
 
   update(dt) {
     if (this.paused) return;
-    this.#advance((dt / this.lengthSec) * 24);
+    const k = Number.isFinite(this.speedMul) ? Math.min(4, Math.max(0.25, this.speedMul)) : 1;
+    this.#advance((Math.min(dt, 0.25) * k / this.lengthSec) * 24);   // a long frame never skips a phase or a dawn
     this.apply();
   }
 

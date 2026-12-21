@@ -58,6 +58,7 @@ export class MapSystem {
     this.#setBounds();
     this.radio = null;          // set later (RadioSystem) – adds event icons
     this.hearts = null;         // Phase 7: PlagueHeartSystem – pulsing crimson icons
+    this.roster = null;         // v2.6: RosterSystem – parked roster cars not yet streamed in
     this.factions = null;       // v2.5g: FactionSystem – camps once found (hostile / TRAITOR / friendly …) and live nemeses nearby
     this.bosses = null;         // v1.6: BossSystem – skull icons for living Juggernauts, a crate for an untouched stash
     this.throwables = null;     // Phase 7: fires / firecrackers
@@ -505,7 +506,11 @@ export class MapSystem {
     const baked = settled ? (bv.boxes ?? []) : [];
     const placeLabels = () => {
       const placed = []; g.font = `600 ${fs}px "Segoe UI", sans-serif`; g.textAlign = 'center'; g.lineJoin = 'round';
-      const box = (tx, ty, w, h) => [tx - w / 2 - 2 * s, ty - h * 0.85 - 1 * s, tx + w / 2 + 2 * s, ty + h * 0.25 + 1 * s];
+      // v2.6: zoomed right in, a street can hold a name on every door – give names more breathing room and cap how many
+      // minor ones (houses, generic buildings, areas: prio ≤ 4) are drawn; important names (≥ 5) are never budgeted
+      const near = (this._mpp ?? 9) < 0.75, pad = near ? 6 * s : 2 * s;
+      let minor = near ? Math.max(6, Math.round((W * H) / (26000 * s * s))) : Infinity;
+      const box = (tx, ty, w, h) => [tx - w / 2 - pad, ty - h * 0.85 - pad / 2, tx + w / 2 + pad, ty + h * 0.25 + pad / 2];
       const inFrame = (b) => b[0] >= 0 && b[2] <= W && b[1] >= 0 && b[3] <= H;
       // v2.5c: one name per cluster – the same text anchored within 48 css px (two "Juggernaut"s at the world zoom) is drawn once,
       // as "Juggernaut ×2", at the higher-priority anchor
@@ -516,6 +521,7 @@ export class MapSystem {
         merged.push({ ...L, base: L.txt, n: 1 });
       }
       for (const L of merged) {
+        if (L.prio <= 4 && minor <= 0) continue;
         const w = g.measureText(L.txt).width, h = fs, gap = 3 * s, r = L.r;
         const spots = { below: [L.x, L.y + r + gap + h * 0.85], above: [L.x, L.y - r - gap], right: [L.x + r + gap + w / 2, L.y + h * 0.35], left: [L.x - r - gap - w / 2, L.y + h * 0.35] };
         const order = L.first === 'above' ? ['above', 'below', 'right', 'left'] : r ? ['below', 'above', 'right', 'left'] : ['below'];
@@ -544,7 +550,7 @@ export class MapSystem {
         if (Math.abs(at[1] - (L.y + h * 0.35)) > (r + h * 1.4 + gap) && Math.abs(at[0] - L.x) < w / 2 + 1) {   // stepped away – a thin leader back to the icon
           g.save(); g.strokeStyle = 'rgba(233,225,210,.35)'; g.lineWidth = 1 * s; g.beginPath(); g.moveTo(L.x, L.y + Math.sign(at[1] - L.y) * r); g.lineTo(L.x, at[1] - (at[1] > L.y ? h * 0.9 : -h * 0.2)); g.stroke(); g.restore();
         }
-        placed.push(at[2]);
+        placed.push(at[2]); if (L.prio <= 4) minor--;
         g.lineWidth = 3 * s; g.strokeStyle = 'rgba(12,10,8,.78)'; g.strokeText(L.txt, at[0], at[1]); g.fillStyle = L.col; g.fillText(L.txt, at[0], at[1]);
       }
       g.textAlign = 'left';
@@ -691,9 +697,9 @@ export class MapSystem {
     // radio events
     for (const ev of this.radio?.mapMarkers?.() ?? []) {
       const [x, y] = this.toMap(ev.x, ev.z);
-      const col = ev.kind === 'trader' ? COL.trader : ev.kind === 'grid' ? COL.grid : COL.sos;   // v2.5b: 'grid' = the substation
+      const col = ev.col ?? (ev.kind === 'trader' ? COL.trader : ev.kind === 'grid' ? COL.grid : COL.sos);   // v2.5b: 'grid' = the substation · v2.6: world events bring their own
       dot(x, y, 7 * s, 'rgba(0,0,0,.45)', col);
-      glyph(ev.kind === 'trader' ? '$' : ev.kind === 'grid' ? '\u26A1' : 'SOS', x, y + 3.5 * s, col, ev.kind === 'sos' || !ev.kind ? 7.5 : 10); occupy(x, y, 7 * s);
+      glyph(ev.glyph ?? (ev.kind === 'trader' ? '$' : ev.kind === 'grid' ? '\u26A1' : 'SOS'), x, y + 3.5 * s, col, ev.glyph ? (ev.glyph.length > 2 ? 7 : 10) : ev.kind === 'sos' || !ev.kind ? 7.5 : 10); occupy(x, y, 7 * s);
       label(ev.label, x, y, col, 8, 7 * s);
     }
     // v2.4: contacts (role letter), contract objectives (numbered diamonds, green when ready to turn in), Quest Boards
@@ -725,6 +731,11 @@ export class MapSystem {
       g.fillRect(-4.5 * s, -4.5 * s, 9 * s, 9 * s); g.strokeRect(-4.5 * s, -4.5 * s, 9 * s, 9 * s); g.restore();
       glyph(found ? '◆' : '?', x, y + 3 * s, found ? '#bff3ea' : 'rgba(191,243,234,.7)', found ? 7 : 8);
       occupy(x, y, 6 * s); if (found && !far) label(L.title, x, y, '#9fe3d6', 3, 6 * s);
+    }
+    // v2.6: roster cars that are parked out of streaming range – a hollow car outline where each waits for you
+    for (const m of this.roster?.markers?.() ?? []) {
+      const [x, y] = this.toMap(m.x, m.z); if (x < -10 || y < -10 || x > W + 10 || y > H + 10) continue;
+      g.save(); g.strokeStyle = m.kind === 'cruiser' ? '#e8e8e4' : COL.truck; g.lineWidth = 1.4 * s; g.strokeRect(x - 3 * s, y - 6 * s, 6 * s, 12 * s); g.restore(); occupy(x, y, 6 * s);
     }
     // truck + v1.5 drivable police cruisers (black & white body, red / blue bar; flashing when the siren is on)
     for (const v of this.vehicle?.list ?? (this.vehicle ? [this.vehicle] : [])) {
@@ -829,7 +840,12 @@ export class MapSystem {
   #drawCompass() {
     const g = this.cctx, W = 680, H = g.canvas.height, span = Math.PI * 0.85;   // ±76° visible
     const y0 = this.touch ? 26 : 18;                                 // v2.5c: top of the strip; a label row above and below it
-    const heading = -this.controller.yaw;                           // bearing, clockwise from north (−Z)
+    // v2.6: heading + position from the camera itself. While driving, VehicleSystem keeps controller.yaw as a look
+    // offset from the car's nose (0 = straight ahead), so the old -controller.yaw froze the strip on "N" and the
+    // markers on your on-foot spot. The camera is right on foot and in every car view.
+    const cam = this.camera?.getWorldDirection ? this.camera : null;
+    let heading = -this.controller.yaw;                             // bearing, clockwise from north (−Z)
+    if (cam) { cam.getWorldDirection(this._cDir ??= new THREE.Vector3()); if (Math.hypot(this._cDir.x, this._cDir.z) > 1e-4) heading = Math.atan2(this._cDir.x, -this._cDir.z); }
     g.clearRect(0, 0, W, H);
     const grd = g.createLinearGradient(0, 0, W, 0);
     grd.addColorStop(0, 'rgba(0,0,0,0)'); grd.addColorStop(0.15, 'rgba(0,0,0,.35)'); grd.addColorStop(0.85, 'rgba(0,0,0,.35)'); grd.addColorStop(1, 'rgba(0,0,0,0)');
@@ -844,7 +860,7 @@ export class MapSystem {
       else { g.fillStyle = `rgba(233,225,210,${0.25 * alpha + 0.1})`; g.fillRect(x - 1, y0 + 4, 2, 8); }
     }
     g.fillStyle = 'rgba(227,201,140,.9)'; g.fillRect(W / 2 - 1, y0 - 4, 2, 6);
-    const p = this.controller.position;
+    const p = cam ? cam.getWorldPosition(this._cPos ??= new THREE.Vector3()) : this.controller.position;
     const labels = [];
     const mark = (pos, col, text, always = false, prio = 9) => {
       const b = Math.atan2(pos.x - p.x, -(pos.z - p.z));
@@ -858,7 +874,7 @@ export class MapSystem {
       g.closePath(); g.fill();
       if (text) labels.push({ x, col, text, dist, prio });
     };
-    for (const ev of this.radio?.mapMarkers?.() ?? []) mark(ev, ev.kind === 'trader' ? COL.trader : ev.kind === 'grid' ? COL.grid : COL.sos, ev.kind === 'trader' ? '$' : ev.kind === 'grid' ? '\u26A1' : 'SOS', !this.waypoint, ev.kind === 'grid' ? 1 : ev.kind === 'sos' ? 2 : 3);
+    for (const ev of this.radio?.mapMarkers?.() ?? []) mark(ev, ev.col ?? (ev.kind === 'trader' ? COL.trader : ev.kind === 'grid' ? COL.grid : COL.sos), ev.glyph ?? (ev.kind === 'trader' ? '$' : ev.kind === 'grid' ? '\u26A1' : 'SOS'), !this.waypoint, ev.kind === 'grid' ? 1 : ev.kind === 'sos' ? 2 : ev.prio ?? 3);
     const home = this.pois.find((q) => q.kind === 'home');
     if (home && Math.hypot(home.x - p.x, home.z - p.z) > 25) mark(home, 'rgba(227,201,140,.75)', null);
     if (this.waypoint) mark(this.waypoint, COL.way, '◆', true, 0);
@@ -945,7 +961,11 @@ export class MapSystem {
   discoverLore(id, { silent = false } = {}) {
     if (this.lore.found.has(id)) return false;
     this.lore.found.add(id); const p = this.lore.pins.find((q) => q.id === id);
-    if (p && !silent) this.hud.toast?.(`Discovered: ${p.title}${p.sector ? ` · ${p.sector}` : ''}`);
+    if (p && !silent) {
+      this.hud.toast?.(`Discovered: ${p.title}${p.sector ? ` · ${p.sector}` : ''}`);
+      if (p.note) this.hud.subtitle?.(`Field note · ${p.sector ?? 'Lore'}`, p.note, 9);   // v2.6: County Grid Sector 7 story beats
+    }
+    this.onLore?.(id);   // v2.6: save moment
     if (this.isOpen) this.#draw();
     return true;
   }

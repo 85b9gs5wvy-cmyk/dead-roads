@@ -25,6 +25,8 @@ import { NpcActor, SURVIVOR_URL } from './FollowerSystem.js';
 import { ARSENAL, ARSENAL_IDS, CLASS_LABEL } from './Arsenal.js';
 
 // ------------------------------------------------------------------ gun tiers
+/** v2.6: points behind / beside the Quest Board (board-local, front = +Z) that must be clear before it is placed */
+export const BOARD_BACK = [[-1.3, -0.6], [0, -0.6], [1.3, -0.6], [-1.45, 0], [1.45, 0]];
 export const TIERS = [
   { n: 1, name: 'Starter · Scavenge', guns: ['glock17_pistol', 'm1911_pistol', 'luger_p08', 'revolver', 'uzi_smg', 'sten_smg', 'sawed_off_shotgun', 'mp5k_smg'] },
   { n: 2, name: 'Farm & Outpost', guns: ['deagle_pistol', 'usp45_silenced', 'p90_smg', 'ppsh_smg', 'kriss_vector', 'spas12_shotgun', 'ak47_rifle', 'm16a4_rifle', 'm1_garand'] },
@@ -682,6 +684,10 @@ export class ContractSystem extends EventTarget {
       const ends = [W(lx - 1.25, lz), W(lx + 1.25, lz)], stand = W(lx, lz + 1.25), y = this.#free(m.x, m.z, A.y ?? null, 0.35);
       if (y === null || ends.some((e) => this.#free(e.x, e.z, A.y ?? null, 0.3) === null) || this.#free(stand.x, stand.z, A.y ?? null, 0.35) === null) continue;
       if (ends.some((e) => Math.abs(this.zombies.groundAt?.(e.x, e.z, y + 0.6) ?? y) - y > 0.25)) continue;   // level ground only
+      // v2.6: the board is 2.76 m wide and reaches 0.35 m BEHIND its origin – only the front line was probed, so against
+      // a shed or garage the back of the frame sank into the corrugated siding (whose visual panels sit proud of their
+      // collider). Its back corners and back centre now need 0.6 m of clear air too.
+      if (BOARD_BACK.some(([bx, bz]) => { const q = W(lx + bx, lz + bz); return this.#free(q.x, q.z, A.y ?? null, 0.3) === null; })) continue;
       const o = this.boardModel ? this.boardModel.scene.clone(true) : new THREE.Mesh(boardGeometry(), _boardMat);
       o.name = `QuestBoard_${B.key}`; o.position.set(m.x, y, m.z); o.rotation.y = A.yaw;
       o.traverse?.((q) => { if (q.isMesh) { q.castShadow = true; q.receiveShadow = true; } });

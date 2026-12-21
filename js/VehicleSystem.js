@@ -417,6 +417,14 @@ export class VehicleSystem extends EventTarget {
     }
   }
 
+  /** v2.6: outside damage (gunfire / a crowbar from someone on foot) – same wear and the same "wrecked" event as crashes */
+  damage(n, { source = 'gun' } = {}) {
+    if (!(n > 0) || this.disposed) return 0;
+    const before = this.health; this.#hurt(n);
+    this.lastHit = { source, t: performance.now() };
+    return before - this.health;
+  }
+
   /** Phase 7: repair to full (toolkit or cheat) */
   repair(full = true) { this.health = full ? 100 : Math.min(100, this.health + 60); this.dispatchEvent(new CustomEvent('repaired')); }
 
@@ -618,7 +626,7 @@ export class VehicleFleet extends EventTarget {
   /** plain JSON. The pickup's own fields stay at the top level (older saves / relocation checks read x / z). */
   serialize() {
     const t = this.truck.serialize();
-    const kept = this.list.filter((v) => !v.spawned);   // v2.2: cheat-spawned vehicles are not part of the save
+    const kept = this.list.filter((v) => !v.spawned && !v.rosterId);   // v2.2: cheat-spawned vehicles are not part of the save · v2.6: roster cars save under `vr`
     return { ...t, fleet: kept.slice(1).map((v) => v.serialize()), active: Math.max(0, kept.indexOf(this.active)) };
   }
   restore(d) {
@@ -627,4 +635,25 @@ export class VehicleFleet extends EventTarget {
     if (Array.isArray(d.fleet)) d.fleet.forEach((s, i) => { if (s && this.list[i + 1]) this.list[i + 1].restore(s); });
     this.active = this.list[Math.max(0, Math.min(this.list.length - 1, d.active | 0))] ?? this.truck;
   }
+}
+
+/** v2.6: WeaponSystem.extraTargets = Plague Hearts + vehicles (meshes() / hitObject(), see PlagueHeartSystem) */
+export function makeHitTargets({ hearts, vehicles, player, particles: fx }) {
+  const cache = new Map();   // vehicle → its meshes
+  const meshesOf = (v) => { let m = cache.get(v); if (!m || m.root !== v.root) { m = { root: v.root, list: [] }; v.root.traverse((o) => { if (o.isMesh) { o.userData.vehicle = v; m.list.push(o); } }); cache.set(v, m); } return m.list; };
+  const K = { melee: 0.04, heavy: 0.05, shotgun: 0.05, pistol: 0.06, gun: 0.06 };
+  return {
+    meshes() {
+      const out = [...(hearts?.meshes?.() ?? [])], p = player();
+      for (const v of vehicles()) { if (v.driving || v.disposed || !v.root?.visible) continue; if (Math.hypot(v.pos.x - p.x, v.pos.z - p.z) > 90) continue; out.push(...meshesOf(v)); }
+      return out;
+    },
+    hitObject(obj, amount, point, dir, kind = 'gun') {
+      if (hearts?.hitObject?.(obj, amount, point, dir, kind)) return true;
+      const v = obj?.userData?.vehicle; if (!v || v.driving) return false;
+      v.damage(amount * (K[kind] ?? 0.06), { source: kind });
+      fx?.sparkBurst?.(point, dir ? dir.clone().negate() : new THREE.Vector3(0, 1, 0), kind === 'melee' ? 14 : 8);
+      return true;
+    },
+  };
 }

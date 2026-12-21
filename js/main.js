@@ -22,7 +22,7 @@ import { AudioDirector } from './AudioDirector.js';
 import { FlashlightSystem } from './FlashlightSystem.js';
 import { CommunityManager, TRAITS } from './CommunityManager.js';
 import { BaseManager, FACILITIES, CRAFTS, HOME_BASES, STARTING_SAFEHOUSE_POS, startingSpawn } from './BaseManager.js';
-import { VehicleSystem, VehicleFleet, CRUISER, CFG as TRUCK_CFG } from './VehicleSystem.js';
+import { VehicleSystem, VehicleFleet, CRUISER, CFG as TRUCK_CFG, makeHitTargets } from './VehicleSystem.js';
 import { STYLIZED, adapt as adaptStylized } from './StylizedVehicles.js';   // v2.1
 import { skinVehicle } from './VehicleSkins.js';   // v2.3 stage 3: shared paint / parts / chrome textures
 import { Furnishing, UtilitySystem, FURNISH_ALIAS } from './Furnishing.js';      // v2.1 Stage B
@@ -63,6 +63,8 @@ import { HERO_SITES, heroRects } from './HeroSites.js';                   // v2.
 import { HeroPlotSystem } from './HeroPlots.js';
 import { FactionSystem } from './FactionSystem.js';                        // v2.5g Step 5: Black Pine factions, nemeses, traitor camps
 import { CAMPS, campRects } from './FactionSites.js';                      // v2.5g
+import { RosterSystem } from './VehicleRoster.js';                         // v2.6 Step 6: more of the existing cars, out in the county
+import { WorldEvents } from './WorldEvents.js';                            // v2.6 Step 6: roadblocks, flares, hordes, supply drops
 import { SideQuestSystem } from './SideQuestSystem.js';                    // v2.5f Step 4: Dead Harvest weapon side quests                     // v2.5e Step 3: windows / lamps / Route 9 poles follow the grid
 import { GridSystem } from './GridSystem.js';                       // v2.5b: Dead Harvest power grid (js/PowerGrid.js) wired to the county                         // v2.5: farm / mill sub-areas (instanced, distance-culled)                       // v2.5: open-world bands (Old Town Core … Outer Quarantine Rim)                         // v2.5: discovery / lore pin layer
 import { Towns } from './Towns.js';                               // v2.0             // v1.7
@@ -405,11 +407,12 @@ let grassField = null;  // v2.5c
 let gridVis = null;     // v2.5e
 let heroes = null, sideQuests = null;   // v2.5f
 let factions = null;                    // v2.5g
+let roster = null, worldEvents = null, makeVehicle = null;   // v2.6
 let gridSys = null;     // v2.5b   // v2.1: far terrain + countryside POIs
 const ruralOutposts = [];   // v2.0: roads   // v1.8: quests // v1.7: Route 9 North props, lazily streamed outer landmarks
 
-function overlayOpen(st) { st.lock = controller.enabled; st.paused = !paused; paused = true; controller.releaseLock(); }
-function overlayClose(st) { if (st.paused) paused = false; st.paused = false; if (st.lock || TOUCH) controller.requestLock(); }
+function overlayOpen(st) { st.lock = controller.enabled; st.paused = !paused; paused = true; controller.releaseLock(); if (weapon) weapon.trigger = false; }
+function overlayClose(st) { if (st.paused) paused = false; st.paused = false; if (st.lock || TOUCH) controller.requestLock(); weapon?.guard?.(400); }   // v2.6: the tap that closed a menu never fires the gun
 
 function rectOf(obj, pad = 0.2) {
   const b = new THREE.Box3().setFromObject(obj);
@@ -782,15 +785,26 @@ async function boot() {
     for (const v of vehicle.list) v.touch = TOUCH;
     hud.vehicle = vehicle;
     vehicle.addEventListener('siren', (e) => { if (e.detail) hud.toast('SIREN ON — every zombie for blocks is coming to the car', true); else hud.toast('Siren off'); saves?.saveNow('siren'); });
-    vehicle.addEventListener('enter', () => { weapon.root.visible = false; controller.sprinting = false; controller.crouched = false; flashlight.on && flashlight.toggle(); hud.prompt(null); hud.progress(0); });
+    vehicle.addEventListener('enter', () => { weapon.guard?.(600); weapon.root.visible = false; controller.sprinting = false; controller.crouched = false; flashlight.on && flashlight.toggle(); hud.prompt(null); hud.progress(0); });
     vehicle.addEventListener('exit', () => {
+      weapon.guard?.(600);   // v2.6: the Exit tap (and its synthetic click) never fires the gun you are holding
       weapon.root.visible = true;
       for (const sys of [base, scavenge, outpost, interior]) if (sys) sys._ePrev = true;
       saves?.saveNow('vehicle');
     });
     vehicle.addEventListener('crash', (e) => weapon.addShake(Math.min(1, e.detail / 12)));
     vehicle.addEventListener('roadkill', () => { weapon.addShake(0.45); weapon.hitStop = 0.05; community.addKill(); });
+    // v2.6: one factory for every extra car (roster) – the same rigs, skins and configs as the cars above
+    makeVehicle = async (kind, name) => {
+      let model, cfg;
+      if (kind === 'pickup') { model = (await models.load('./models/pickup_truck.glb')).scene; cfg = { ...TRUCK_CFG, sharedLights: true }; name ??= 'Pickup truck'; }
+      else if (kind === 'cruiser') { model = (await models.load('./models/police_cruiser.glb')).scene; cfg = { ...CRUISER, sharedLights: true }; name ??= 'Police cruiser'; }
+      else { const spec = STYLIZED.find((q) => q.id === kind); if (!spec) return null; ({ model, cfg } = adaptStylized(skinVehicle((await models.load(spec.model)).scene, models), spec)); name ??= spec.label; }
+      scene.add(model);
+      return new VehicleSystem({ scene, model, camera, controller, game, hud, audio, zombies, particles, heightAt: groundHeight, base, cfg, name });
+    };
     const busy = weapon.busy; weapon.busy = () => busy() || vehicle.driving;
+    weapon.blocked = () => vehicle.driving || paused || !controller.enabled;   // v2.6: no trigger held through a car or a menu
   }
   if (shed) {
     outpost = new OutpostSystem({ scene, model: shed, game, hud, zombies, controller, camera, base, audio, name: 'Route 9 Garage', cost: 6 });
@@ -1081,6 +1095,12 @@ async function boot() {
       killNearby: () => hud.toast(`Killed ${zombies.killNearby(controller.position, 40)} zombies`),
       siege: () => { if (!siege.warn('noise')) hud.toast('A siege is already under way'); },
       quest: () => { const r = quests?.offerByRadio(); hud.toast(r ? 'Radio: a survivor needs a favour' : quests?.active ? 'A personal quest is already active' : 'Nobody is resting at base to ask'); },
+      worldEvent: async () => {   // v2.6
+        if (!worldEvents) return;
+        if (worldEvents.active) { hud.toast(`A ${worldEvents.active.kind} event is already running`); return; }
+        const order = ['ambush', 'flare', 'horde', 'drop'], k = order[(worldEvents.S.n ?? 0) % 4];
+        const e = await worldEvents.start(k); hud.toast(e ? `World event: ${k}` : `No room for a ${k} here – try somewhere else`);
+      },
       radio: async () => { const kind = await radio.trigger(); hud.toast(kind === 'trader' ? 'Radio: a trader is on the air' : 'Radio: distress call'); },
       teleport: teleportTo,
       // v2.2 test kit
@@ -1171,12 +1191,17 @@ async function boot() {
   hearts = new PlagueHeartSystem({
     scene, loader: models, zombies, game, hud, audio, controller, particles, community, dayNight,
     spots: HEARTS.map((h) => ({ ...h, pos: new THREE.Vector3(h.x, groundHeight(h.x, h.z), h.z), yaw: Math.random() * 6.28 })),
+    doors: () => interior.mapShapes().map((b) => b.door).filter(Boolean),   // v2.6: socketHeart keeps doorways clear
     safeBases: SAFE_BASES,   // v2.5c: waves never land inside SAFE.wave of a claimable base
     onOpen: () => overlayOpen(heartSt), onClose: () => overlayClose(heartSt),
     onNewGame: () => { SaveSystem.clear(); location.reload(); },
   });
   await hearts.init();
-  weapon.extraTargets = hearts; throwables.hearts = hearts; map.hearts = hearts;
+  // v2.6: bullets, pellets and crowbars hit vehicles too (on foot). The hearts' hook is widened into a composite: hearts
+  // first, then any vehicle within 90 m (meshes cached per vehicle, refreshed when the fleet changes). ~6 % of a hit's
+  // damage dents the body – a sedan soaks up 30–40 rifle rounds before it is wrecked.
+  weapon.extraTargets = makeHitTargets({ hearts, vehicles: () => vehicle?.list ?? [], player: () => controller.position, particles });
+  throwables.hearts = hearts; map.hearts = hearts;
   hearts.addEventListener('destroyed', () => saves.saveNow('heart'));
   // ---- v1.6: the Juggernauts --------------------------------------------------------------
   setStatus('Loading world… something heavy is walking downtown', 0.996);
@@ -1195,7 +1220,7 @@ async function boot() {
   // ---- Phase 8: pause & settings ---------------------------------------------------------
   const pauseSt = {};
   settings = new SettingsMenu({
-    audio, controller, weapon, mobile, touch: TOUCH, quality: qName,
+    audio, controller, weapon, mobile, touch: TOUCH, quality: qName, dayNight,   // v2.6: the day / night speed slider
     canOpen: () => !!community && !kiaOpen && !game.dead && !hud.menuOpen && !cheats?.isOpen && !map?.isOpen && !radio?.isTrading && !contracts?.isOpen && !hearts?.isVictoryOpen,
     canSave: () => !game.dead && !kiaOpen,
     onOpen: () => { pauseSt.paused = !paused; paused = true; hud.prompt(null); hud.progress(0); if (TOUCH) controller.releaseLock(); else if (controller.enabled) controller.releaseLock(); },
@@ -1293,6 +1318,19 @@ async function boot() {
   { const k0 = zombies.onKill; zombies.onKill = (z) => { if (!z.cfg?.human) k0?.(z); factions.onKill(z); }; }   // raiders are not zombie kills
   if (contracts) contracts.factions = factions;
   map.factions = factions; saves.factions = factions;
+  // v2.6 Step 6: the vehicle roster (the existing cars parked around the county, four of them earned) and world events
+  if (vehicle && makeVehicle) {
+    roster = new RosterSystem({ make: makeVehicle, fleet: vehicle, touch: TOUCH, controller, hud, radio, map,
+      addCull: (v) => addCullRoot(v.root, { vehicle: v }),
+      dropCull: (v) => { const ci = cullRoots.findIndex((c) => c.vehicle === v); if (ci >= 0) cullRoots.splice(ci, 1); },
+      sq: (id) => sideQuests?.state?.quests?.[id]?.st, rep: (f) => factions?.M?.FS?.rep?.[f], hostile: (f) => !!factions?.M?.hostile?.(f), tier: () => contracts?.tier ?? 1 });
+    map.roster = roster; saves.roster = roster;
+    roster.addEventListener('changed', () => saves?.saveNow('roster'));
+  }
+  worldEvents = new WorldEvents({ scene, loader: models, zombies, siege, factions, radio, hud, map, controller, camera, heightAt: groundHeight, game, bases: SAFE_BASES, dayNight });
+  if (radio) radio.eventsHook = worldEvents;
+  saves.events = worldEvents;
+  worldEvents.addEventListener('changed', () => saves?.saveNow('event'));
   factions.addEventListener('changed', () => saves?.saveNow('factions'));
   gridVis = new GridVisuals({ scene, gridSys, env, interior, heroes, countryside: country, districts, towns, quality: Q }).build();
   window.__GRIDVIS = gridVis;
@@ -1690,6 +1728,8 @@ function loop() {
     contracts?.update(dt, { paused, driving });   // v2.4
     sideQuests?.update(dt, { paused, driving });  // v2.5f
     factions?.update(dt, { paused, driving });    // v2.5g
+    roster?.update(paused ? 0 : dt);              // v2.6
+    worldEvents?.update(dt, { paused, driving }); // v2.6
     hearts?.update(dt, { paused });
     fort?.update(dt, { paused, driving, view: renderDist, focus: _cam });   // v1.6
     if (!paused) perimeter?.update(dt);   // v2.5c: the yard gate

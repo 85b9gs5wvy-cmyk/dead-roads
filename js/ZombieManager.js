@@ -279,6 +279,7 @@ export class ZombieManager {
   #releaseVisual(z) {
     if (!z.visual || !z._bundle) return;
     if (z.look) this.#applyLook(z, false);   // v2.5g: the spare rig goes back plain
+    this.#unpose(z); z._pose = null;          // v2.6: the spare rig goes back without this zombie's posture
     z.mixer?.stopAllAction(); z.anim = null;
     this.scene.remove(z.root);
     z.root.visible = false;
@@ -400,8 +401,31 @@ export class ZombieManager {
   }
 
   /** layered on top of the animation clips each frame (mixer rewrites the joints every update) */
+  /**
+   * v2.6 (Step 6, the "spinning Juggernaut" fix): three.js' PropertyMixer only writes a bone when its animated value
+   * CHANGED since the last frame. A clip that holds a joint still (the Juggernaut's Shamble keeps Neck and Forearm_R
+   * constant, a clamped Attack / Hit holds every joint) therefore never resets that bone, and #posture's rotateX /
+   * rotateZ piled up frame after frame – the neck and arms wound round and round while walking. Now #posture remembers
+   * the animated pose it started from and #unpose puts it back before the next mixer update, so the posture is applied
+   * to the clip's pose exactly once per frame whatever the mixer does.
+   */
+  #unpose(z) {
+    const P = z._pose; if (!P || !P.n) return;
+    for (let i = 0; i < P.n; i++) { const e = P.list[i]; e.o.quaternion.copy(e.q); e.o.position.copy(e.p); }
+    P.n = 0;
+  }
+  #savePose(z) {
+    const b = z.bones, P = (z._pose ??= { list: [], n: 0 }); P.n = 0;
+    for (const j of POSTURE_JOINTS) {
+      const o = b[j]; if (!o) continue;
+      const e = (P.list[P.n] ??= { o: null, q: new THREE.Quaternion(), p: new THREE.Vector3() });
+      e.o = o; e.q.copy(o.quaternion); e.p.copy(o.position); P.n++;
+    }
+  }
   #posture(z, t) {
     const b = z.bones; if (!b || z.state === STATE.DEAD || z.state === STATE.SLEEP) return;
+    if (z.type !== 'sprinter' && z.type !== 'juggernaut' && z.type !== 'screamer') return;
+    this.#savePose(z);
     if (z.type === 'sprinter') {
       b.Spine?.rotateX(0.45); b.Chest?.rotateX(0.18); b.Neck?.rotateX(-0.5); b.Head?.rotateX(-0.2);
       if (b.Hips) b.Hips.position.y -= 0.13;
@@ -747,7 +771,7 @@ export class ZombieManager {
         dt = Math.min(z._acc, 0.25); z._acc = 0;
       } else if (z._acc) { dt = Math.min(dt0 + z._acc, 0.25); z._acc = 0; }
       this._t = (this._t ?? 0) + dt0 / this.zombies.length;
-      if (!culled) { z.mixer?.update(dt); this.#posture(z, this._t); }
+      if (!culled) { this.#unpose(z); z.mixer?.update(dt); this.#posture(z, this._t); }   // v2.6: undo last frame's posture first (see #unpose)
       if (z.state === STATE.DEAD) { this.#updateDead(z, dt, playerPos); continue; }
       if (z.state === STATE.SLEEP) { this.#updateSleeper(z, dt, playerPos); continue; }
 

@@ -208,6 +208,18 @@ body.touch .p4-veh.tight .row:not(.fuel):not(.cond) { display: none; }   /* narr
 body.touch .p3-clock.tight .ph { display: block; font-size: 9px; text-align: center; margin-top: 1px; }
 body.touch .p3-clock.tight { line-height: 1.1; }
 body.touch .p4-veh .row b { font-size: 10px; min-width: 32px; }
+/* v2.6: FUEL / BODY – fixed columns: the bar is clipped to its own cell and the percentage gets a right-aligned slot of
+   its own (iOS' wider SF Mono "100%" used to run back over the bar end) */
+.p4-veh .row.fuel, .p4-veh .row.cond { grid-template-columns: max-content 44px 4.2ch !important; column-gap: 7px; }
+.p4-veh .bar { overflow: hidden; contain: paint; min-width: 0; }
+.p4-veh .row.fuel b, .p4-veh .row.cond b { min-width: 0; width: 4.2ch; text-align: right; font-variant-numeric: tabular-nums; }
+body:not(.touch) .p4-veh .row.fuel, body:not(.touch) .p4-veh .row.cond { grid-template-columns: 64px 1fr 4.6ch !important; }
+.p3-banner.compact p:not(:first-of-type) { display: none; }
+/* v2.6: last resort on a small phone – the banner becomes one short line, and a clamped radio line keeps its words */
+.p3-banner.tiny h3 { font-size: 15px !important; letter-spacing: .14em !important; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; margin-bottom: 0 !important; }
+.p3-banner.tiny p { display: none; }
+.p6-sub.l1 b, .p6-sub.l2 b { display: inline !important; margin-right: .6em; }
+.p6-sub.wait { visibility: hidden; }
 body.touch .p4-veh .row:not(.fuel):not(.cond) { grid-template-columns: auto auto; } body.touch .p4-veh .row:not(.fuel):not(.cond) > span:first-child { display: none; }
 .p4-veh .row b { min-width: 36px; white-space: nowrap; }
 /* v2.5c: the noise meter sat 34 px under the crosshair – on a phone that is the prompt's row (40 px), so the orange bars
@@ -215,7 +227,8 @@ body.touch .p4-veh .row:not(.fuel):not(.cond) { grid-template-columns: auto auto
    on foot (touch), and down by the bottom edge while driving (any device). */
 body.touch .p2-noise { left: calc(50% + 24px); top: calc(50% - 9px); transform: none; }
 body.touch .p2-noise span { font-size: 8px; letter-spacing: .18em; margin-left: 4px; }
-body.driving .p2-noise { left: 50%; top: auto; bottom: 14px; transform: translateX(-50%); }
+body.driving .p2-noise { left: 22px; top: auto; bottom: 22px; transform: none; }   /* v2.6: off the steering wheel (bottom centre of the cab view) */
+body.touch.driving .p2-noise { left: calc(4% + 4px); bottom: calc(10% + 96px); }     /* v2.6: above the ◀ ▶ steering pads, clear of the wheel */
 body.driving .p2-noise:not(.loud) { filter: saturate(.6); }
 /* v2.5c: SAVED sat at right 18 / top 32 – under the touch menu button. On touch #layout() puts it below the minimap. */
 .p4-saved { white-space: nowrap; pointer-events: none; }
@@ -426,15 +439,47 @@ export class HUD {
 
   /** Phase 6: radio / speech subtitle. */
   subtitle(speaker, text, seconds = 6) {
+    // v2.6: radio lines queue instead of overwriting each other (faction news, promotions, events, lore notes …):
+    // a line shows for at least 2.5 s; the next one waits. Identical lines are dropped; at most 4 wait.
+    const now = performance.now();
+    // v2.6.1: also queue behind a line that is being held under a banner (it has not been read yet)
+    if (this.subEl?.classList.contains('show') && (now < (this._subMin ?? 0) || this._subHeld)) {
+      this._subQ ??= [];
+      if (!this._subQ.some((q) => q[1] === text) && this._subText !== text) { this._subQ.push([speaker, text, seconds]); if (this._subQ.length > 4) this._subQ.shift(); }
+      return;
+    }
+    this._subMin = now + 2500; this._subText = text;
     if (!this.subEl) { this.subEl = document.createElement('div'); this.subEl.className = 'p6-sub'; this.root.appendChild(this.subEl); }
     this.subEl.innerHTML = `<b>${speaker}</b>${text}`;
     this.subEl.classList.add('show');
-    clearTimeout(this._subT); this._subT = setTimeout(() => this.subEl.classList.remove('show'), seconds * 1000);
+    this._subHeld = false; this._subEnd = now + seconds * 1000;
+    HUD.prototype._subTimer.call(this, seconds * 1000);
+  }
+  /** v2.6.1: the line's clock. Paused by #holdSub while the layout has no room for it (a long banner on an iPhone SE). */
+  _subTimer(ms) {
+    clearTimeout(this._subT);
+    this._subT = setTimeout(() => { this.subEl.classList.remove('show', 'wait'); this._subMin = 0; this._subText = null; this._subHeld = false; const n = this._subQ?.shift(); if (n) HUD.prototype.subtitle.call(this, ...n); }, ms);
+  }
+  /** v2.6.1: held = hidden under the banner. Its remaining time is frozen and it gets at least 2.5 s once it shows. */
+  _holdSub(held) {
+    if (held === !!this._subHeld) return;
+    const now = performance.now(); this._subHeld = held;
+    if (held) { clearTimeout(this._subT); this._subLeft = Math.max(2500, (this._subEnd ?? now) - now); }
+    else { const ms = Math.max(2500, this._subLeft ?? 2500); this._subEnd = now + ms; this._subMin = now + 2500; HUD.prototype._subTimer.call(this, ms); }
   }
 
   banner(title, lines = []) {
+    // v2.6: banners queue (THE BASE WAS OVERRUN + a siege + a camp cleared no longer stack on top of the crosshair):
+    // while one is up, the next waits (same title → dropped, at most 3 wait) and follows once it has faded.
+    const now = performance.now();
+    if (now < (this._bannerUntil ?? 0)) {
+      this._bannerQ ??= [];
+      if (this._bannerTitle !== title && !this._bannerQ.some((q) => q[0] === title)) { this._bannerQ.push([title, lines]); if (this._bannerQ.length > 3) this._bannerQ.shift(); }
+      return;
+    }
+    this._bannerTitle = title;
     this.bannerEl.innerHTML = `<h3>${title}</h3>${lines.map((l) => `<p>${l}</p>`).join('')}`;
-    this._bannerUntil = performance.now() + 5500;   // v1.7: the siege pill steps down below it meanwhile
+    this._bannerUntil = now + (this._bannerQ?.length ? 4200 : 5500);   // v1.7: the siege pill steps down below it meanwhile
     this.bannerEl.classList.remove('go'); void this.bannerEl.offsetWidth; this.bannerEl.classList.add('go');
   }
 
@@ -722,6 +767,7 @@ export class HUD {
     const leftEdge = Math.max(14, leftR + 10);   // (kept for callers that want the whole column)
     // the interaction prompt is the floor (touch: it sits at 50% + 40 px; desktop: 50% + 58 px)
     const floor = H / 2 + (touch ? 30 : 46);
+    const crossFloor = H / 2 - (touch ? 16 : 22);   // v2.6: the centre stack (banner, radio, toasts) ends above the crosshair
     const place = (el, top, minW = 0, wantW = null) => {
       const hgt = Math.max(20, el.getBoundingClientRect().height || 20);
       el.style.top = `${Math.round(top)}px`;
@@ -758,22 +804,39 @@ export class HUD {
     const bannerUp = performance.now() < (this._bannerUntil ?? 0), subUp = !!this.subEl?.classList.contains('show');
     const sub = this.subEl, ban = this.bannerEl, y0 = cy;
     // banner + subtitle must end above the prompt: give up detail step by step until they do
-    const steps = [() => {}, () => sub?.classList.add('l2'), () => ban.classList.add('short'), () => sub?.classList.add('l1')];
-    sub?.classList.remove('l1', 'l2'); ban.classList.remove('short');
+    const steps = [() => {}, () => ban.classList.add('compact'), () => sub?.classList.add('l2'), () => ban.classList.add('short'), () => sub?.classList.add('l1'), () => ban.classList.add('tiny'), () => { if (bannerUp || this._bannerQ?.length) sub?.classList.add('wait'); }];   // v2.6.1: a line waits only for a banner
+    sub?.classList.remove('l1', 'l2', 'wait'); ban.classList.remove('short', 'compact', 'tiny');
+    if (touch && (this._bannerQ?.length || subUp)) ban.classList.add('compact');   // something else wants the room
+    let subR = null, cyNoSub = y0;
     for (const step of steps) {
-      step(); cy = y0;
+      step(); cy = y0; subR = null;
       if (bannerUp) { const r = place(ban, Math.max(cy, touch ? cy : H * 0.22)); cy = r.bottom + gap; }
-      if (subUp) {
-        if (touch || cy > H - 160) { const r = place(sub, cy); cy = r.bottom + gap; }
+      cyNoSub = cy;
+      if (subUp && !sub.classList.contains('wait')) {   // v2.6: 'wait' = no room under the banner; the line stays queued on screen-time
+        if (touch || cy > H - 160) { const r = place(sub, cy); subR = r; cy = r.bottom + gap; }
         else { sub.style.top = ''; sub.style.bottom = ''; sub.style.left = ''; sub.style.maxWidth = ''; }
       }
-      if (cy - gap <= floor || (!bannerUp && !subUp)) break;
+      if (cy - gap <= crossFloor || (!bannerUp && !subUp)) break;
     }
+    // v2.6.1: still no room above the crosshair with no banner to wait for (iPhone SE + a boss bar / siege pill): the radio
+    // line drops to a low slot under the interaction prompt, between the left column and the touch buttons – it is read,
+    // the crosshair stays clear, and the toasts keep the space above it.
+    if (touch && subUp && subR && !sub.classList.contains('wait') && subR.bottom > crossFloor + 1) {
+      const pr = this.el.prompt?.getBoundingClientRect?.();
+      const top = Math.max(floor + 34, pr && pr.height ? pr.bottom + gap : 0);
+      sub.classList.remove('l1'); sub.classList.add('l2'); place(sub, top);
+      const sr = sub.getBoundingClientRect();
+      const btnL = [...document.querySelectorAll('#touchui .btn:not(.hide)')].map((b) => b.getBoundingClientRect()).filter((b) => b.width && b.left > W * 0.4 && b.top < sr.bottom + 40 && b.bottom > top - 4).map((b) => b.left);
+      const left = leftAt(top, top + sr.height), right = Math.min(lowR, ...btnL) - 8, w = Math.max(160, right - left);
+      sub.style.left = `${Math.round(left + w / 2)}px`; sub.style.maxWidth = `${Math.round(w)}px`;
+      sub.classList.add('low'); cy = cyNoSub;
+    } else sub?.classList.remove('low');
+    if (sub) this._holdSub(subUp && sub.classList.contains('wait'));   // v2.6.1: a held line is not lost, it waits
     const t = this.el.toasts;
     if (touch) {
       t.style.display = ''; t.classList.remove('one'); let r = place(t, cy);
-      if (r.height && r.bottom > floor) { t.classList.add('one'); r = t.getBoundingClientRect(); }      // only the newest
-      if (r.height && r.bottom > floor) t.style.display = 'none';                                       // no room above the prompt: wait
+      if (r.height && r.bottom > crossFloor) { t.classList.add('one'); r = t.getBoundingClientRect(); }      // only the newest
+      if (r.height && r.bottom > crossFloor) t.style.display = 'none';                                       // v2.6: no room above the crosshair: wait
     } else {   // desktop: bottom-right, above the vehicle panel when driving
       const vr = R(veh); t.style.left = ''; t.style.top = ''; t.style.maxWidth = '';
       t.style.bottom = `${Math.round(vr ? H - vr.top + 12 : 90)}px`;
@@ -796,6 +859,7 @@ export class HUD {
 
   update(dt) {
     const g = this.game, c = this.controller;
+    if (this._bannerQ?.length && performance.now() >= (this._bannerUntil ?? 0) + 350) { const [t, l] = this._bannerQ.shift(); this.banner(t, l); }   // v2.6 queue
     if (!this.fxTunnel) this.#initScreenFx();
     // Phase 8: low-health tunnel (pulses with the heartbeat) + wet lens on Low
     const frac = g.health / Math.max(1, g.maxHealth || 100), low = g.dead ? 1 : Math.max(0, Math.min(1, (0.35 - frac) / 0.3));

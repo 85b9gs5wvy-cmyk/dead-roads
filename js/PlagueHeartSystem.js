@@ -11,6 +11,27 @@ import * as THREE from 'three';
 import { pushOut, SAFE } from './SafeZones.js';   // v2.5c: waves stay out of claimable bases
 
 const MAX_HP = 700;
+/** v2.6: a heart (1.1 m body + its guards' spawn ring) keeps this far from every doorway – nobody is walled in by one */
+export const HEART_DOOR_CLEAR = 2.6;
+/**
+ * v2.6 (Step 6 reserved hook): room-socketed hearts. A spot may say `room: '<interior id>'` – a heart grown inside a
+ * building. Whatever the spot, the heart is slid straight away from any doorway closer than HEART_DOOR_CLEAR, so a door
+ * always opens onto clear floor (the hearts of today are all outdoors and already clear; this keeps future sockets honest).
+ * Mutates and returns `pos`. doors: [{ x, z }]
+ */
+export function socketHeart(pos, doors = [], clear = HEART_DOOR_CLEAR) {
+  for (let pass = 0; pass < 4; pass++) {
+    let moved = false;
+    for (const d of doors) {
+      const dx = pos.x - d.x, dz = pos.z - d.z, L = Math.hypot(dx, dz);
+      if (L >= clear) continue;
+      const ux = L > 1e-6 ? dx / L : 1, uz = L > 1e-6 ? dz / L : 0;
+      pos.x = d.x + ux * clear; pos.z = d.z + uz * clear; moved = true;
+    }
+    if (!moved) break;
+  }
+  return pos;
+}
 const CSS = `
 #p7win { position: fixed; inset: 0; z-index: 40; display: none; place-items: center; text-align: center; font-family: "Segoe UI", system-ui, sans-serif; color: #e9e1d2;
   background: radial-gradient(ellipse at center, rgba(34,24,14,.97), rgba(6,5,4,1)); }
@@ -65,6 +86,7 @@ export class PlagueHeartSystem extends EventTarget {
       let inst = null;
       try { inst = await this.loader.load('./models/plague_heart.glb'); } catch (e) { console.warn('plague_heart.glb missing', e); }
       const root = inst?.scene ?? new THREE.Group();
+      socketHeart(s.pos, this.doors?.() ?? []);   // v2.6: never in a doorway (room-socketed spots included)
       root.position.copy(s.pos); root.rotation.y = s.yaw ?? 0;
       this.scene.add(root);
       const meshes = []; const veinMats = new Map();
