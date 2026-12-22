@@ -37,7 +37,13 @@ export class OutpostSystem extends EventTarget {
 
   hostiles() {
     let n = 0;
-    for (const z of this.zombies.zombies) if (z.state !== 'Dead' && Math.hypot(z.pos.x - this.center.x, z.pos.z - this.center.z) < this.radius) n++;
+    for (const z of this.zombies.zombies) {
+      if (z.state === 'Dead' || z.hp <= 0) continue;                       // v2.6.2.1: corpses don't count
+      if (z.pooled && !z.root?.visible) continue;                          // hidden siege reserve / retired
+      if (z.calm) continue;                                               // v2.5g: a calm (non-hostile) faction raider isn't a threat to clear
+      if (Math.abs(z.pos.y - this.center.y) > 4) continue;                 // another floor / storey, not this clearing
+      if (Math.hypot(z.pos.x - this.center.x, z.pos.z - this.center.z) < this.radius) n++;
+    }
     return n;
   }
 
@@ -51,6 +57,7 @@ export class OutpostSystem extends EventTarget {
     this.claimed = true;
     this.zone = { x: this.center.x, z: this.center.z, r: this.safeRadius + OUTPOST_UTILITY.safe[this.utility] };
     this.zombies.safeZones.push(this.zone);
+    if (!free) this.#shooLingerers();   // v2.6.2.1: walkers left between the clear radius and the safe radius leave
     this.base.bonusFood += this.foodPerDay;
     this.#decorate();
     if (!free) { this.audio?.upgrade(); this.hud.banner('Outpost claimed', [this.name, `+${this.foodPerDay} Food every dawn · no zombies will spawn here`, 'The lantern is lit inside – rest there to recover']); }
@@ -125,21 +132,48 @@ export class OutpostSystem extends EventTarget {
     if (this.mastLight) this.mastLight.visible = (t % 1.6) < 0.8;   // v2.5c: the mast blinks
     const c = this.controller;
     const e = c.keys.has('KeyE'), pressed = e && !this._ePrev; this._ePrev = e;
-    if (!c.enabled || !interact) return;
+    if (!c.enabled || !interact) { this.#clearOwnPrompt(); return; }
     this.camera.getWorldPosition(this._o); this.camera.getWorldDirection(this._d);
     this._ray.set(this._o, this._d); this._ray.far = 4;
-    if (!this._ray.intersectObjects(this.meshes, false).length) return;
+    // v2.6.2.1: the claim prompt only while actually looking at the shed within E range (ray ≤ 4 m) – clear ours when stepping / looking away
+    if (!this._ray.intersectObjects(this.meshes, false).length) { this.#clearOwnPrompt(); return; }
     if (this.claimed) {   // v2.5c: E opens the outpost panel (utility upgrades, the workbench)
       const U = OUTPOST_UTILITY, u = this.utility;
-      this.hud.prompt(`<kbd>E</kbd> — ${this.name} · ${U.tiers[u]}`, `${u >= 2 ? 'Workbench: craft ammo here · ' : ''}${u < 3 ? `upgrade for ${U.costs[u]} Materials` : 'fully upgraded'}`, 'interact');
+      this.#prompt(`<kbd>E</kbd> — ${this.name} · ${U.tiers[u]}`, `${u >= 2 ? 'Workbench: craft ammo here · ' : ''}${u < 3 ? `upgrade for ${U.costs[u]} Materials` : 'fully upgraded'}`, 'interact');
       if (pressed) this.onMenu?.(this);
       return;
     }
     const n = this.hostiles();
-    if (n > 0) { this.hud.prompt(`${this.name} — clear the area`, `${n} zombie${n === 1 ? '' : 's'} still within ${this.radius} m`, null); return; }
-    if (this.game.resources.materials < this.cost) { this.hud.prompt(`Claim ${this.name}`, `Needs ${this.cost} Materials (you have ${this.game.resources.materials})`, null); return; }
-    this.hud.prompt(`<kbd>E</kbd> — claim outpost (${this.cost} Materials)`, `+${this.foodPerDay} Food every dawn · blocks zombie spawns`, 'interact');
+    if (n > 0) { this.#prompt(`${this.name} — clear the area`, `${n} zombie${n === 1 ? '' : 's'} still within ${this.radius} m`, null); return; }
+    if (this.game.resources.materials < this.cost) { this.#prompt(`Claim ${this.name}`, `Needs ${this.cost} Materials (you have ${this.game.resources.materials})`, null); return; }
+    this.#prompt(`<kbd>E</kbd> — claim outpost (${this.cost} Materials)`, `+${this.foodPerDay} Food every dawn · blocks zombie spawns`, 'interact');
     if (pressed) this.claim();
+  }
+
+  /** v2.6.2.1: claim() only requires the clearing (radius, 22 m) empty, but the safe zone reaches safeRadius (≥ 30 m),
+   *  so idle / investigating walkers in that ring can still be seen right after claiming. Send those to a point just
+   *  outside the safe zone. Chasing / attacking ones, sleepers, bosses, calm raiders and other floors are left alone. */
+  #shooLingerers() {
+    const r = this.zone?.r ?? 0; if (!(r > 0) || !this.zombies?.sendTo) return;
+    for (const z of this.zombies.zombies ?? []) {
+      if (z.state !== 'Idle' && z.state !== 'Investigate') continue;
+      if (z.pooled || z.calm || z.cfg?.boss || z.sleeper || !z.pos) continue;
+      if (Math.abs(z.pos.y - this.center.y) > 4) continue;
+      let dx = z.pos.x - this.center.x, dz = z.pos.z - this.center.z; const d = Math.hypot(dx, dz);
+      if (d >= r) continue;
+      if (d < 0.01) { dx = 1; dz = 0; } else { dx /= d; dz /= d; }
+      this.zombies.sendTo(z, z.pos.clone().set(this.center.x + dx * (r + 6), z.pos.y, this.center.z + dz * (r + 6)), false);
+    }
+  }
+
+  /** v2.6.2.1: show one of our prompts and remember it, so we only clear our own later */
+  #prompt(main, sub = '', kind = undefined) {
+    this.hud.prompt(main, sub, kind);
+    this._prompted = true; this._promptKind = this.hud.promptKind; this._promptMain = this.hud.el.promptMain.innerHTML;
+  }
+  #clearOwnPrompt() {
+    if (this._prompted && this.hud.promptKind === this._promptKind && this.hud.el.promptMain.innerHTML === this._promptMain) this.hud.prompt(null);
+    this._prompted = false;
   }
 
   serialize() { return this.utility > 0 ? { claimed: this.claimed, u: this.utility } : { claimed: this.claimed }; }   // v2.5c: u only when built

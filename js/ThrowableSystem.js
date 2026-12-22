@@ -119,11 +119,11 @@ export class ThrowableSystem {
   // ---- Molotov fire --------------------------------------------------------------------
   #ignite(pos) {
     pos.y = this.zombies.groundAt(pos.x, pos.z, pos.y + 0.4);
-    const N = 46, geo = new THREE.BufferGeometry();
+    const N = this.lowFx ? 28 : 46, geo = new THREE.BufferGeometry();   // v2.6.2.1: fewer flame sprites on Low / Ultra Low
     const arr = new Float32Array(N * 3), seeds = [];
     for (let i = 0; i < N; i++) seeds.push({ a: Math.random() * 6.28, r: Math.sqrt(Math.random()) * 2.6, t: Math.random(), s: 0.6 + Math.random() * 0.8 });
     geo.setAttribute('position', new THREE.BufferAttribute(arr, 3));
-    const mat = new THREE.PointsMaterial({ map: this.flameTex, size: 1.1, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, color: new THREE.Color(2.2, 1.4, 0.7), sizeAttenuation: true });
+    const mat = new THREE.PointsMaterial({ map: this.flameTex, size: 1.1, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, color: this.lowFx ? new THREE.Color(1.35, 0.85, 0.45) : new THREE.Color(2.2, 1.4, 0.7), sizeAttenuation: true });   // v2.6.2.1: dimmer flames on Low / Ultra Low
     const pts = new THREE.Points(geo, mat); pts.frustumCulled = false; pts.position.copy(pos);
     const light = this.fireLight; light.position.set(pos.x, pos.y + 1.0, pos.z);   // the newest fire owns the light
     this.scene.add(pts);
@@ -148,7 +148,7 @@ export class ThrowableSystem {
       });
       f.pts.geometry.attributes.position.needsUpdate = true;
       f.pts.material.opacity = k; f.pts.material.size = 0.7 + 0.5 * k;
-      if (this.lightOwner === f) this.fireLight.intensity = (30 + Math.random() * 25) * k;
+      if (this.lightOwner === f) this.fireLight.intensity = (30 + Math.random() * 25) * k * (this.lowFx ? 0.45 : 1);   // v2.6.2.1: softer fire light on Low / Ultra Low
       if (f.tick <= 0) {
         f.tick = 0.25;
         for (const z of this.zombies.zombies) {

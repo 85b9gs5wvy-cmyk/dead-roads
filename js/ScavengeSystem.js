@@ -97,23 +97,28 @@ export class ScavengeSystem {
 
     const holdingE = k.has('KeyE');
     const pressedE = holdingE && !this._ePrev; this._ePrev = holdingE;
-    if (!target) { this.#cancel(); if (this.hud.promptKind !== 'vehicle') this.hud.prompt(null); return; }   // v1.7: vehicles clear their own prompt
+    if (!target) {   // v2.6.2.1: only clear a prompt this system put up (door / outpost / sealed / vehicle prompts stay)
+      this.#cancel();
+      if (this._prompted && this.hud.promptKind === this._promptKind && this.hud.el.promptMain.innerHTML === this._promptMain) this.hud.prompt(null);
+      this._prompted = false;
+      return;
+    }
     if (target.searched) {
       this.#cancel();
       if (target.rucksack) {   // a rucksack left behind because your hands were full
         const r = target.rucksack, label = `${r.label} rucksack ×${r.amount}`;
         const alt = this.game.rucksack && this.altCarrier?.canTake?.();   // Phase 6: your follower carries a second rucksack
-        if (alt) { this.hud.prompt(`<kbd>E</kbd> — hand ${label} to ${this.altCarrier.name}`, 'Your follower carries a second rucksack', 'interact'); if (pressedE) this.#giveAlt(target); }
-        else if (this.game.rucksack) this.hud.prompt(label, 'Hands full — drop your rucksack at the safehouse first');
-        else { this.hud.prompt(`<kbd>E</kbd> — take ${label}`, 'Heavy: slows you down until deposited at the safehouse', 'interact'); if (pressedE) this.#takeRucksack(target); }
-      } else this.hud.prompt('Empty', 'Already searched');
+        if (alt) { this.#prompt(`<kbd>E</kbd> — hand ${label} to ${this.altCarrier.name}`, 'Your follower carries a second rucksack', 'interact'); if (pressedE) this.#giveAlt(target); }
+        else if (this.game.rucksack) this.#prompt(label, 'Hands full — drop your rucksack at the safehouse first');
+        else { this.#prompt(`<kbd>E</kbd> — take ${label}`, 'Heavy: slows you down until deposited at the safehouse', 'interact'); if (pressedE) this.#takeRucksack(target); }
+      } else this.#prompt('Empty', 'Already searched');
       return;
     }
 
     const shift = k.has('ShiftLeft') || k.has('ShiftRight');
     if (!holdingE) {
       this.#cancel();
-      this.hud.prompt(`<kbd>E</kbd> hold — search ${target.label ?? 'quietly'}`, '<kbd>Shift</kbd>+<kbd>E</kbd> — fast search (noisy)', 'crate');
+      this.#prompt(`<kbd>E</kbd> hold — search ${target.label ?? 'quietly'}`, '<kbd>Shift</kbd>+<kbd>E</kbd> — fast search (noisy)', 'crate');
       return;
     }
     if (this.active !== target) { this.active = target; this.progress = 0; this.mode = shift ? 'fast' : 'slow'; }
@@ -121,8 +126,14 @@ export class ScavengeSystem {
     const dur = this.mode === 'fast' ? this.fastTime : this.slowTime;
     this.progress += dt / dur;
     this.hud.progress(this.progress, this.mode === 'fast');
-    this.hud.prompt(this.mode === 'fast' ? 'Searching fast…' : 'Searching quietly…', this.mode === 'fast' ? 'careful — you might knock something over' : 'release E to stop', 'crate');
+    this.#prompt(this.mode === 'fast' ? 'Searching fast…' : 'Searching quietly…', this.mode === 'fast' ? 'careful — you might knock something over' : 'release E to stop', 'crate');
     if (this.progress >= 1) this.#complete(target, this.mode);
+  }
+
+  /** v2.6.2.1: show one of our prompts and remember it, so we only clear our own later */
+  #prompt(main, sub = '', kind = undefined) {
+    this.hud.prompt(main, sub, kind);
+    this._prompted = true; this._promptKind = this.hud.promptKind; this._promptMain = this.hud.el.promptMain.innerHTML;
   }
 
   #cancel() {

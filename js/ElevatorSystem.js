@@ -255,8 +255,8 @@ export class ElevatorSystem extends EventTarget {
   // ======================================================================== frame
   update(dt, { paused = false, driving = false } = {}) {
     if (!this.list.length) return;
+    if (paused) return;   // v2.6.2.1: paused – cabs / doors don't advance
     for (const e of this.list) this.#step(e, dt);
-    if (paused) return;
     // interaction (look at a button / the breaker, E)
     const e_ = this.controller.keys.has('KeyE'), pressed = e_ && !this._ePrev; this._ePrev = e_;
     if (driving || !this.controller.enabled || this.game.dead) return;

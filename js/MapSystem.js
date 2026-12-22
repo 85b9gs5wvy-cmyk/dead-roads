@@ -563,7 +563,7 @@ export class MapSystem {
     const hm = this.hearts?.markers?.() ?? [];
     const heartNear = (p) => /Plague Heart/.test(p.name) && hm.some((h) => Math.hypot(h.x - p.x, h.z - p.z) < 60);
     // points of interest – important ones first, so the small ones give way
-    const PRIO = { home: 8, outpost: 6, shed: 6, precinct: 5, gas: 5, tower: 5, enter: 4, roadblock: 3, house: 1, area: 2 };
+    const PRIO = { home: 8, outpost: 6, shed: 6, precinct: 5, gas: 5, tower: 5, hero: 4, enter: 4, roadblock: 3, house: 1, area: 2 };
     const pois = [...this.pois].sort((a, b) => (PRIO[b.kind] ?? 5) - (PRIO[a.kind] ?? 5));
     for (const p of pois) {
       const [x, y] = this.toMap(p.x, p.z);
@@ -596,6 +596,11 @@ export class MapSystem {
       }
       else if (p.kind === 'shed') {   // v2.1: a rural shed – a claimable outpost (green once claimed)
         g.fillStyle = claimed ? '#78c98a' : '#8a7a5a'; g.beginPath(); g.moveTo(x, y - r); g.lineTo(x + r, y); g.lineTo(x + r * 0.8, y + r * 0.8); g.lineTo(x - r * 0.8, y + r * 0.8); g.lineTo(x - r, y); g.closePath(); g.fill(); g.stroke();
+      }
+      else if (p.kind === 'hero') {   // v2.6.2.1: Dead Harvest hero plot – diamond landmark pin, visible when zoomed out
+        if (crowdedIcon) { g.fillStyle = '#d9a85c'; g.beginPath(); g.moveTo(x, y - 3.5 * s); g.lineTo(x + 3.5 * s, y); g.lineTo(x, y + 3.5 * s); g.lineTo(x - 3.5 * s, y); g.closePath(); g.fill(); g.stroke(); continue; }
+        const hr = r * 0.95;
+        g.fillStyle = '#d9a85c'; g.beginPath(); g.moveTo(x, y - hr); g.lineTo(x + hr, y); g.lineTo(x, y + hr); g.lineTo(x - hr, y); g.closePath(); g.fill(); g.stroke();
       }
       else if (p.kind === 'enter') {   // v1.2: a doorway icon – you can go inside
         if (crowdedIcon) { g.fillStyle = '#b98c52'; g.fillRect(x - 2 * s, y - 2 * s, 4 * s, 4 * s); continue; }   // v2.3f: packed downtown – a small dot, no name

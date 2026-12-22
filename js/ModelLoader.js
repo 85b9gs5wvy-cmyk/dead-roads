@@ -249,7 +249,8 @@ export class ModelLoader {
           }
           const named = (stripChar || boss) && CHAR_ROUGH[m.name] !== undefined;
           if ('roughness' in m) m.roughness = named ? CHAR_ROUGH[m.name] : Math.max(m.roughness ?? 0.75, 0.7);
-          if ('metalness' in m) m.metalness = stripChar ? 0 : boss ? (CHAR_METAL[m.name] ?? 0) : Math.min(m.metalness ?? 0.1, 0.2);
+          const isMetal = /metal|steel|iron|chrome|brass|alum|copper|gold|silver/i.test(m.name ?? '');
+          if ('metalness' in m) m.metalness = stripChar ? 0 : boss ? (CHAR_METAL[m.name] ?? 0) : isMetal ? Math.min(m.metalness ?? 0.1, 0.2) : 0;
           if ('clearcoat' in m) m.clearcoat = 0;
         }
 

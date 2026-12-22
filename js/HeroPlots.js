@@ -24,12 +24,22 @@ export class HeroPlotSystem {
   }
 
   build() {
-    // colliders: Dead Harvest boxes, ground to 6 m (the hull), as invisible boxes the controller (and zombies) collide with
+    // colliders: Dead Harvest boxes, lowest terrain - 1 m to P.y + 6 m, as invisible boxes the controller (and zombies) collide with
+    const hAt = this.heightAt;
     for (const P of this.plots) {
       const g = new THREE.Group(); g.name = `HeroCols_${P.S.id}`;
       for (const c of P.S.cols) {
-        const b = heroBox(P.S, c), m = new THREE.Mesh(new THREE.BoxGeometry(b.hw * 2, 6, b.hd * 2), new THREE.MeshBasicMaterial());
-        m.position.set(b.x, P.y + 3, b.z); m.visible = false; m.name = 'HeroCollider'; g.add(m);
+        const b = heroBox(P.S, c);
+        let minY = P.y;
+        if (hAt) {
+          for (const [sx, sz] of [[0, 0], [-1, -1], [1, -1], [-1, 1], [1, 1]]) {
+            const y = hAt(b.x + sx * b.hw, b.z + sz * b.hd);
+            if (Number.isFinite(y) && y < minY) minY = y;
+          }
+        }
+        const bottom = Math.min(P.y, minY) - 1, top = P.y + 6, h = top - bottom;
+        const m = new THREE.Mesh(new THREE.BoxGeometry(b.hw * 2, h, b.hd * 2), new THREE.MeshBasicMaterial());
+        m.position.set(b.x, (bottom + top) * 0.5, b.z); m.visible = false; m.name = 'HeroCollider'; g.add(m);
       }
       this.group.add(g); g.updateMatrixWorld(true);
       this.controller?.addColliders?.(g, `hero:${P.S.id}`);
@@ -51,7 +61,39 @@ export class HeroPlotSystem {
       const inst = await this.loader.load(P.S.model, { castShadow: !this.quality?.mobile && (this.quality?.shadow ?? 0) >= 2048 });
       const o = inst.scene; o.name = `Hero_${P.S.id}_NoCol`;
       o.position.set(P.S.x, P.y, P.S.z); o.rotation.y = P.S.ry;
-      o.traverse((m) => { if (m.isMesh) m.frustumCulled = true; });
+      // v2.6.2.1: tint unlit pitch-black [0,0,0] DH Glass materials into lit dark-slate glass (GridVisuals swaps still work)
+      const glassFix = new Map();
+      const fixGlass = (mat) => {
+        if (!mat || mat.name !== 'Glass' || !mat.isMeshBasicMaterial) return mat;
+        const c = mat.color;
+        if (!c || (c.r >= 0.05 || c.g >= 0.05 || c.b >= 0.05)) return mat;
+        let rep = glassFix.get(mat);
+        if (!rep) {
+          rep = new THREE.MeshStandardMaterial({
+            name: 'Glass', color: 0x263848, roughness: 0.15, metalness: 0.25,
+            transparent: true, opacity: Math.max(mat.opacity ?? 0.38, 0.55), depthWrite: false, side: mat.side,
+          });
+          glassFix.set(mat, rep);
+        }
+        return rep;
+      };
+      o.traverse((m) => {
+        if (!m.isMesh) return;
+        m.frustumCulled = true;
+        if (Array.isArray(m.material)) m.material = m.material.map(fixGlass);
+        else m.material = fixGlass(m.material);
+      });
+      // v2.6.2.1: ground the floating Fort Harvest main-gate sign (local x = -1.6..1.6, y = 2.05..2.75, z = 23.40)
+      if (P.S.id === 'fort') {
+        const postGeo = new THREE.BoxGeometry(0.12, 2.25, 0.12);
+        const postMat = new THREE.MeshStandardMaterial({ color: 0x3b3530, roughness: 0.85, metalness: 0.25 });
+        for (const px of [-1.35, 1.35]) {
+          const post = new THREE.Mesh(postGeo, postMat);
+          post.name = 'FortSignPost'; post.position.set(px, 0.975, 23.4);
+          post.castShadow = !this.quality?.mobile && (this.quality?.shadow ?? 0) >= 2048;
+          post.receiveShadow = true; o.add(post);
+        }
+      }
       this.group.add(o); o.updateMatrixWorld(true); P.obj = o;
       this.onLoaded?.(P);
     } catch (e) { console.warn(`HeroPlots: ${P.S.model} failed`, e); }
@@ -71,6 +113,20 @@ export class HeroPlotSystem {
 
   /** for GridVisuals: the plots in the scene, as buildings with no breaker of their own (lit whenever mains reach them) */
   buildings() { return this.plots.filter((P) => P.obj).map((P) => ({ id: null, hero: P.S.id, root: P.obj, always: true })); }
+  /** v2.6.2.1: exterior door spots on sealed DH buildings for InteriorSystem #sealedHint prompts */
+  sealedDoors() {
+    const DOORS = {
+      birch: [0, 7.86], hawthorne: [0, 8.85], maple: [0, 7.86], willow: [0, 5.86], cornerstore: [0, 5.86],
+      hospital: [0, 8.86], school: [0, 10.86], police: [0, 7.86], depot: [0, 8.86], apartments: [0, 7.86],
+    };
+    const out = [];
+    for (const P of this.plots) {
+      const d = DOORS[P.S.id]; if (!d) continue;
+      const w = heroToWorld(P.S, d[0], d[1]);
+      out.push({ x: w.x, y: P.y, z: w.z, key: `hero:${P.S.id}`, label: P.S.name });
+    }
+    return out;
+  }
   /** map pins */
-  pins() { return this.plots.map((P) => ({ x: P.S.x, z: P.S.z, name: P.S.name, sub: P.S.sub })); }
+  pins() { return this.plots.map((P) => ({ x: P.S.x, z: P.S.z, name: P.S.name, sub: P.S.sub, kind: 'hero' })); }
 }

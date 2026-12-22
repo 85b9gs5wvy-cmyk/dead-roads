@@ -412,7 +412,7 @@ let gridSys = null;     // v2.5b   // v2.1: far terrain + countryside POIs
 const ruralOutposts = [];   // v2.0: roads   // v1.8: quests // v1.7: Route 9 North props, lazily streamed outer landmarks
 
 function overlayOpen(st) { st.lock = controller.enabled; st.paused = !paused; paused = true; controller.releaseLock(); if (weapon) weapon.trigger = false; }
-function overlayClose(st) { if (st.paused) paused = false; st.paused = false; if (st.lock || TOUCH) controller.requestLock(); weapon?.guard?.(400); }   // v2.6: the tap that closed a menu never fires the gun
+function overlayClose(st) { hud?.prompt(null); if (st.paused) paused = false; st.paused = false; if (st.lock || TOUCH) controller.requestLock(); weapon?.guard?.(400); }   // v2.6: the tap that closed a menu never fires the gun
 
 function rectOf(obj, pad = 0.2) {
   const b = new THREE.Box3().setFromObject(obj);
@@ -651,7 +651,7 @@ async function boot() {
 
   // ---- Phase 3 ----------------------------------------------------------------------
   setStatus('Gathering survivors…', 0.97);
-  dayNight = new DayNightCycle({ scene, sun, hemi, sky, sunDir: SUN_DIR, env, lengthSec: 600, startHour: 16.5, densityMul: Q.fogMul });
+  dayNight = new DayNightCycle({ scene, sun, hemi, sky, sunDir: SUN_DIR, env, lengthSec: 600, startHour: 16.5, densityMul: Q.fogMul, hemiMul: Q.ibl ? 1 : 1.5 });
   flashlight = new FlashlightSystem({ scene, camera, controller, audio, shadows: Q.torchShadow });
   interior.flashlightOn = () => flashlight.on;
   { const ray = new THREE.Raycaster(); flashlight.probe = (o, d, far) => { ray.set(o, d); ray.far = far; const h = ray.intersectObjects(weapon.world, true)[0]; return h ? h.distance : null; }; }
@@ -1080,6 +1080,7 @@ async function boot() {
     controller.position.set(p.x, Math.max(groundHeight(p.x, p.z), p.y), p.z);
     controller.velocity.set(0, 0, 0); controller.yaw = yaw; controller.pitch = 0;
     controller._eyeY = controller.position.y + controller.eyeHeight;
+    hud.prompt(null);   // v2.6.2.1: no pre-teleport prompt lingers
     hud.toast(`Teleported: ${name}`);
   };
   const cheatSt = {}, mapSt = {}, tradeSt = {};
@@ -1119,6 +1120,8 @@ async function boot() {
     },
     onOpen: () => overlayOpen(cheatSt),
     onClose: () => overlayClose(cheatSt),
+    // v2.6.2.1: F9 / ` / DEV never stack the dev menu over another open menu (the click-to-play #overlay is fine)
+    canOpen: () => !(hud?.menuOpen || kiaOpen || map?.isOpen || radio?.isTrading || contracts?.isOpen || hearts?.isVictoryOpen || settings?.isOpen || document.getElementById('p8guide')),
   });
 
   // ---- Phase 6 ----------------------------------------------------------------------
@@ -1142,7 +1145,6 @@ async function boot() {
   // v2.1 Stage D: district names; v2.1: the countryside points of interest (rural sheds are bases once claimed)
   for (const D of CITY.CITY_DISTRICTS) mapPois.push({ name: D.name, kind: 'area', x: (D.x0 + D.x1) / 2, z: D.id === 'park' ? 30 : (D.z0 + D.z1) / 2 });
   mapPois.push({ name: CITY.QUAY.name, kind: 'area', x: 206, z: -226 });
-  for (const S of Object.values(HERO_SITES)) mapPois.push({ name: S.name, kind: 'area', x: S.x, z: S.z });   // v2.5f hero plots
   for (const P of CITY.POIS) if (P.kind === 'roadblock' || P.kind === 'shed') mapPois.push({ name: P.name, kind: P.kind, x: P.x, z: P.z, ref: ruralOutposts.find((o) => o.name === P.name) ?? null });
   mapPois.push({ name: CITY.INDUSTRIAL.name, kind: 'area', x: 60, z: -280 }, { name: CITY.COMMERCIAL.name, kind: 'area', x: 186, z: 36 });   // v2.0 Stage D
   mapPois.push({ name: CITY.OAKRIDGE.name, kind: 'area', x: -330, z: 90, tier: 1 }, { name: 'Log Yard', kind: 'area', x: -376, z: 84 }, { name: 'Oakridge Plague Heart', kind: 'area', x: -300, z: 182 });   // v2.0
@@ -1183,7 +1185,8 @@ async function boot() {
   // ---- Phase 7 ----------------------------------------------------------------------
   setStatus('Loading world… something is growing in the valley', 0.995);
   throwables = new ThrowableSystem({ scene, camera, controller, game, zombies, particles, audio, hud, heightAt: groundHeight,
-    isBusy: () => weapon.busy() || !!vehicle?.driving || paused });
+    isBusy: () => weapon.busy() || !!vehicle?.driving || paused,
+    lowFx: Q.post === false });   // v2.6.2.1: Low / Ultra Low – dimmer, fewer Molotov flames (gameplay unchanged)
   throwables.onBurn = () => weapon.addShake(0.15);
   hud.throwables = throwables; if (mobile) mobile.throwables = throwables;
   map.throwables = throwables;
@@ -1309,6 +1312,8 @@ async function boot() {
   saves.grid = gridSys;
   // v2.5f Step 4: the Dead Harvest hero plots (The Rusty Anchor on Route 9, Riverside Power Station on Highway 12)
   heroes = new HeroPlotSystem({ scene, loader: models, controller, heightAt: groundHeight, quality: { ...Q, mobile: IS_MOBILE } }).build();
+  map.pois.push(...heroes.pins());
+  interior.addSealedDoors(heroes.sealedDoors());
   // v2.5e Step 3: lights that follow the live grid (subscribes to gridSys.on – no PointLights, shared emissive materials)
   // v2.5g Step 5: Black Pine factions & nemeses – three camps (Ash Reavers / Greenline Wardens / Ironroad Traders),
   // named infected that remember you, Juggernauts promoted in place, siege captains, revenge parties, traitor camps

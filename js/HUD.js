@@ -385,11 +385,11 @@ export class HUD {
     this._blood = 0;
   }
 
-  setVisible(v) { this.root.classList.toggle('hidden', !v); }
+  setVisible(v) { this.root.classList.toggle('hidden', !v); if (!v) { this.progress(0); this.prompt(null); } }   // v2.6.2.1: an overlay / lost pointer lock never leaves a hold-progress ring or prompt stuck
   showDeath(v) { this.dead.classList.toggle('show', v); }
 
   prompt(main, sub = '', kind = undefined) {
-    if (!main) { this.el.prompt.classList.remove('show'); this.promptKind = null; return; }
+    if (!main) { this.el.prompt.classList.remove('show'); this.promptKind = null; this.el.promptMain.innerHTML = ''; this.el.promptSub.innerHTML = ''; return; }   // v2.6.2.1: no stale prompt text left in the DOM
     this.promptKind = kind === undefined ? (/kbd>E</.test(main) ? 'interact' : null) : kind;
     if (this.touch) {   // phrase the prompt for the on-screen buttons
       const fastWord = kind === 'reinforce' ? 'Fix' : 'Fast';   // v1.6: the Fast button reads "Fix" at the safehouse door
@@ -683,10 +683,10 @@ export class HUD {
     const edge = y.createRadialGradient(256, 144, 90, 256, 144, 300); edge.addColorStop(0, 'rgba(20,30,40,0)'); edge.addColorStop(1, 'rgba(20,30,40,.35)'); y.fillStyle = edge; y.fillRect(0, 0, 512, 288);
     for (let i = 0; i < 70; i++) {
       let px = Math.random() * 512, py = Math.random() * 288; if (Math.hypot((px - 256) / 256, (py - 144) / 144) < 0.55) continue;
-      const r = 2 + Math.random() * 7;
-      y.fillStyle = 'rgba(0,0,0,.18)'; y.beginPath(); y.ellipse(px + 1, py + 1.5, r, r * 1.15, 0, 0, 6.29); y.fill();
-      y.fillStyle = 'rgba(220,235,255,.22)'; y.beginPath(); y.ellipse(px, py, r, r * 1.15, 0, 0, 6.29); y.fill();
-      y.fillStyle = 'rgba(255,255,255,.55)'; y.beginPath(); y.arc(px - r * 0.35, py - r * 0.4, r * 0.22, 0, 6.29); y.fill();
+      const r = 1 + Math.random() * 2;   // v2.6.2.1: smaller droplets – the 512×288 canvas is stretched ~4× to fullscreen (storm 'blobs')
+      y.fillStyle = 'rgba(0,0,0,.12)'; y.beginPath(); y.ellipse(px + 1, py + 1.5, r, r * 1.15, 0, 0, 6.29); y.fill();
+      y.fillStyle = 'rgba(220,235,255,.14)'; y.beginPath(); y.ellipse(px, py, r, r * 1.15, 0, 0, 6.29); y.fill();
+      y.fillStyle = 'rgba(255,255,255,.38)'; y.beginPath(); y.arc(px - r * 0.35, py - r * 0.4, r * 0.22, 0, 6.29); y.fill();
     }
     this.fxTunnel = document.createElement('div'); this.fxTunnel.className = 'p8-fx p8-tunnel';
     this.fxWet = document.createElement('div'); this.fxWet.className = 'p8-fx p8-wet'; this.fxWet.style.backgroundImage = `url(${w.toDataURL()})`;

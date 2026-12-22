@@ -297,6 +297,7 @@ export class InteriorSystem extends EventTarget {
     Object.assign(this, { scene, controller, camera, hud, audio, zombies, game, quality, touch });
     this.buildings = [];
     this.doors = [];
+    this.sealedDoors = [];
     this.indoor = 0; this.inside = null; this._hinted = new Set();
     this._ray = new THREE.Raycaster(); this._ePrev = false;
     this.light = new THREE.PointLight(0xffb070, 0, 10, 1.5); this.light.castShadow = false; this.light.visible = false; this.light.name = 'InteriorLight';
@@ -822,15 +823,34 @@ export class InteriorSystem extends EventTarget {
     return best;
   }
 
+  /** v2.6.2.1: register exterior door positions for sealed DH hero buildings */
+  addSealedDoors(list = []) { if (Array.isArray(list)) this.sealedDoors.push(...list); }
+
+  #lookSealedDoor(p) {
+    if (!this.sealedDoors.length) return null;
+    this.camera.getWorldDirection(_w);
+    const fx = _w.x, fz = _w.z, fl = Math.hypot(fx, fz) || 1;
+    let best = null, bs = Infinity;
+    for (const sd of this.sealedDoors) {
+      const dx = sd.x - p.x, dz = sd.z - p.z, dist = Math.hypot(dx, dz);
+      if (dist > 2.8 || Math.abs((sd.y ?? p.y) - p.y) > 2.2) continue;
+      const cos = dist < 0.7 ? 1 : (dx * fx + dz * fz) / (dist * fl);
+      if (cos < 0.45) continue;
+      const score = dist * (2 - cos);
+      if (score < bs) { bs = score; best = sd; }
+    }
+    return best;
+  }
+
   /** v2.5c: facing a building that cannot be entered (boarded up) – once per building a minute, after 0.6 s */
-  #sealedHint(dt, p) {
+  #sealedHint(dt, p, sealedDoor = null) {
     this._sealT = (this._sealT ?? 0) - dt; if (this._sealT > 0) return;
     this._sealT = 0.2;
     this.camera.getWorldDirection(_w); const l = Math.hypot(_w.x, _w.z) || 1;
     const x = p.x + (_w.x / l) * 1.1, z = p.z + (_w.z / l) * 1.1;
-    let key = null;
-    if (CITY.insideBuilding(x, z, 0.2)) key = `s${Math.round(x / 8)},${Math.round(z / 8)}`;
-    else { const L = this._lots ??= CITY.districtLots(); const hit = L.find((q) => CITY.inLot(q, x, z, 0.2)); if (hit && !hit.enter) key = `l${hit.x | 0},${hit.z | 0}`; }
+    let key = sealedDoor ? sealedDoor.key : null;
+    if (!key && CITY.insideBuilding(x, z, 0.2)) key = `s${Math.round(x / 8)},${Math.round(z / 8)}`;
+    else if (!key) { const L = this._lots ??= CITY.districtLots(); const hit = L.find((q) => CITY.inLot(q, x, z, 0.2)); if (hit && !hit.enter) key = `l${hit.x | 0},${hit.z | 0}`; }
     // never about a building you CAN enter (its door may be round the far side, or not streamed in yet)
     if (key && (this.buildings.some((b) => Math.hypot(b.root.position.x - x, b.root.position.z - z) < 22) || Object.values(CITY.ENTERABLE ?? {}).some((E) => Math.hypot(E.x - x, E.z - z) < 22))) key = null;
     if (!key || this.insideWhich(new THREE.Vector3(x, p.y, z)) || this.doors.some((d) => Math.hypot(d.world.x - p.x, d.world.z - p.z) < 6)) { this._sealKey = null; this._sealAcc = 0; return; }
@@ -875,7 +895,7 @@ export class InteriorSystem extends EventTarget {
         const shift = this.controller.keys.has('ShiftLeft') || this.controller.keys.has('ShiftRight');
         const armor = d.armor ? ` · reinforced ${['', 'I', 'II', 'III'][d.armor]}` : '';
         if (d.jamT > 0) {   // v2.5c: barred feedback – a press (or a tap on touch, where Use shows) explains why nothing moves
-          this.hud.prompt(`${d.label} door — smashed open`, `Jammed: you can shut it again in ${Math.ceil(d.jamT)} s`, this.touch ? 'interact' : null);
+          this.hud.prompt(`${d.label} door — smashed open`, `Jammed: you can shut it again in ${Math.ceil(d.jamT)} s`, null);   // v2.6.2.1: not interactive – no touch Use button
           if (pressed) this.hud.toast(`The ${d.label.toLowerCase()} door is off its hinges — ${Math.ceil(d.jamT)} s before it will shut`);
         }
         else if (fix && pressed && shift) { this.onReinforce?.(d); }
@@ -890,8 +910,28 @@ export class InteriorSystem extends EventTarget {
           }
         }
       }
-      else if (!this.insideWhich(p)) this.#sealedHint(dt, p);
-    } else this._ePrev = this.controller.keys.has('KeyE');
+      else if (!this.insideWhich(p)) {
+        const sd = this.#lookSealedDoor(p);
+        if (sd) {
+          this.hud.prompt('Boarded up / Locked', `${sd.label} — no way in here`, 'sealed');
+          this._sealedPrompt = true;
+          if (pressed) this.hud.toast(`${sd.label} is boarded up / locked — no way in here.`);
+        } else if (this._sealedPrompt) {
+          this._sealedPrompt = false;
+          if (this.hud.promptKind === 'sealed') this.hud.prompt(null);
+        }
+        this.#sealedHint(dt, p, sd);
+      } else if (this._sealedPrompt) {
+        this._sealedPrompt = false;
+        if (this.hud.promptKind === 'sealed') this.hud.prompt(null);
+      }
+    } else {
+      if (this._sealedPrompt) {
+        this._sealedPrompt = false;
+        if (this.hud.promptKind === 'sealed') this.hud.prompt(null);
+      }
+      this._ePrev = this.controller.keys.has('KeyE');
+    }
 
     // indoor state (player)
     const b = driving ? null : this.insideWhich(p);

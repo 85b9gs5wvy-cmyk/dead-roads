@@ -299,14 +299,18 @@ export class FirstPersonController {
     };
     document.addEventListener('pointerlockchange', () => {
       if (this.touchMode) return;
+      const was = this.enabled;
       this.enabled = document.pointerLockElement === this.dom;
+      if (this.enabled && !was) this._lockT = performance.now();   // v2.6.2.1: re-lock after a menu – drop the first stray mouse deltas
       if (!this.enabled) this.keys.clear();
       this.onLockChange?.(this.enabled);
     });
     document.addEventListener('mousemove', (e) => {
       if (!this.enabled) return;
-      this.yaw -= e.movementX * this.sensitivity;
-      this.pitch -= e.movementY * this.sensitivity * (this.invertY ? -1 : 1);   // Phase 8: Invert Y setting
+      if (performance.now() - (this._lockT ?? -1e9) < 50) return;   // v2.6.2.1: ignore the jump some browsers report right after pointer lock
+      const mx = THREE.MathUtils.clamp(e.movementX, -120, 120), my = THREE.MathUtils.clamp(e.movementY, -120, 120);   // v2.6.2.1: clamp single-event spikes
+      this.yaw -= mx * this.sensitivity;
+      this.pitch -= my * this.sensitivity * (this.invertY ? -1 : 1);   // Phase 8: Invert Y setting
       this.pitch = THREE.MathUtils.clamp(this.pitch, -1.53, 1.53);
     });
     window.addEventListener('keydown', (e) => {

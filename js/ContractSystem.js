@@ -40,7 +40,7 @@ const PRICE = { 1: { materials: 6, ammo: 10 }, 2: { materials: 10, ammo: 16, fue
 const REQ = {
   2: [{ k: 'trust', n: 25, label: 'Trust 25' }, { k: 'farmOutpost', n: 1, label: 'Claim an outpost, or finish 2 jobs for Dale / Ruth' }],
   3: [{ k: 'trust', n: 70, label: 'Trust 70' }, { k: 'heartOrBoss', n: 1, label: 'Destroy a Plague Heart or kill a Juggernaut' }],
-  4: [{ k: 'trust', n: 140, label: 'Trust 140' }, { k: 'bounties', n: 1, label: 'Collect a Juggernaut bounty' }, { k: 'hearts', n: 2, label: 'Destroy 2 Plague Hearts' }],
+  4: [{ k: 'trust', n: 140, label: 'Trust 140' }, { k: 'bountyOrBoss', n: 1, label: 'Collect a Juggernaut bounty or kill a Juggernaut' }, { k: 'hearts', n: 2, label: 'Destroy 2 Plague Hearts' }],
 };
 
 // ------------------------------------------------------------------ the contacts
@@ -267,7 +267,7 @@ export class ContractSystem extends EventTarget {
     const bosses = (this.bosses?.bosses ?? []).filter((b) => b.dead).length;
     const outpost = (this.outposts ?? []).some((o) => o.claimed);
     const fo = (this.byNpc.dale ?? 0) + (this.byNpc.ruth ?? 0);
-    return { trust: this.trust, farmOutpost: outpost || fo >= 2 ? 1 : 0, heartOrBoss: hearts + bosses > 0 ? 1 : 0, hearts, bounties: this.bounties, bosses, outpost, fo };
+    return { trust: this.trust, farmOutpost: outpost || fo >= 2 ? 1 : 0, heartOrBoss: hearts + bosses > 0 ? 1 : 0, hearts, bounties: this.bounties, bountyOrBoss: this.bounties >= 1 || bosses >= 1 ? 1 : 0, bosses, outpost, fo };   // v2.6.2.1: tier 4 - bounty OR Juggernaut kill
   }
   #computeTier() {
     const S = this.stats(); let t = 1;
@@ -683,7 +683,7 @@ export class ContractSystem extends EventTarget {
       if (this.#nearDoor(m.x, m.z, 2.4)) continue;
       const ends = [W(lx - 1.25, lz), W(lx + 1.25, lz)], stand = W(lx, lz + 1.25), y = this.#free(m.x, m.z, A.y ?? null, 0.35);
       if (y === null || ends.some((e) => this.#free(e.x, e.z, A.y ?? null, 0.3) === null) || this.#free(stand.x, stand.z, A.y ?? null, 0.35) === null) continue;
-      if (ends.some((e) => Math.abs(this.zombies.groundAt?.(e.x, e.z, y + 0.6) ?? y) - y > 0.25)) continue;   // level ground only
+      if (ends.some((e) => Math.abs((this.zombies.groundAt?.(e.x, e.z, y + 0.6) ?? y) - y) > 0.25)) continue;   // level ground only
       // v2.6: the board is 2.76 m wide and reaches 0.35 m BEHIND its origin – only the front line was probed, so against
       // a shed or garage the back of the frame sank into the corrugated siding (whose visual panels sit proud of their
       // collider). Its back corners and back centre now need 0.6 m of clear air too.
@@ -801,7 +801,7 @@ export class ContractSystem extends EventTarget {
         body = `<div class="fxboard">${this.factions.boardHtml()}</div>`;
       } else if (V.tab === 'arsenal') {
         const S = this.stats(), owned = this.weapon?.owned ?? new Set();
-        const val = { trust: `${S.trust}`, farmOutpost: S.outpost ? 'outpost claimed' : `${Math.min(2, S.fo)}/2 jobs`, heartOrBoss: `${S.hearts} hearts · ${S.bosses} Juggernauts`, bounties: `${S.bounties}`, hearts: `${S.hearts}/2` };
+        const val = { trust: `${S.trust}`, farmOutpost: S.outpost ? 'outpost claimed' : `${Math.min(2, S.fo)}/2 jobs`, heartOrBoss: `${S.hearts} hearts · ${S.bosses} Juggernauts`, bounties: `${S.bounties}`, bountyOrBoss: `${S.bounties} bounties · ${S.bosses} Juggernauts`, hearts: `${S.hearts}/2` };
         body = TIERS.map((t) => `<div class="tier ${t.n <= this.tier ? 'on' : ''}"><div class="n">${t.n <= this.tier ? '✓' : '🔒'} Tier ${t.n} · ${esc(t.name)}</div>
           ${t.n > 1 ? `<div class="req">${REQ[t.n].map((r) => `${(S[r.k] ?? 0) >= r.n ? '<b>✓</b>' : '○'} ${esc(r.label)} <span style="opacity:.6">(${val[r.k]})</span>`).join('<br>')}</div>` : '<div class="req">Always open: crates, armouries and every contact</div>'}
           <div class="chips">${t.guns.map((g) => `<span class="chip ${owned.has(g) ? 'own' : t.n <= this.tier ? 'av' : ''}">${owned.has(g) ? '✓ ' : ''}${esc(ARSENAL[g].name.replace(' (suppressed)', ''))}</span>`).join('')}</div></div>`).join('')

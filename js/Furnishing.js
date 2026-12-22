@@ -119,11 +119,11 @@ export class UtilitySystem {
       }
     }
     const c = this.controller, e = c.keys.has('KeyE'), pressed = e && !this._ePrev; this._ePrev = e;
-    if (paused || driving || !c.enabled || this.game.dead) { this.#say(null); this._hold = 0; return; }
+    if (paused || driving || !c.enabled || this.game.dead) { this.#say(null); if (this._hold) this.hud.progress(0); this._hold = 0; return; }
     const kind = this.hud.promptKind;
-    if (kind && !this._said) { this._hold = 0; return; }                      // someone else (a crate, a door) has the prompt
+    if (kind && !this._said) { if (this._hold) this.hud.progress(0); this._hold = 0; return; }                      // someone else (a crate, a door) has the prompt
     const it = this.#target();
-    if (!it) { this.#say(null); this._hold = 0; return; }
+    if (!it) { this.#say(null); if (this._hold) this.hud.progress(0); this._hold = 0; return; }
     if (it.custom) { const [m, sub] = it.custom.say(); this.#say(m, sub); if (pressed) it.custom.act(); return; }   // v2.5b: e.g. the substation steps (GridSystem)
     const s = this.st(it.id), P = this.powered(it.id);
     switch (it.use) {

@@ -145,7 +145,7 @@ export class SiegeManager extends EventTarget {
   }
 
   #resolve(alive) {
-    const won = this.breaches < this.maxBreaches && alive === 0;
+    const won = this.breaches < this.maxBreaches && (alive === 0 || this.elapsed > 200);   // v2.6.2.1: a timeout with fewer than maxBreaches breaches is survived
     const res = this.game, living = this.community.living;
     if (won) {
       for (const s of living) { s.fatigue = Math.max(0, s.fatigue - 15); s.trauma = Math.max(0, s.trauma - 10); }

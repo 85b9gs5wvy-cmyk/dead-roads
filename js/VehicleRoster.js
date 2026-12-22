@@ -43,11 +43,13 @@ const R = (n, k = 10) => Math.round(n * k) / k;
 /** compact save; undefined while nothing differs from a new game */
 export function rosterSave(unlocked, state) {
   const c = {};
-  for (const [id, s] of Object.entries(state ?? {})) if (s && (s.entered || s.moved || s.fuel !== s.fuel0 || s.health !== s.health0)) c[id] = [R(s.x), R(s.z), R(s.yaw, 1000), Math.round(s.fuel), Math.round(s.health), s.entered ? 1 : 0];
+  for (const [id, s] of Object.entries(state ?? {})) if (s && (s.entered || s.moved || s.fuel !== s.fuel0 || s.health !== s.health0 || s.trunk?.length)) c[id] = [R(s.x), R(s.z), R(s.yaw, 1000), Math.round(s.fuel), Math.round(s.health), s.entered ? 1 : 0, cloneTrunk(s.trunk)];   // v2.6.2.1: [6] = trunk
   const u = [...(unlocked ?? [])].filter((id) => ROSTER.some((e) => e.id === id && e.unlock));
   if (!u.length && !Object.keys(c).length) return undefined;
   return { v: 1, u, c };
 }
+/** v2.6.2.1: rucksacks are plain JSON - copy them so a released / re-spawned car never shares (or loses) its trunk */
+const cloneTrunk = (t) => Array.isArray(t) ? t.filter((r) => r && typeof r === 'object').map((r) => JSON.parse(JSON.stringify(r))) : [];
 /** tolerant load: unknown ids, bad numbers, older saves (undefined) → defaults */
 export function rosterLoad(d) {
   const out = { unlocked: new Set(), cars: {} };
@@ -55,7 +57,7 @@ export function rosterLoad(d) {
   for (const id of Array.isArray(d.u) ? d.u : []) if (ROSTER.some((e) => e.id === id && e.unlock)) out.unlocked.add(id);
   for (const [id, a] of Object.entries(d.c ?? {})) {
     if (!ROSTER.some((e) => e.id === id) || !Array.isArray(a) || a.length < 5 || !a.slice(0, 5).every(Number.isFinite)) continue;
-    out.cars[id] = { x: a[0], z: a[1], yaw: a[2], fuel: Math.max(0, Math.min(100, a[3])), health: Math.max(0, Math.min(100, a[4])), entered: !!a[5] };
+    out.cars[id] = { x: a[0], z: a[1], yaw: a[2], fuel: Math.max(0, Math.min(100, a[3])), health: Math.max(0, Math.min(100, a[4])), entered: !!a[5], trunk: cloneTrunk(a[6]) };
   }
   return out;
 }
@@ -81,6 +83,7 @@ export class RosterSystem extends EventTarget {
       const s = this.state[e.id] ??= { x: e.x, z: e.z, yaw: e.yaw, fuel: 30 + (e.id.length * 7) % 45, health: 70 + (e.id.length * 11) % 30, entered: false };
       s.fuel0 ??= s.fuel; s.health0 ??= s.health;
       v.rosterId = e.id; v.touch = this.touch; v.fuel = s.fuel; v.health = s.health;
+      if (s.trunk?.length) v.trunk = cloneTrunk(s.trunk).slice(0, v.cfg.trunkSize);   // v2.6.2.1: put the trunk back
       v.placeAt(s.x, s.z, s.yaw);
       if (Math.hypot(this.controller.position.x - s.x, this.controller.position.z - s.z) < 2.6) v.placePlayerBeside?.();   // saved while driving it
       v.addEventListener('enter', () => { s.entered = true; this.dispatchEvent(new CustomEvent('changed')); });
@@ -97,6 +100,7 @@ export class RosterSystem extends EventTarget {
     const s = this.state[id]; if (!s) return;
     if (Math.hypot(v.pos.x - s.x, v.pos.z - s.z) > 0.5) s.moved = true;
     s.x = v.pos.x; s.z = v.pos.z; s.yaw = v.yaw; s.fuel = v.fuel; s.health = v.health;
+    s.trunk = cloneTrunk(v.trunk);   // v2.6.2.1: keep the trunk when the car is released / saved
   }
 
   update(dt) {

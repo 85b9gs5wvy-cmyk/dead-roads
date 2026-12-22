@@ -11,6 +11,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import * as PT from './ProceduralTextures.js';
 import * as CITY from './CityLayout.js';   // v1.1 urban district
 import { packInstances, makeShadowTwin, cullInstanced } from './Culling.js';
+import { heroKeepOut } from './HeroSites.js';   // v2.6.2.1: hero plots keep their flat pads under the road shaping
 
 const GRASS_CELL = 40;   // v1.5.7: metres per grass chunk
 
@@ -220,8 +221,9 @@ export function riverWaterY(z) {
 }
 
 export function terrainHeight(x, z) {
-  let h = baseHeight(x, z) - riverCut(x, z) * (1 - levelK(x, z)) - ashCut(x, z);   // the river bank stops at a town's edge
-  const q = CITY.roadQuery(x, z);
+  const heroPad = !!heroKeepOut(x, z, 0.5);   // v2.6.2.1: hero plot footprint (+0.5 m rim) – kept level
+  let h = baseHeight(x, z) - riverCut(x, z) * (1 - levelK(x, z)) - (heroPad ? 0 : ashCut(x, z));   // the river bank stops at a town's edge (v2.6.2.1: the Ash River bank no longer dips into the Riverside plant pad)
+  const q = heroPad ? null : CITY.roadQuery(x, z);   // v2.6.2.1: no road cut / fill inside a hero plot footprint +0.5 m rim (it re-sloped the flattened pads)
   if (q && q.d < 18 && !inSpan(q, -1)) {
     const w = 1 - smoothstep(q.road.half + q.road.shoulder, 18, q.d);
     if (w > 0) h = h * (1 - w) + roadQueryHeight(q) * w;
@@ -1096,9 +1098,9 @@ const SKY_KEYS = [
  * Events: 'newDay' (at 06:00, detail = day number), 'phase' (detail = 'Day'|'Dusk'|'Night'|'Dawn').
  */
 export class DayNightCycle extends EventTarget {
-  constructor({ scene, sun, hemi, sky, sunDir, env = null, lengthSec = 600, startHour = 16.5, densityMul = 1 }) {
+  constructor({ scene, sun, hemi, sky, sunDir, env = null, lengthSec = 600, startHour = 16.5, densityMul = 1, hemiMul = 1 }) {
     super();
-    Object.assign(this, { scene, sun, hemi, sky, sunDir, env, lengthSec, densityMul });
+    Object.assign(this, { scene, sun, hemi, sky, sunDir, env, lengthSec, densityMul, hemiMul });
     this.hour = startHour;
     this.day = 1;
     this.paused = false;
@@ -1158,7 +1160,7 @@ export class DayNightCycle extends EventTarget {
     const el = THREE.MathUtils.degToRad(L(a.elev, b.elev));
     this.sunDir.set(Math.cos(el) * Math.sin(this.azimuth), Math.sin(el), Math.cos(el) * Math.cos(this.azimuth)).normalize();
 
-    this.hemi.intensity = L(a.hemi, b.hemi);
+    this.hemi.intensity = L(a.hemi, b.hemi) * this.hemiMul;
     this.hemi.color.copy(a.hemiSky).lerp(b.hemiSky, t);
     this.hemi.groundColor.copy(a.hemiGnd).lerp(b.hemiGnd, t);
 

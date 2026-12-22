@@ -27,7 +27,7 @@ const CSS = `
 #cheatmenu .b:hover, #cheatmenu .b:active { background: rgba(95,179,107,.25); border-color: #5fb36b; }
 #cheatmenu .b.on { background: rgba(95,179,107,.3); border-color: #5fb36b; }
 #cheatmenu .foot { padding: 8px 14px 12px; font-size: 10px; color: rgba(233,225,210,.4); }
-#devbtn { position: fixed; z-index: 10; top: 12px; right: calc(3% + 56px); height: 34px; min-width: 52px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(143,213,154,.6);
+#devbtn { position: fixed; z-index: 15; top: 12px; right: calc(3% + 56px); height: 34px; min-width: 52px; padding: 0 10px; border-radius: 8px; border: 1px solid rgba(143,213,154,.6);
   background: rgba(20,17,14,.55); color: #8fd59a; font: 700 11px ui-monospace, monospace; letter-spacing: .15em; touch-action: none; cursor: pointer; }
 #devbtn.desk { top: 210px; right: 14px; height: 28px; font-size: 10px; }   /* v2.2: desktop too, under the minimap */
 #devbtn:active { background: rgba(95,179,107,.35); }
@@ -42,8 +42,8 @@ export class CheatMenu {
    * @param {object} o { game, controller, actions: {time(name), weather(name), addAll(), refuel(), killNearby(), siege(), radio(), teleport(name)},
    *                     onOpen(), onClose(), touch }
    */
-  constructor({ game, controller, actions, onOpen, onClose, touch = false }) {
-    Object.assign(this, { game, controller, actions, onOpen, onClose });
+  constructor({ game, controller, actions, onOpen, onClose, touch = false, canOpen = null }) {
+    Object.assign(this, { game, controller, actions, onOpen, onClose, canOpen });
     const st = document.createElement('style'); st.textContent = CSS; document.head.appendChild(st);
     const el = this.el = document.createElement('div'); el.id = 'cheatmenu';
     const tog = (key, title, sub) => `<div class="tog" data-cheat="${key}"><div>${title}<small>${sub}</small></div><div class="sw"></div></div>`;
@@ -100,11 +100,14 @@ export class CheatMenu {
 
     window.addEventListener('keydown', (e) => {
       if (e.code === 'F9' || e.code === 'Backquote') { e.preventDefault(); this.toggle(); }
+      else if (e.code === 'Escape' && this.isOpen) { e.preventDefault(); this.close(); }   // v2.6.2.1: Esc closes the dev menu
     });
     {   // v2.2: the DEV button on every device (desktop: under the minimap; touch: by the menu button)
       const b = document.createElement('button'); b.id = 'devbtn'; b.textContent = 'DEV'; b.title = 'Dev / cheat menu (F9)';
       if (!touch) b.classList.add('desk');
-      b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); this.toggle(); });
+      let down = false;
+      b.addEventListener('pointerdown', (e) => { e.preventDefault(); e.stopPropagation(); down = true; this.toggle(); });
+      b.addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); if (down && e.detail !== 0) { down = false; return; } down = false; this.toggle(); });   // v2.6.2.1: also handle click / keyboard / programmatic .click()
       document.body.appendChild(b);
     }
     this.#refresh();
@@ -112,7 +115,8 @@ export class CheatMenu {
 
   get isOpen() { return this.el.classList.contains('show'); }
   toggle() { if (this.isOpen) this.close(); else this.open(); }
-  open() { this.el.classList.add('show'); this.#refresh(); this.onOpen?.(); }
+  open() { if (this.canOpen && !this.canOpen()) return; this.el.classList.add('show');   // v2.6.2.1: never stack over another open menu
+    this.#refresh(); this.onOpen?.(); }
   close() { if (!this.isOpen) return; this.el.classList.remove('show'); this.onClose?.(); }
 
   #refresh() {
