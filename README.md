@@ -30,9 +30,9 @@ Quality presets: append `?q=low`, `?q=medium` or `?q=high` (default) to the URL.
 
 ## v2.4 – NPC contracts, Quest Boards, tiered gun unlocks
 
-Full changelog and systems (contracts, contacts, gun tiers, quest boards, map, vehicles, interiors, fortifications, plague hearts, etc.) are included in this build. See the detailed notes in the source package for power-grid, radio, and save-system behaviour.
+Full changelog and systems (contracts, contacts, gun tiers, quest boards, map, vehicles, interiors, fortifications, plague hearts, etc.) are included in this build.
 
-## Power grid (js/GridSystem.js)
+## Power grid notes (from the v2.8.0 package)
 
 - The grid starts down. The radio line crew points you to the **County Substation** in the Industrial & Rail Yard, which gets a ⚡ marker on the map.
 - Restart it in three steps: backup diesel (`portable_generator`, 1 Fuel), line fuses (`fuse_box`, 2 Materials), then the isolator (`knife_switch`).
