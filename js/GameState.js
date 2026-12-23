@@ -36,7 +36,7 @@ export class GameState extends EventTarget {
     this.day = 1;
     this.healMul = 1;              // Medic trait boosts meds
     // Phase 7: carried gear (not part of the community stockpile)
-    this.inventory = { shotgun: false, molotov: 0, firecracker: 0, toolkit: 0 };
+    this.inventory = { shotgun: false, molotov: 0, firecracker: 0, toolkit: 0, samples: 0, cure: 0 };   // v2.9.5: Plague Heart samples + Plague Cures
     this.reset();
   }
 

@@ -189,7 +189,7 @@ export class WeaponSystem {
     cam.getWorldPosition(this._org);
     const fwd = new THREE.Vector3(); cam.getWorldDirection(fwd);
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion), up = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion);
-    const spread = THREE.MathUtils.lerp(0.085, 0.055, this.aimBlend);
+    const spread = THREE.MathUtils.lerp(0.085, 0.055, this.aimBlend) * (this.spreadMul ?? 1);   // v2.9: × Shooting
     const zmeshes = this.zombies.hitMeshes();
     const perZombie = new Map(); let firstHit = null, extraDmg = 0;
     for (let i = 0; i < this.pellets; i++) {
@@ -335,7 +335,7 @@ export class WeaponSystem {
     const fwd = new THREE.Vector3(); cam.getWorldDirection(fwd);
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(cam.quaternion), up = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion);
     const moving = Math.hypot(this.controller.velocity.x, this.controller.velocity.z) > 0.5;
-    const spread = THREE.MathUtils.lerp(d.hip, d.ads, this.aimBlend) + (moving && d.pellets === 1 ? d.hip * 0.4 : 0);
+    const spread = (THREE.MathUtils.lerp(d.hip, d.ads, this.aimBlend) + (moving && d.pellets === 1 ? d.hip * 0.4 : 0)) * (this.spreadMul ?? 1);   // v2.9: × Shooting
     const zmeshes = this.zombies.hitMeshes();
     const per = new Map(); let firstHit = null;
     const fall = (dist) => d.pellets > 1 ? THREE.MathUtils.clamp(1 - (dist - 10) / 24, 0.25, 1) : THREE.MathUtils.clamp(1.15 - dist / d.range, 0.5, 1);
@@ -423,7 +423,7 @@ export class WeaponSystem {
     cam.getWorldPosition(this._org); cam.getWorldDirection(this._dir);
     // spread: tight when aiming, wider from the hip or on the move
     const moving = Math.hypot(this.controller.velocity.x, this.controller.velocity.z) > 0.5;
-    const spread = THREE.MathUtils.lerp(0.032, 0.004, this.aimBlend) + (moving ? 0.012 : 0);
+    const spread = (THREE.MathUtils.lerp(0.032, 0.004, this.aimBlend) + (moving ? 0.012 : 0)) * (this.spreadMul ?? 1);   // v2.9: × Shooting
     const right = this._tmp.set(1, 0, 0).applyQuaternion(cam.quaternion).clone(), up = new THREE.Vector3(0, 1, 0).applyQuaternion(cam.quaternion);
     const a = Math.random() * Math.PI * 2, r = Math.sqrt(Math.random()) * spread;
     this._dir.addScaledVector(right, Math.cos(a) * r).addScaledVector(up, Math.sin(a) * r).normalize();

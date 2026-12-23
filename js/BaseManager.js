@@ -6,6 +6,7 @@
 import * as THREE from 'three';
 import { YARD, YardUpgrades, plotFood, OUTPOST_UTILITY } from './BaseUpgrades.js';   // v2.5c Step 2
 import { AMMO_RECIPES, craftAmmo, canCraftAmmo } from './AmmoCrafting.js';
+import { beds as bedCount, foodNeed } from './Survivors.js';   // v2.9 Phase B1
 
 /**
  * v2.2a – the ONE source of truth for the starting safehouse: out of town, beside Highway 12 (south of the perimeter
@@ -39,6 +40,31 @@ export const FACILITIES = {
     name: 'Workshop', costs: [4, 8, 14],
     effects: ['A toolbox', 'Repairs the crowbar over time · +10% melee damage', 'Faster repairs · +20% melee damage', 'Fastest repairs · +30% melee damage'],
   },
+  // v2.9.4 (Phase B5): facilities built into the home's free slots (slot: true) – saved in `fac`, delta-only
+  kitchen: { slot: true, name: 'Kitchen', costs: [6, 10, 16],
+    effects: ['No kitchen – cooks work the house stove', 'Stove & larder: the Cook job ×1.5 · hot meals lift morale more', 'Range & cold store: the Cook job ×2', 'Canteen: the Cook job ×2.5'] },
+  radio: { slot: true, name: 'Radio Room', costs: [6, 10, 16],
+    effects: ['No radio room – the operator uses the hand set', 'Base set: the Radio operator job ×1.5 · more distress calls', 'Tall antenna: ×2 · more distress calls', 'Relay station: ×2.5 · the most distress calls'] },
+  storage: { slot: true, name: 'Storage', costs: [5, 9, 14],
+    effects: ['Piles in the corner', 'Shelving: going short of Food hurts 25 % less', 'Store room: shortfalls hurt 50 % less', 'Warehouse: shortfalls hurt 75 % less · facilities never fall apart from a Materials shortfall'] },
+  training: { slot: true, name: 'Training Area', costs: [6, 11, 18],
+    effects: ['No training', 'Targets & a heavy bag: people at home slowly train their weakest skill (up to 4 stars)', 'Faster training', 'Fastest training'] },
+  generator: { slot: true, name: 'Generator Room', costs: [8, 12, 18],
+    effects: ['No generator room', 'Insulated generator: the home has its own quiet power – 1 Fuel each dawn', 'Bigger tank: 1 Fuel every second dawn', 'Solar & batteries: free power'] },
+  latrine: { slot: true, name: 'Latrine & Water', costs: [4, 8, 12],
+    effects: ['A bucket out back', 'Latrine & rain tank: +1 morale each dawn', 'Wash house: +2 morale each dawn', 'Filtered water: +2 morale each dawn'] },
+};
+export const SLOT_FACILITIES = Object.keys(FACILITIES).filter((id) => FACILITIES[id].slot);
+/** v2.9.4: free facility slots at each home (the three original facilities don't use one) */
+export const HOME_SLOTS = { safehouse: 3, farmhouse: 4, ranger: 3, waterfront: 5, precinct: 5 };
+/** in-game hours to build level 1 / 2 / 3; each Builder on the job speeds it up 50 % */
+export const BUILD_HOURS = [2, 5, 10];
+/** Workshop scrap: surplus broken down into Materials over in-game hours (Workshop needed; a Mechanic speeds it up) */
+export const SCRAP = {
+  ammo:        { name: '10 Ammo', take: { ammo: 10 }, get: 3, hours: 1 },
+  molotov:     { name: 'a Molotov', inv: 'molotov', get: 1, hours: 0.5 },
+  firecracker: { name: 'Firecrackers', inv: 'firecracker', get: 1, hours: 0.5 },
+  toolkit:     { name: 'a Vehicle Toolkit', inv: 'toolkit', get: 3, hours: 1.5 },
 };
 
 // v1.6: base fortifications (FortificationSystem builds them, the Workshop menu and the doors / windows sell them).
@@ -78,7 +104,10 @@ export class BaseManager extends EventTarget {
   constructor({ game, community, controller, camera, hud, weapon, house, locker, audio = null }) {
     super();
     Object.assign(this, { game, community, controller, camera, hud, weapon, house, locker, audio });
-    this.levels = { sleeping: 0, infirmary: 0, workshop: 0 };
+    this.levels = Object.fromEntries(Object.keys(FACILITIES).map((id) => [id, 0]));   // v2.9.4: + the slot facilities
+    this.build = null;            // v2.9.4: { id, to, need, done } – one build at a time, in in-game hours
+    this.scrap = [];              // v2.9.4: Workshop scrap queue [{ id, done }]
+    this.genRoomOn = false;       // v2.9.4: the Generator Room had its Fuel this dawn
     this.bonusFood = 0;            // Phase 4: claimed outposts deliver food each dawn
     this.radius = 16;
     this.onOpenMenu = null;
@@ -139,7 +168,7 @@ export class BaseManager extends EventTarget {
   }
   /** what arrives at dawn on top of the claims' food: garden plots + outpost utilities */
   dawnExtras() {
-    const food = plotFood(this.yard.tier('plots'), this.crew);
+    const pt = this.yard.tier('plots'), food = plotFood(pt, this.crew) + (pt > 0 ? Math.min(pt + 1, Math.floor(this.community.jobPower?.('gardener') ?? 0)) : 0);   // v2.9.2: the Gardener job (≤ tier + 1)
     let ofood = 0, omats = 0;
     for (const o of this.outposts) { if (!o.claimed) continue; const u = o.utility ?? 0; ofood += OUTPOST_UTILITY.food[u]; omats += OUTPOST_UTILITY.materials[u]; }
     return { plots: food, outpostFood: ofood, outpostMaterials: omats };
@@ -175,22 +204,99 @@ export class BaseManager extends EventTarget {
   }
 
   // ---------------------------------------------------------------------------------
+  /** v2.9: beds at the current home (+ its Sleeping Area) – how many people live here without crowding */
+  beds() { return bedCount(this.homeId ?? 'safehouse', this.levels.sleeping); }
   upkeepForecast() {
-    const food = this.community.living.length;
-    const materials = this.levels.sleeping + this.levels.infirmary + this.levels.workshop;
+    const raw = foodNeed(this.community.living), food = Math.max(Math.ceil(raw / 2), raw - Math.floor((this.community.jobPower?.('cook') ?? 0) * (1 + 0.5 * (this.levels.kitchen ?? 0))));   // v2.9.4: × the Kitchen   // v2.9: 1 Food per survivor, ½ for Iron Gut (rounded up) · v2.9.2: the Cook job, never below half
+    const materials = Object.values(this.levels).reduce((a, n) => a + n, 0);   // v2.9.4: 1 per level of every facility
     return { food, materials };
   }
 
-  upgrade(id) {
-    const f = FACILITIES[id], lvl = this.levels[id];
+  // ---- v2.9.4 (Phase B5): slots, build time, Rush ----------------------------------------------------------------------
+  slots() { return HOME_SLOTS[this.homeId ?? 'safehouse'] ?? 3; }
+  slotsUsed() { return SLOT_FACILITIES.filter((id) => this.levels[id] > 0 || this.build?.id === id).length; }
+  /** can facility `id` be built / upgraded now? → { ok, why?, cost, hours } */
+  canUpgrade(id) {
+    const f = FACILITIES[id], lvl = this.levels[id] ?? 0;
     if (!f || lvl >= 3) return { ok: false, why: 'Fully upgraded' };
-    const cost = f.costs[lvl];
-    if (this.game.resources.materials < cost) return { ok: false, why: `Needs ${cost} Materials` };
-    this.game.addResource('materials', -cost);
-    this.levels[id]++;
-    this.audio?.upgrade();
-    this.dispatchEvent(new CustomEvent('upgraded', { detail: { id, level: this.levels[id] } }));
+    const cost = f.costs[lvl], hours = BUILD_HOURS[lvl];
+    if (this.build) return { ok: false, why: `Already building: ${FACILITIES[this.build.id].name}`, cost, hours };
+    if (f.slot && lvl === 0 && this.slotsUsed() >= this.slots()) return { ok: false, why: `No free slot (${this.slots()} at the ${this.homeName})`, cost, hours };
+    if (this.game.resources.materials < cost) return { ok: false, why: `Needs ${cost} Materials`, cost, hours };
+    return { ok: true, cost, hours };
+  }
+  /** start building the next level (pays now; it is done after BUILD_HOURS in-game hours, sooner with Builders) */
+  upgrade(id) {
+    const c = this.canUpgrade(id); if (!c.ok) return c;
+    this.game.addResource('materials', -c.cost);
+    this.build = { id, to: this.levels[id] + 1, need: c.hours, done: 0 };
+    this.audio?.upgrade?.();
+    this.dispatchEvent(new CustomEvent('building', { detail: { ...this.build } }));
+    return { ok: true, hours: c.hours, building: true };
+  }
+  rushCost() { const b = this.build; return b ? Math.ceil(FACILITIES[b.id].costs[b.to - 1] * 0.5) : 0; }
+  /** finish the current build now for +50 % Materials */
+  rush() {
+    const b = this.build; if (!b) return { ok: false, why: 'Nothing is being built' };
+    const cost = this.rushCost(); if (this.game.resources.materials < cost) return { ok: false, why: `Rush needs ${cost} Materials` };
+    this.game.addResource('materials', -cost); this._finishBuild(); return { ok: true };
+  }
+  _finishBuild() {
+    const b = this.build; if (!b) return; this.build = null;
+    this.levels[b.id] = Math.max(this.levels[b.id], b.to);
+    if (b.id === 'generator') this.genRoomOn = true;   // the first day's power is on the house
+    this.audio?.upgrade?.();
+    this.dispatchEvent(new CustomEvent('upgraded', { detail: { id: b.id, level: this.levels[b.id] } }));
+  }
+  /** in-game hours since the last call (clock() = day × 24 + hour – time skips, sleep and the cheat clock all count; never negative) */
+  _hours() {
+    const now = this.clock?.(); if (!Number.isFinite(now)) return 0;
+    const last = this._clock ?? now; this._clock = now;
+    return Math.max(0, Math.min(48, now - last));
+  }
+  /** builds and the scrap queue move on with in-game time (BaseManager.update, every frame – paused or not) */
+  tickWork() {
+    const dh = this._hours(); if (!dh) return;
+    if (this.build) {
+      this.build.done += dh * (1 + 0.5 * Math.min(4, this.community.jobPower?.('builder') ?? 0));
+      if (this.build.done >= this.build.need) this._finishBuild();
+    }
+    if (this.scrap.length && this.levels.workshop > 0) {
+      const q = this.scrap[0], R = SCRAP[q.id];
+      q.done += dh * (1 + 0.5 * Math.min(3, this.community.jobPower?.('mechanic') ?? 0));
+      if (q.done >= R.hours) { this.scrap.shift(); this.game.addResource('materials', R.get); this.dispatchEvent(new CustomEvent('scrapped', { detail: { id: q.id, get: R.get } })); }
+    }
+  }
+  canScrap(id) {
+    const R = SCRAP[id]; if (!R) return { ok: false, why: '' };
+    if (this.levels.workshop <= 0) return { ok: false, why: 'Needs a Workshop' };
+    if (this.scrap.length >= 5) return { ok: false, why: 'The scrap pile is full (5)' };
+    if (R.take) for (const [k, n] of Object.entries(R.take)) if ((this.game.resources[k] ?? 0) < n) return { ok: false, why: `Needs ${n} ${k}` };
+    if (R.inv && !((this.game.inventory?.[R.inv] ?? 0) > 0)) return { ok: false, why: 'None to spare' };
     return { ok: true };
+  }
+  /** put something on the Workshop scrap pile (taken now, Materials when it is broken down) */
+  addScrap(id) {
+    const c = this.canScrap(id); if (!c.ok) return c; const R = SCRAP[id];
+    if (R.take) for (const [k, n] of Object.entries(R.take)) this.game.addResource(k, -n);
+    if (R.inv) this.game.inventory[R.inv]--;
+    this.scrap.push({ id, done: 0 });
+    return { ok: true };
+  }
+  /** `fac` save record: slot-facility levels, the build and the scrap pile – absent while all are empty */
+  facSerialize() {
+    const l = Object.fromEntries(SLOT_FACILITIES.filter((id) => this.levels[id] > 0).map((id) => [id, this.levels[id]]));
+    const out = { v: 1, ...(Object.keys(l).length ? { l } : {}), ...(this.build ? { b: { ...this.build } } : {}), ...(this.scrap.length ? { s: this.scrap.map((q) => [q.id, Math.round(q.done * 100) / 100]) } : {}), ...(this.genRoomOn && this.levels.generator > 0 ? { g: 1 } : {}) };
+    return Object.keys(out).length > 1 ? out : undefined;
+  }
+  facRestore(d) {
+    for (const id of SLOT_FACILITIES) this.levels[id] = 0;
+    this.build = null; this.scrap = []; this._clock = undefined;
+    if (!d || typeof d !== 'object') return;
+    for (const [id, n] of Object.entries(d.l ?? {})) if (SLOT_FACILITIES.includes(id)) this.levels[id] = Math.max(0, Math.min(3, n | 0));
+    const b = d.b; if (b && FACILITIES[b.id] && b.to >= 1 && b.to <= 3) this.build = { id: b.id, to: b.to | 0, need: Number(b.need) || BUILD_HOURS[b.to - 1], done: Math.max(0, Number(b.done) || 0) };
+    this.genRoomOn = !!d.g && this.levels.generator > 0;
+    if (Array.isArray(d.s)) this.scrap = d.s.filter((q) => Array.isArray(q) && SCRAP[q[0]]).slice(0, 5).map(([id, done]) => ({ id, done: Math.max(0, Number(done) || 0) }));
   }
 
   // ---- Phase 7: crafting -----------------------------------------------------------------
@@ -230,14 +336,22 @@ export class BaseManager extends EventTarget {
     const foodShort = res.food < need.food, matShort = res.materials < need.materials;
     this.game.addResource('food', -Math.min(res.food, need.food));
     this.game.addResource('materials', -Math.min(res.materials, need.materials));
+    const st = 1 - 0.25 * (this.levels.storage ?? 0);   // v2.9.4: Storage softens shortfalls
     if (foodShort) {
-      for (const s of this.community.living) { s.fatigue = Math.min(60, s.fatigue + 15); s.trauma = Math.min(60, s.trauma + 8); }
+      for (const s of this.community.living) { s.fatigue = Math.min(60, s.fatigue + 15 * st); s.trauma = Math.min(60, s.trauma + 8 * st); }
       lines.push('Not enough food — everyone is weaker today');
     }
-    if (matShort) {
+    if (matShort && (this.levels.storage ?? 0) < 3) {
       const worst = Object.entries(this.levels).sort((a, b) => b[1] - a[1])[0];
       if (worst && worst[1] > 0) { this.levels[worst[0]]--; lines.push(`${FACILITIES[worst[0]].name} fell into disrepair`); }
     }
+    // v2.9.4: the Generator Room – the home's own quiet power for the day (L1: 1 Fuel each dawn · L2: every second dawn · L3: free)
+    const gl = this.levels.generator ?? 0;
+    if (gl > 0) {
+      const fuel = gl >= 3 ? 0 : gl === 2 ? (day % 2 ? 1 : 0) : 1;
+      if ((res.fuel ?? 0) >= fuel) { if (fuel) this.game.addResource('fuel', -fuel); this.genRoomOn = true; lines.push(`Generator Room running${fuel ? ` (−${fuel} Fuel)` : ''}`); }
+      else { this.genRoomOn = false; lines.push('Generator Room is out of Fuel — the home has no power of its own today'); }
+    } else this.genRoomOn = false;
     this.dispatchEvent(new CustomEvent('upkeep', { detail: { day, lines, foodShort, matShort } }));
     return lines;
   }
@@ -254,6 +368,7 @@ export class BaseManager extends EventTarget {
 
   // ---------------------------------------------------------------------------------
   update(dt, { paused = false } = {}) {
+    this.tickWork();   // v2.9.4: builds + scrap follow in-game time
     const c = this.controller, g = this.game, m = this.community.mods();
     // rucksack weight + trait modifiers
     const heavy = !!g.rucksack;
@@ -261,7 +376,10 @@ export class BaseManager extends EventTarget {
     c.drainMul = (heavy ? 1.7 : 1) * m.drain;
     // workshop: repairs + melee bonus
     this.weapon.damageMul = m.damage * (1 + 0.1 * this.levels.workshop);
-    if (this.levels.workshop > 0 && g.weaponDurability < 100) g.weaponDurability = Math.min(100, g.weaponDurability + dt * 0.25 * this.levels.workshop * m.repair);
+    this.weapon.spreadMul = m.spread ?? 1;   // v2.9: Shooting
+    const mech = this.levels.workshop > 0 ? Math.min(3, this.community.jobPower?.('mechanic') ?? 0) : 0;   // v2.9.2: the Mechanic job
+    if (this.levels.workshop > 0 && g.weaponDurability < 100) g.weaponDurability = Math.min(100, g.weaponDurability + dt * 0.25 * this.levels.workshop * m.repair * (1 + 0.5 * mech));
+    if (mech > 0) for (const v of this.vehicles?.() ?? []) if (!v.driving && v.health < 100 && Math.hypot(v.pos.x - this.center.x, v.pos.z - this.center.z) < this.radius + 20) v.health = Math.min(100, v.health + dt * 0.02 * mech);   // ~1.2 % a minute per mechanic
     // infirmary heals the active survivor while home
     const home = this.atBase;
     if (home && this.levels.infirmary > 0 && !g.dead) g.health = Math.min(g.maxHealth, g.health + dt * 0.35 * this.levels.infirmary);

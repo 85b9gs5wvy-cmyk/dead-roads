@@ -33,6 +33,8 @@ export class OutpostSystem extends EventTarget {
     this.meshes = []; (this.model.getObjectByName('Shell_NoCol') ?? this.model).traverse((m) => { if (m.isMesh) this.meshes.push(m); });
     this._ray = new THREE.Raycaster(); this._o = new THREE.Vector3(); this._d = new THREE.Vector3(); this._ePrev = false;
     this.flag = null;
+    this.garrison = 0;         // v2.9.3 (B4): survivors stationed here (OutpostDuty) – each widens the safe zone by 10 m
+    this.assigned = [];        // v2.9.3: their ids, saved as `a` (restored before OutpostDuty reconciles)
   }
 
   hostiles() {
@@ -55,7 +57,7 @@ export class OutpostSystem extends EventTarget {
       this.game.addResource('materials', -this.cost);
     }
     this.claimed = true;
-    this.zone = { x: this.center.x, z: this.center.z, r: this.safeRadius + OUTPOST_UTILITY.safe[this.utility] };
+    this.zone = { x: this.center.x, z: this.center.z, r: this.safeRadius + OUTPOST_UTILITY.safe[this.utility] + 10 * this.garrison };
     this.zombies.safeZones.push(this.zone);
     if (!free) this.#shooLingerers();   // v2.6.2.1: walkers left between the clear radius and the safe radius leave
     this.base.bonusFood += this.foodPerDay;
@@ -79,7 +81,7 @@ export class OutpostSystem extends EventTarget {
   }
   #setUtility(t) {
     this.utility = Math.max(0, Math.min(3, t | 0));
-    if (this.zone) this.zone.r = this.safeRadius + OUTPOST_UTILITY.safe[this.utility];
+    if (this.zone) this.zone.r = this.safeRadius + OUTPOST_UTILITY.safe[this.utility] + 10 * this.garrison;
     // a bench you can see by the door (tier 2+), a radio mast with a blinking red light (tier 3)
     if (this.utility >= 2 && !this.bench && this.scene) {
       const b = new THREE.Group(); b.name = 'OutpostBench_NoCol';
@@ -116,7 +118,7 @@ export class OutpostSystem extends EventTarget {
     this.scene.add(lamp);
     const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), new THREE.MeshBasicMaterial({ color: new THREE.Color(4, 2.4, 1.1) }));
     bulb.position.copy(lamp.position); this.scene.add(bulb);
-    this.flag = g; this.lamp = lamp;
+    this.flag = g; this.lamp = lamp; this.bulb = bulb;
   }
 
   update(dt, t, interact = true) {
@@ -176,9 +178,35 @@ export class OutpostSystem extends EventTarget {
     this._prompted = false;
   }
 
-  serialize() { return this.utility > 0 ? { claimed: this.claimed, u: this.utility } : { claimed: this.claimed }; }   // v2.5c: u only when built
+  /** v2.9.3 (B4): stationed survivors – each one widens the safe zone by 10 m */
+  setGarrison(n) { this.garrison = Math.max(0, n | 0); if (this.zone) this.zone.r = this.safeRadius + OUTPOST_UTILITY.safe[this.utility] + 10 * this.garrison; }
+  /** v2.9.3: a raid did damage – one utility tier lost (its bench / mast come down with it) */
+  damage() {
+    if (!this.claimed || this.utility <= 0) return false;
+    this.#setUtility(this.utility - 1);
+    if (this.utility < 3 && this.mast) { this.scene?.remove(this.mast); this.mast = null; this.mastLight = null; }
+    if (this.utility < 2 && this.bench) { this.scene?.remove(this.bench); this.bench = null; }
+    return true;
+  }
+  /** v2.9.3: the outpost fell to a raid – the claim, its safe zone, the dawn food, the flag, lantern and upgrades go */
+  unclaim() {
+    if (!this.claimed) return false;
+    this.claimed = false; this.garrison = 0; this.assigned = [];
+    const i = this.zombies?.safeZones?.indexOf(this.zone); if (i >= 0) this.zombies.safeZones.splice(i, 1);
+    this.zone = null;
+    if (this.base) this.base.bonusFood = Math.max(0, (this.base.bonusFood ?? 0) - this.foodPerDay);
+    for (const k of ['flag', 'lamp', 'bulb', 'bench', 'mast']) { const o = this[k]; if (o) { this.scene?.remove(o); this[k] = null; } }
+    this.flagGeo = null; this.mastLight = null; this.utility = 0;
+    this.dispatchEvent(new CustomEvent('lost'));
+    return true;
+  }
+  serialize() {
+    const a = this.claimed && this.assigned.length ? { a: [...this.assigned] } : {};   // v2.9.3: who is stationed here (delta)
+    return this.utility > 0 ? { claimed: this.claimed, u: this.utility, ...a } : { claimed: this.claimed, ...a };   // v2.5c: u only when built
+  }
   restore(d) {
     if (d?.claimed) this.claim(true);
     if (this.claimed && d?.u) this.#setUtility(Number(d.u) || 0);   // older saves have no u → a bare shed
+    this.assigned = this.claimed && Array.isArray(d?.a) ? d.a.filter((x) => typeof x === 'string') : [];   // v2.9.3
   }
 }

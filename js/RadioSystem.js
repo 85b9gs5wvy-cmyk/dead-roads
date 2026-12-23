@@ -13,19 +13,9 @@
 //   energising) speak on the radio without starting an event.
 import * as THREE from 'three';
 import { NpcActor, SURVIVOR_URL, lookFor } from './FollowerSystem.js';
+import { QUIRKS, nextPerson } from './Survivors.js';   // v2.9
 
-const PEOPLE = [
-  { name: 'Tomás Vega', trait: 'Mechanic', bio: 'Kept the county snowplows running. Can fix almost anything with wire.' },
-  { name: 'Aisha Grant', trait: 'Medic', bio: 'Paramedic out of Harlow. Has seen worse than this — just not as often.' },
-  { name: 'Wade Pruitt', trait: 'Runner', bio: 'Delivered mail on Route 9 for twenty years. Knows every back road.' },
-  { name: 'Mei Lin Ross', trait: 'Medic', bio: 'Veterinary nurse. Steady hands, steadier nerves.' },
-  { name: 'Darnell Okafor', trait: 'Mechanic', bio: 'Ran the hardware store. Still carries the keys to it.' },
-  { name: 'Kaylee Burke', trait: 'Runner', bio: 'High-school sprinter who outran the first wave and never stopped.' },
-  { name: 'Hank Sorensen', trait: 'Mechanic', bio: 'Retired lineman. Climbed poles in ice storms for a living.' },
-  { name: 'Rosa Delgado', trait: 'Runner', bio: 'Trail guide. Reads tracks — theirs and ours.' },
-  { name: 'Eli Whitfield', trait: 'Medic', bio: 'Pharmacy tech who emptied the shelves before the looters did.' },
-  { name: 'Grace Pham', trait: 'Mechanic', bio: 'Small-engine repair. Swears at carburettors until they work.' },
-];
+// v2.9.1: the radio regulars + generated people live in Survivors.js (PEOPLE, nextPerson) – nobody is offered twice
 const TRADERS = ['Old Mercer', 'Sal “Two-Cans” Ruiz', 'Birdie Hollis', 'The Deacon'];
 const RES = { food: 'Food', meds: 'Meds', materials: 'Materials', fuel: 'Fuel', ammo: 'Ammo' };
 const OFFERS = [
@@ -110,24 +100,29 @@ export class RadioSystem extends EventTarget {
       if (type === 'quest') return null;
     }
     if (this.ev) this.#end(true);
-    type ??= this.count % 3 === 1 ? 'trader' : (Math.random() < 0.6 ? 'distress' : 'trader');
+    type ??= this.count % 3 === 1 ? 'trader' : (Math.random() < 0.6 + (this.distressBias?.() ?? 0) ? 'distress' : 'trader');   // v2.9.4: a Radio Room hears more distress calls
     this.count++;
     this.timer = CALL.min + Math.random() * (CALL.max - CALL.min);
     const siteKey = pick(Object.keys(this.sites));
-    if (type === 'distress') await this.#startDistress(siteKey);
+    // v2.9.1 (B2): some distress calls come from someone holed up inside a house or a city building (holdouts())
+    const hold = type === 'distress' && Math.random() < 0.45 ? pick(this.holdouts?.() ?? []) ?? null : null;
+    if (hold) await this.#startDistress('holdout', null, hold);
+    else if (type === 'distress') await this.#startDistress(siteKey);
     else await this.#startTrader(siteKey);
     return type;
   }
 
-  async #startDistress(siteKey, saved = null) {
-    const site = this.sites[siteKey];
-    const taken = new Set(this.community.survivors.map((s) => s.name));
-    const person = saved?.person ?? { ...(PEOPLE.find((p) => !taken.has(p.name)) ?? pick(PEOPLE)), id: `d${Date.now().toString(36)}` };
-    const ev = this.ev = { type: 'distress', siteKey, site, person, t: saved?.t ?? DISTRESS_TIME, phase: saved?.phase ?? 'calling', zombies: [] };
+  async #startDistress(siteKey, saved = null, holdSite = null) {
+    const site = holdSite ?? this.sites[siteKey];
+    if (!site) return;
+    const taken = new Set([...this.community.survivors.map((s) => s.name), ...(this.community.offered ?? [])]);
+    const person = saved?.person ?? { ...(nextPerson(taken) ?? { name: 'A stranger', trait: 'Runner', bio: 'Won’t say much about before.' }), id: `d${Date.now().toString(36)}` };
+    this.community.offered?.add(person.name);   // v2.9.1: offered once per game
+    const ev = this.ev = { type: 'distress', siteKey, site, person, t: saved?.t ?? DISTRESS_TIME * (site.holdout ? 1.3 : 1), phase: saved?.phase ?? 'calling', zombies: [] };
     const first = person.name.split(' ')[0];
     if (!saved) {
       this.audio?.radio(5);
-      this.hud.subtitle('Radio · distress call', `“…anyone on this channel… this is ${first}. I'm stuck at the ${site.name} — they're all around me… please…”`, 8);
+      this.hud.subtitle('Radio · distress call', site.holdout ? `“…anyone… this is ${first}. I'm holed up inside ${site.name} — they're at the door, I can hear them…”` : `“…anyone on this channel… this is ${first}. I'm stuck at the ${site.name} — they're all around me… please…”`, 8);
       this.#markMap(site.survivor);
     }
     const actor = await this.#actor(lookFor(person.id), person.name);
@@ -152,8 +147,9 @@ export class RadioSystem extends EventTarget {
       const n = Math.min(free.length, 4 + Math.min(2, Math.floor((this.dayNight?.day ?? 1) / 2)));
       for (let i = 0; i < n; i++) {
         const a = (i / n) * Math.PI * 2 + Math.random() * 0.5, r = 5 + Math.random() * 3.5;
-        const pos = new THREE.Vector3(site.survivor.x + Math.sin(a) * r, 0, site.survivor.z + Math.cos(a) * r);
-        this.zombies.deploy(free[i], pos, site.survivor);
+        const c = site.pack ?? site.survivor;   // v2.9.1: a holdout's pack crowds the door outside, not the room inside
+        const pos = new THREE.Vector3(c.x + Math.sin(a) * r, 0, c.z + Math.cos(a) * r);
+        this.zombies.deploy(free[i], pos, c);
         ev.zombies.push(free[i]);
       }
     }
@@ -246,7 +242,7 @@ export class RadioSystem extends EventTarget {
   update(dt, { paused = false, driving = false } = {}) {
     if (paused) return;
     if (!this.ev) {
-      this.timer -= dt;
+      this.timer -= dt * (this.rateMul?.() ?? 1);   // v2.9.1: a Radio Ham at home → calls 25 % sooner
       if (this.timer <= 0) this.trigger();
       return;
     }
@@ -293,22 +289,29 @@ export class RadioSystem extends EventTarget {
 
   #recruit() {
     const e = this.ev; if (!e || e.phase !== 'rescued') return;
+    if (this.onOffer) {   // v2.9.1 (B2): the recruit card – Recruit / Give supplies / Turn away (main.js decides and acts)
+      if (e.offering) return; e.offering = true;
+      this.hud.prompt(null);
+      this.onOffer(e.person, 'radio', () => { e.phase = 'done'; this.#end(); });
+      return;
+    }
     const s = this.community.addSurvivor(e.person);
     const first = e.person.name.split(' ')[0];
-    if (!s) { this.hud.toast('Your community is full — there is no room for anyone else'); this.hud.subtitle(e.person.name, '“I understand. Good luck out there.”', 5); }
+    if (!s) { this.hud.toast(`No bed for anyone else (${this.community.living.length} living · room for ${this.community.limit?.() ?? '—'}) — build a bigger Sleeping Area, move home or raise your cap`); this.hud.subtitle(e.person.name, '“I understand. Good luck out there.”', 5); }
     else {
-      this.hud.banner(`${e.person.name} joined`, [`${e.person.trait} · ${e.person.bio}`, `${first} heads to the safehouse — find them on guard there, or in the Tab menu`]);
+      this.hud.banner(`${e.person.name} joined`, [`${e.person.trait}${s.quirk ? ` · ${QUIRKS[s.quirk]?.name}` : ''} · ${e.person.bio}`, `${first} heads to the safehouse — find them on guard there, or in the Tab menu`]);
       this.audio?.upgrade();
     }
     e.phase = 'done';
     this.#end();
   }
 
+  #dropPrompt() { if (!this._said) return; const sh = this.hud.el?.promptMain?.innerHTML; if (sh === undefined || sh === this._said) this.hud.prompt(null); this._said = null; }
   #interact(driving, a, main, sub, act) {
     const c = this.controller, k = c.keys.has('KeyE'), pressed = k && !this._ePrev; this._ePrev = k;
-    if (driving || !a || !c.enabled || this.game.dead) return;
-    if (Math.hypot(c.position.x - a.pos.x, c.position.z - a.pos.z) > 3.2) return;
-    this.hud.prompt(main, sub, 'interact');
+    if (driving || !a || !c.enabled || this.game.dead) { this.#dropPrompt(); return; }
+    if (Math.hypot(c.position.x - a.pos.x, c.position.z - a.pos.z) > 3.2) { this.#dropPrompt(); return; }   // v2.9.1: it stuck (a dead Use button)
+    this.hud.prompt(main, sub, 'interact'); this._said = this.hud.el?.promptMain?.innerHTML ?? true;
     if (pressed) act();
   }
 
@@ -317,14 +320,19 @@ export class RadioSystem extends EventTarget {
     const e = this.ev;
     const ev = !e || e.phase === 'done' ? null : e.type === 'trader'
       ? { type: 'trader', site: e.siteKey, t: e.t, trader: e.trader, offers: e.offers.map((o) => ({ give: { ...o.give }, get: { ...o.get }, left: o.left })) }
-      : { type: 'distress', site: e.siteKey, t: e.t, phase: e.phase, person: { ...e.person } };
+      : { type: 'distress', site: e.siteKey, t: e.t, phase: e.phase, person: { ...e.person },
+        ...(e.site.holdout ? { hs: { name: e.site.name, s: [e.site.survivor.x, e.site.survivor.y ?? 0, e.site.survivor.z], p: [e.site.pack.x, e.site.pack.z], yaw: e.site.yaw ?? 0 } } : {}) };   // v2.9.1: a holdout's spot
     return { timer: this.timer, count: this.count, ev };
   }
 
   async restore(d) {
     if (!d) return;
     this.timer = d.timer ?? CALL.first; this.count = d.count ?? 0;
-    const e = d.ev; if (!e || !this.sites[e.site]) return;
+    const e = d.ev; if (!e) return;
+    if (e.site === 'holdout' && e.hs && e.type === 'distress') {   // v2.9.1
+      const H = e.hs; return this.#startDistress('holdout', e, { holdout: true, name: H.name, survivor: new THREE.Vector3(H.s[0], H.s[1], H.s[2]), pack: new THREE.Vector3(H.p[0], 0, H.p[1]), yaw: H.yaw });
+    }
+    if (!this.sites[e.site]) return;
     if (e.type === 'trader') await this.#startTrader(e.site, e);
     else await this.#startDistress(e.site, e);
   }

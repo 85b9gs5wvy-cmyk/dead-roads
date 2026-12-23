@@ -12,6 +12,7 @@
 // Also exports NpcActor – a small survivor.glb puppet (animation, steering, collision, tinting) that
 // RadioSystem reuses for stranded survivors and the wandering trader.
 import * as THREE from 'three';
+import { JOBS } from './Survivors.js';   // v2.9.2 (B3): base jobs – where each worker stands
 
 export const SURVIVOR_URL = './models/survivor.glb';
 
@@ -212,6 +213,7 @@ export class FollowerSystem extends EventTarget {
 
   canEnlist(s) {
     if (!s || s.status !== 'base') return { ok: false, why: '' };
+    if (s.job === 'run') return { ok: false, why: 'Away on a scavenging run' };   // v2.9.5
     if (this.followerSurvivor) return { ok: false, why: 'You already have a follower' };
     if (!this.base.atBase) return { ok: false, why: 'Go back to the safehouse to pick someone up' };
     const a = this.actors.get(s.id); if (a && !a.root.visible) return { ok: false, why: `${s.name.split(' ')[0]} is resting inside — too hurt` };
@@ -279,7 +281,7 @@ export class FollowerSystem extends EventTarget {
       if (!inst) return;
       if (inst.mixer) this.loader.mixers?.delete(inst.mixer);   // ticked here (freezes with the world)
       const a = new NpcActor(inst, { scene: this.scene, zombies: this.zombies, look: lookFor(s.id), name: s.name });
-      a.sid = s.id; a.mode = s.status === 'follower' ? 'follow' : 'guard';
+      a.sid = s.id; a.npc.sid = s.id; a.mode = s.status === 'follower' ? 'follow' : 'guard';   // v2.9: kill credit → Shooting
       a.onHurt = (amount, z) => this.#hurt(a, amount, z);
       if (a.mode === 'follow') { a.placeAt(this.#behindPlayer(3)); a.yaw = this.controller.yaw + Math.PI; }
       else this.#toPost(a, s, true);
@@ -316,7 +318,7 @@ export class FollowerSystem extends EventTarget {
 
   #postOf(s) {
     if (this.tower?.tower && this.tower.guardId === s.id) return this.tower.post;   // v1.6: watchtower duty
-    const guards = this.community.survivors.filter((x) => x.status === 'base' && !(this.tower?.tower && this.tower.guardId === x.id));
+    const guards = this.community.survivors.filter((x) => x.status === 'base' && (x.job ?? 'guard') === 'guard' && !(this.tower?.tower && this.tower.guardId === x.id));   // v2.9.2: only those on guard share the posts
     return this.posts[Math.max(0, guards.indexOf(s)) % this.posts.length];
   }
 
@@ -385,7 +387,7 @@ export class FollowerSystem extends EventTarget {
     if (t.dist < 1.9) { if (a.cd <= 0 && off < 0.5) this.#melee(a, z); else if (a.busyT <= 0) a.play('Aim', 0.15, false); return true; }
     if (guard || this.#ammoLeft()) {
       if (a.busyT <= 0) a.play('Aim', 0.15, false);
-      if (a.cd <= 0 && off < 0.25 && a.animT > 0.25) { if (this.#shoot(a, z, accuracy * (t.dist < 8 ? 1.15 : 1), guard)) a.cd = a.cd || (guard ? 1.15 : 0.62); }
+      if (a.cd <= 0 && off < 0.25 && a.animT > 0.25) { if (this.#shoot(a, z, Math.min(0.95, accuracy * (t.dist < 8 ? 1.15 : 1) * (this.aimOf?.(a.sid) ?? 1)), guard)) a.cd = a.cd || (guard ? 1.15 : 0.62); }
       return true;
     }
     // out of ammo: close in for melee
@@ -397,12 +399,13 @@ export class FollowerSystem extends EventTarget {
     if (a.dead || a.riding) return;
     const s = this.community.survivors.find((x) => x.id === a.sid); if (!s) return;
     if (this.game.cheats.god) return;                       // God Mode covers your people too
+    this.onSurvivorHit?.(s, amount, z);                     // v2.9.5: injuries + infection (RiskSystem)
     s.health = Math.max(0, s.health - amount * 0.8);
     s.trauma = Math.min(60, s.trauma + amount * 0.3);
     if (a.busyT <= 0) { a.play('Hit', 0.05); a.busyT = 0.35; }
     this.particles?.bloodBurst(_v.set(a.pos.x, a.pos.y + 1.3, a.pos.z), _w.set(a.pos.x - z.pos.x, 0, a.pos.z - z.pos.z).normalize(), 10);
     if (s.status === 'base') {                               // guards retreat indoors before it gets fatal
-      if (s.health < 30) { a.setVisible(false); this.hud.toast(`${s.name.split(' ')[0]} is hurt and falls back inside`, true); }
+      if (s.health < (this.retreatAt?.(s) ?? 30)) { a.setVisible(false); this.hud.toast(`${s.name.split(' ')[0]} is hurt and falls back inside`, true); }
       return;
     }
     if (s.health <= 0) return this.#die(a, s);
@@ -437,16 +440,53 @@ export class FollowerSystem extends EventTarget {
     this.#updatePanel(s);
   }
 
+  /** v2.9.2: where someone's base job puts them – null (guard post / watchtower), 'hidden' (resting indoors) or a point.
+   *  Several on one job stand side by side; the gardener works the plots (gardenSpot() – main.js) */
+  #stationOf(s) {
+    if (this.tower?.tower && this.tower.guardId === s.id) return null;
+    const J = JOBS[s.job]; if (!J?.at || s.job === 'guard') return null;
+    if (J.at === 'hidden') return 'hidden';
+    const k = Math.max(0, this.community.survivors.filter((x) => x.status === 'base' && x.job === s.job).indexOf(s));
+    if (J.at === 'garden') { const g = this.gardenSpot?.(); return g ? new THREE.Vector3(g.x + ((k % 3) - 1) * 1.6, 0, g.z + Math.floor(k / 3) * 1.6) : null; }
+    return this.house ? this.house.localToWorld(new THREE.Vector3(J.at[0] + k * 1.1, J.at[1], J.at[2])) : null;
+  }
+  /** v2.9.2: at work – walk to the station and get on with it; only fights back when something is right on them */
+  #work(a, s, st, dt) {
+    if (this.#fight(a, dt, { range: 6, accuracy: 0.45, guard: true })) return;
+    const d = Math.hypot(st.x - a.pos.x, st.z - a.pos.z);
+    if (d > 60) { a.placeAt(_v.copy(st).setY(st.y + 0.3)); return; }
+    if (d > 0.5) { a.moveToward(st, d > 6 ? 3.6 : 1.4, dt); a.locomote('Idle'); }
+    else { a.speed = 0; a.face(this.base.center, dt, 2); a.locomote('Idle'); a.place(); }
+  }
+
+  /** v2.9.3 (B4): stationed at an outpost – guards the shed; beyond 120 m of you it is data only (hidden, parked at its spot) */
+  #updateOutpost(a, s, dt, p) {
+    const me = this.controller.position;
+    if (Math.hypot(p.x - me.x, p.z - me.z) > 120) { if (a.root.visible) a.setVisible(false); if (Math.hypot(a.pos.x - p.x, a.pos.z - p.z) > 2) { a.pos.copy(p); } return; }
+    if (!a.root.visible) { if (s.health < 60) return; a.setVisible(true); a.placeAt(_v.copy(p).setY(p.y + 0.3)); }
+    if (this.#fight(a, dt, { range: 15 + (this.rangeOf?.(s) ?? 0), accuracy: 0.55, guard: true })) return;
+    const d = Math.hypot(p.x - a.pos.x, p.z - a.pos.z);
+    if (d > 0.5) { a.moveToward(p, d > 6 ? 3.6 : 1.4, dt); a.locomote('Guard'); }
+    else { a.speed = 0; a.face(_w.set(p.x * 2 - this.outpostCenter(s).x, 0, p.z * 2 - this.outpostCenter(s).z), dt, 2); a.locomote('Guard'); a.place(); }
+  }
+  outpostCenter(s) { return this.outpostOf?.(s)?.center ?? this.base.center; }
+
   #updateGuard(a, s, dt) {
     if (a.mode !== 'guard') { a.mode = 'guard'; }
+    if (s.job === 'outpost') { const p = this.outpostSpot?.(s); if (p) { this.#updateOutpost(a, s, dt, p); return; } }   // v2.9.3
+    if (s.job === 'run') { if (a.root.visible) a.setVisible(false); return; }   // v2.9.5: away on a scavenging run
+    const st = this.#stationOf(s);                       // v2.9.2: a base job other than guard
+    if (st === 'hidden') { if (a.root.visible) a.setVisible(false); return; }   // resting indoors
     if (!a.root.visible) {                               // recovering inside
       if (s.health >= 60) { a.setVisible(true); this.#toPost(a, s, true); }
       return;
     }
+    if (st) { this.#work(a, s, st, dt); return; }
     const post = this.#postOf(s);
     const watch = post === this.tower?.post;                // v1.6: up the watchtower – long sight lines, steadier aim
     if (watch && (Math.hypot(post.x - a.pos.x, post.z - a.pos.z) > 0.6 || Math.abs(post.y - a.pos.y) > 0.8)) { a.placeAt(post); a.play('Guard', 0.2, false); }
-    if (this.#fight(a, dt, watch ? { range: 32, accuracy: 0.72, guard: true } : { range: 13, accuracy: 0.55, guard: true })) return;
+    const far = this.rangeOf?.(s) ?? 0;   // v2.9.1: a Lookout sees 6 m further
+    if (this.#fight(a, dt, watch ? { range: 32 + far, accuracy: 0.72, guard: true } : { range: 13 + far, accuracy: 0.55, guard: true })) return;
     const d = Math.hypot(post.x - a.pos.x, post.z - a.pos.z);
     if (d > 0.5) {
       if (d > 60) { this.#toPost(a, s, true); return; }

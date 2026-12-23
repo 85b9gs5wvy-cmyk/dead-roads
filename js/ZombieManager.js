@@ -632,6 +632,7 @@ export class ZombieManager {
       if (z.armor <= 0) this.#shedArmor(z);
     }
     z.hp -= amount;
+    if (z.hp <= 0) { z.killKind = kind; z.killBy = byNpc; }   // v2.9: who / what finished it (skill progress)
     // knockback
     const kb = z.cfg.knock ?? 1;
     z.pos.addScaledVector(dir, (head ? 0.35 : 0.25) * kb);

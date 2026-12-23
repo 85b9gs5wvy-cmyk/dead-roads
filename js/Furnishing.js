@@ -108,7 +108,7 @@ export class UtilitySystem {
   update(dt, { paused = false, driving = false } = {}) {
     // generators run on whether you're looking or not
     for (const [id, s] of Object.entries(this.state)) {
-      if (!s.gen) continue;
+      if (!s.gen || s.room) continue;   // v2.9.4: a Generator Room runs on its dawn Fuel and makes no noise
       s.fuelT += dt;
       if (s.fuelT >= 150) { s.fuelT = 0; if ((this.game.resources.fuel ?? 0) >= 1) this.game.addResource('fuel', -1); else { s.gen = false; this.hud.toast('A generator coughs and dies — out of Fuel'); this.onChange?.(); } }
       this._noiseT -= dt;
@@ -178,7 +178,7 @@ export class UtilitySystem {
           this.#say(`<kbd>E</kbd> hold — break the padlock`, 'Loud. Anything nearby will hear it');
           if (e) {
             this._hold += dt; this.hud.progress(Math.min(1, this._hold / 2.5));
-            if (this._hold >= 2.5) { this._hold = 0; this.hud.progress(0); this.audio?.clang?.(); this.game.emitNoise(it.obj.getWorldPosition(new THREE.Vector3()), 30, { loudness: 0.8, source: 'impact' }); this.#openCellar(it); }
+            if (this._hold >= 2.5) { this._hold = 0; this.hud.progress(0); this.audio?.clang?.(); this.game.emitNoise(it.obj.getWorldPosition(new THREE.Vector3()), 30, { loudness: 0.8, source: 'impact' }); this.onForced?.(it.obj.getWorldPosition(new THREE.Vector3())); this.#openCellar(it); }
           } else if (this._hold) { this._hold = 0; this.hud.progress(0); }
         } else {
           this.#say(`<kbd>E</kbd> — ${this.codeKnown ? `key in ${this.code}` : 'try the keypad'}`, this.codeKnown ? 'You saw the code on a security monitor' : 'A 4-digit code. A powered security monitor might show it');

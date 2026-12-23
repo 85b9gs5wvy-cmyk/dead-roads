@@ -259,6 +259,20 @@ export class HeroPlotSystem {
       for (const L of D.leaves) { if (D.slide) L.pivot.position.y = (L.pivot.userData.y0 ??= L.pivot.position.y) + D.t * (L.H - 0.3); else L.pivot.rotation.y = L.sign * D.t * Math.PI / 2; }
     }
   }
+  /** v2.9.1 (B2): city buildings a survivor can be holed up in (metadata loaded, px/pz within [min, max] m): inside at the
+   *  ground-floor lamp spot furthest from the door, the pack 4 m outside the front door → RadioSystem distress sites */
+  holdoutSites(px, pz, min = 120, max = 420) {
+    const out = [];
+    for (const P of this.plots) {
+      const M = P.meta; if (!M?.lamps?.length || !M.door || !P.S.inside) continue;
+      const d = Math.hypot(P.S.x - px, P.S.z - pz); if (d < min || d > max) continue;
+      const g = M.lamps.filter((q) => (q[3] ?? 0) === 0); if (!g.length) continue;
+      const far = g.reduce((a, q) => ((q[2] - M.door.po) ** 2 + q[0] ** 2 > (a[2] - M.door.po) ** 2 + a[0] ** 2 ? q : a));
+      const w = heroToWorld(P.S, far[0], far[2]), o = heroToWorld(P.S, (M.door.a + M.door.b) / 2, M.door.po + 4);
+      out.push({ holdout: true, name: P.S.name, survivor: new THREE.Vector3(w.x, P.y + 0.05, w.z), pack: new THREE.Vector3(o.x, P.y, o.z), yaw: P.S.ry + Math.PI });
+    }
+    return out;
+  }
   /** v2.8: the nearest of building `id`'s Dead Harvest lamp spots on the floor (x, y, z) is on → { key, x, y, z } (world) */
   lampNear(id, x, y, z) {
     const P = this.plots.find((q) => q.brkId === id), M = P?.meta; if (!M?.lamps?.length) return null;

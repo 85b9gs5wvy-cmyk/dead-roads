@@ -89,6 +89,12 @@ const CSS3 = `
 .p3-card .stats { display: grid; grid-template-columns: 56px 1fr 52px; gap: 4px 8px; align-items: center; font-size: 10px; letter-spacing: .15em; text-transform: uppercase; color: rgba(233,225,210,.55); margin-top: 8px; }
 .p3-card .stats b { font: 600 10px ui-monospace, monospace; color: #e9e1d2; text-align: right; letter-spacing: 0; }
 .p3-mini { position: relative; height: 5px; background: rgba(0,0,0,.5); }
+.p9-stars { color: #e3c98c; letter-spacing: 1px; font-size: 11px; white-space: nowrap; } .p9-stars i { color: rgba(233,225,210,.18); font-style: normal; }   /* v2.9 skills */
+.p9-comm .p6-btns .p3-btn { min-width: 38px; }
+.p9-choices { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; } .p9-choices .p3-btn { padding: 12px; font-size: 14px; }   /* v2.9.1 recruit card */
+.p9-riskbtns { flex-wrap: wrap; gap: 6px; margin-top: 4px; } .p9-run { margin-top: 6px; border-color: rgba(227,201,140,.45); }   /* v2.9.5 */
+.p9-row { flex-direction: row; } .p9-row .p3-btn { flex: 1; padding: 10px 6px; font-size: 12px; }
+.p9-job select { font: inherit; font-size: 14px; padding: 6px 8px; margin-left: 4px; background: rgba(0,0,0,.45); color: #e9e1d2; border: 1px solid rgba(233,225,210,.35); border-radius: 6px; max-width: 72%; }   /* v2.9.2 job picker */
 .p3-mini i { position: absolute; left: 0; top: 0; height: 100%; }
 .p3-mini .cap { right: 0; left: auto; background: repeating-linear-gradient(135deg, rgba(255,255,255,.1) 0 3px, rgba(0,0,0,.35) 3px 6px); }
 .p3-btn { pointer-events: auto; cursor: pointer; border: 1px solid rgba(233,225,210,.3); background: rgba(233,225,210,.06); color: #e9e1d2; padding: 6px 12px;
@@ -496,14 +502,17 @@ export class HUD {
     const cards = m.survivors.map((s, i) => {
       const cls = s.status === 'kia' ? 'kia' : (i === m.activeIndex ? 'active' : '');
       const sw = m.canSwitch(i);
-      const btn = s.status === 'kia' ? `<span class="tr" style="color:#c8432f">KIA · day ${s.diedDay}</span>`
+      const btn = s.status === 'kia' ? `<span class="tr" style="color:#c8432f">${s.left ? 'Left' : 'KIA'} · day ${s.diedDay}</span>`   /* v2.9: left at low morale */
         : i === m.activeIndex ? '<span class="tr">Playing</span>'
         : s.status === 'follower' ? `<button class="p3-btn" data-dismiss="${i}">Send home</button>`   // Phase 6
-        : `<span class="p6-btns"><button class="p3-btn" data-switch="${i}" ${sw.ok ? '' : 'disabled'} title="${sw.why ?? ''}">Play as</button>${m.canEnlist ? (() => { const en = m.canEnlist(s); return `<button class="p3-btn" data-enlist="${i}" ${en.ok ? '' : 'disabled'} title="${en.why ?? ''}">Take along</button>`; })() : ''}</span>`;
+        : `<span class="p6-btns">${s.status === 'base' && m.canLeave ? (m.leaving === i ? `<button class="p3-btn warn" data-leave="${i}" title="They take up to 2 Food and 1 Meds">Confirm: ${s.name.split(' ')[0]} leaves</button>` : `<button class="p3-btn" data-leave="${i}">Ask to leave</button>`) : ''}<button class="p3-btn" data-switch="${i}" ${sw.ok ? '' : 'disabled'} title="${sw.why ?? ''}">Play as</button>${m.canEnlist ? (() => { const en = m.canEnlist(s); return `<button class="p3-btn" data-enlist="${i}" ${en.ok ? '' : 'disabled'} title="${en.why ?? ''}">Take along</button>`; })() : ''}</span>`;
       const mh = m.maxHealth(s), ms = m.maxStamina(s), sb = m.staminaBase(s);
       return `<div class="p3-card ${cls}">
-        <div class="top"><div><div class="nm">${s.name}</div><div class="tr">${s.trait} · ${s.status === 'base' ? 'on guard at base' : s.status === 'follower' ? 'following you' : s.status === 'active' ? 'in the field' : 'killed in action'}${s.recruited ? ' · recruit' : ''}</div></div>${btn}</div>
+        <div class="top"><div><div class="nm">${s.name}</div><div class="tr">${s.trait} · ${s.status === 'base' ? (s.job === 'run' ? 'out on a scavenging run' : s.job === 'outpost' ? 'on outpost duty' : `${(m.community?.jobs?.[s.job ?? 'guard']?.name ?? 'Guard').toLowerCase()} at base`) : s.status === 'follower' ? 'following you' : s.status === 'active' ? 'in the field' : s.left ? 'left the community' : 'killed in action'}${s.recruited ? ' · recruit' : ''}</div></div>${btn}</div>
         <div class="bio">${s.bio}</div><div class="td">${m.traits[s.trait].desc}</div>
+        ${this.#skillsHtml(s, m.community)}
+        ${this.#jobHtml(s, i, m.community)}
+        ${this.#riskHtml(s, i, m.risk)}
         ${s.status === 'kia' ? '' : `<div class="stats">
           <span>Health</span>${bar(Math.min(s.health, mh), mh, 100, '#c8432f')}<b>${Math.min(Math.round(mh), Math.round(s.health))}/${Math.round(mh)}</b>
           <span>Stamina</span>${bar(Math.min(s.stamina, ms), ms, sb, '#e3c98c')}<b>${Math.round(ms)}/${sb}</b>
@@ -512,14 +521,25 @@ export class HUD {
         </div>`}
         <div class="td">Kills: ${s.kills}</div></div>`;
     }).join('');
-    const facs = Object.entries(m.facilities).map(([id, f]) => {
-      const lvl = m.levels[id], cost = f.costs[lvl];
-      const can = lvl < 3 && m.resources.materials >= cost;
-      return `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">${f.name}</div><div class="tr">Level ${lvl}</div></div>
-        <button class="p3-btn" data-up="${id}" ${can ? '' : 'disabled'}>${lvl >= 3 ? 'Maxed' : `Upgrade · ${cost} mats`}</button></div>
+    // v2.9.4 (Phase B5): build time, Rush, slots – the three originals first, then the slot facilities
+    const B = m.build, hrs = (h) => (h >= 1 ? `${Math.ceil(h * 10) / 10} h` : `${Math.max(1, Math.round(h * 60))} min`);
+    const buildCard = B ? `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">Building: ${B.name} → level ${B.to}</div><div class="tr">About ${hrs(B.left)} left · Builders speed it up</div></div>
+      <button class="p3-btn" data-rush ${m.resources.materials >= B.rush ? '' : 'disabled'}>Rush · ${B.rush} mats</button></div>
+      <div class="p3-mini" style="margin-top:6px"><i style="width:${Math.min(100, Math.round(100 * B.done / B.need))}%;background:#e3c98c"></i></div></div>` : '';
+    const facs = buildCard + Object.entries(m.facilities).map(([id, f]) => {
+      const lvl = m.levels[id] ?? 0, cost = f.costs[lvl], c = m.canUpgrade ? m.canUpgrade(id) : { ok: lvl < 3 && m.resources.materials >= cost };
+      const here = B?.id === id, label = lvl >= 3 ? 'Maxed' : here ? 'Building…' : `${lvl ? 'Upgrade' : 'Build'} · ${cost} mats${m.buildHours ? ` · ${m.buildHours[lvl]} h` : ''}`;
+      if (f.slot && lvl === 0 && !here && m.slots && m.slots.used >= m.slots.total) return `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">${f.name}</div><div class="tr">Needs a free slot</div></div></div><div class="td">${f.effects[1]}</div></div>`;
+      return `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">${f.name}${f.slot ? ' <small>(slot)</small>' : ''}</div><div class="tr">Level ${lvl}</div></div>
+        <button class="p3-btn" data-up="${id}" ${c.ok ? '' : 'disabled'} title="${c.why ?? ''}">${label}</button></div>
         <div class="pips">${[1, 2, 3].map((k) => `<i class="${k <= lvl ? 'on' : ''}"></i>`).join('')}</div>
-        <div class="td">${f.effects[lvl]}</div>${lvl < 3 ? `<div class="td">Next: ${f.effects[lvl + 1]}</div>` : ''}</div>`;
-    }).join('');
+        <div class="td">${f.effects[lvl]}</div>${lvl < 3 ? `<div class="td">Next: ${f.effects[lvl + 1]}</div>` : ''}${!c.ok && c.why && lvl < 3 && !here ? `<div class="td"><span class="warn">${c.why}</span></div>` : ''}</div>`;
+    }).join('') + (m.slots ? `<div class="p3-note">Facility slots: ${m.slots.used}/${m.slots.total} used at this home · one build at a time · every level costs 1 Material a day in upkeep.</div>` : '');
+    // v2.9.4: Workshop scrap pile
+    const SC = m.scrap, scrapHtml = !SC ? '' : `<h4>Workshop · scrap</h4>
+      ${SC.queue.length ? `<div class="p3-note">On the pile: ${SC.queue.map((q, k) => `${q.name}${k === 0 ? ` (${hrs(q.left)} left)` : ''}`).join(' · ')}</div>` : ''}
+      ${Object.entries(SC.recipes).map(([id, r]) => { const ok = SC.can(id); return `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">Break down ${r.name}</div><div class="tr">+${r.get} Materials · ${hrs(r.hours)} (a Mechanic speeds it up)</div></div>
+        <button class="p3-btn" data-scrap="${id}" ${ok.ok ? '' : 'disabled'} title="${ok.why ?? ''}">Scrap</button></div>${ok.ok ? '' : `<div class="td"><span class="warn">${ok.why}</span></div>`}</div>`; }).join('')}`;
     // v1.6: fortifications (FortificationSystem.menuModel)
     const F = m.fort, fbtn = (act, label, ok, why = '') => `<button class="p3-btn" data-fort="${act}" ${ok ? '' : 'disabled'} title="${why}">${label}</button>`;
     const fortHtml = !F ? '' : (() => {
@@ -554,7 +574,7 @@ export class HUD {
     const short = m.resources.food < m.forecast.food || m.resources.materials < m.forecast.materials;
     this.menuEl.innerHTML = `<div class="p3-panel">
       <h2>Community &amp; Base <small>Day ${m.day} · ${m.atBase ? 'at the safehouse' : 'away from the safehouse'}</small></h2>
-      <div><h4>Survivors</h4>${cards}
+      <div><h4>Survivors</h4>${this.#communityHtml(m)}${this.#outpostsHtml(m.outposts)}${cards}
         <div class="p3-note">Switching sends your current survivor home to rest; the new one heads out from the safehouse porch.
         Take one survivor along as a follower: they fight beside you, ride in the truck and carry a second rucksack.
         ${m.rucksack ? '<br><span class="warn">You are carrying a rucksack — deposit it at the locker before switching.</span>' : ''}</div></div>
@@ -566,18 +586,28 @@ export class HUD {
         ${homeHtml}
         ${this.#yardHtml(m.yard)}
         ${this.#ammoHtml(m.ammo)}
+        ${scrapHtml}
+        ${m.risk ? `<h4>Infirmary · Plague Cure</h4><div class="p3-card p3-fac"><div class="top"><div><div class="nm">Brew a Plague Cure</div><div class="tr">1 Plague Heart sample + 2 Meds · you have ${m.risk.samples} sample${m.risk.samples === 1 ? '' : 's'}, ${m.risk.cures} cure${m.risk.cures === 1 ? '' : 's'}</div></div>
+          <button class="p3-btn" data-brew ${m.risk.brew.ok ? '' : 'disabled'} title="${m.risk.brew.why ?? ''}">Brew</button></div><div class="td">Cures any infection, even someone already turning. Destroy a Plague Heart to get a sample.${m.risk.brew.ok ? '' : ` <span class="warn">${m.risk.brew.why}</span>`}</div></div>` : ''}
         ${m.crafts ? `<h4>Workshop · crafting</h4>${Object.entries(m.crafts).map(([id, c]) => { const ok = m.canCraft(id), cost = m.craftCost(id), have = m.inventory?.[id] ?? 0;
           return `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">${c.name}</div><div class="tr">Carrying ${have}</div></div>
           <button class="p3-btn" data-craft="${id}" ${ok.ok ? '' : 'disabled'} title="${ok.why ?? ''}">Craft · ${Object.entries(cost).map(([k, n]) => `${n} ${k === 'materials' ? 'mats' : k}`).join(' + ')}</button></div>
           <div class="td">${c.desc}${ok.ok ? '' : ` · <span class="warn">${ok.why}</span>`}</div></div>`; }).join('')}` : ''}
         ${m.siegeNoise !== undefined ? `<div class="p3-note ${m.siegeNoise > 70 ? 'warn' : ''}">Base noise: ${Math.round(m.siegeNoise)}/100 — upgrades, gunshots and engines near home draw sieges. Every second night or so, they come anyway.</div>` : ''}
-        <div class="p3-note ${short ? 'warn' : ''}">Upkeep each dawn: −${m.forecast.food} Food (1 per survivor), −${m.forecast.materials} Materials (1 per facility level).
+        <div class="p3-note ${short ? 'warn' : ''}">Upkeep each dawn: −${m.forecast.food} Food (1 per survivor, less with cooks), −${m.forecast.materials} Materials (1 per facility level).
         ${short ? 'You will come up short — scavenge before morning.' : ''}</div></div>
       <div class="p3-foot"><span><kbd>Tab</kbd> or the button to return. The street waits while you plan.</span><button class="p3-btn" data-close>Back to the street</button></div>
     </div>`;
     this.menuEl.classList.add('show');
     this.menuEl.querySelectorAll('[data-switch]').forEach((b) => b.addEventListener('click', () => h.onSwitch(+b.dataset.switch)));
     this.menuEl.querySelectorAll('[data-up]').forEach((b) => b.addEventListener('click', () => h.onUpgrade(b.dataset.up)));
+    this.menuEl.querySelector('[data-rush]')?.addEventListener('click', () => h.onRush?.());   // v2.9.4
+    this.menuEl.querySelectorAll('[data-treat]').forEach((b) => b.addEventListener('click', () => { const [i, w] = b.dataset.treat.split(':'); h.onTreat?.(+i, w); }));   // v2.9.5
+    this.menuEl.querySelectorAll('[data-run]').forEach((b) => b.addEventListener('click', () => { const [i, a] = b.dataset.run.split(':'); h.onRun?.(+i, a); }));
+    this.menuEl.querySelectorAll('select[data-runfocus]').forEach((el) => el.addEventListener('change', () => h.onRun?.(+el.dataset.runfocus, 'focus', el.value)));
+    this.menuEl.querySelectorAll('[data-rungear]').forEach((el) => el.addEventListener('change', () => h.onRun?.(+el.dataset.rungear, 'gear')));
+    this.menuEl.querySelector('[data-brew]')?.addEventListener('click', () => h.onBrew?.());
+    this.menuEl.querySelectorAll('[data-scrap]').forEach((b) => b.addEventListener('click', () => h.onScrap?.(b.dataset.scrap)));
     this.menuEl.querySelectorAll('[data-craft]').forEach((b) => b.addEventListener('click', () => h.onCraft?.(b.dataset.craft)));
     this.menuEl.querySelectorAll('[data-quest]').forEach((b) => b.addEventListener('click', () => h.onQuest?.(b.dataset.quest)));   // v1.8
     this.menuEl.querySelectorAll('[data-home]').forEach((b) => b.addEventListener('click', () => h.onHome?.(b.dataset.home)));   // v1.7
@@ -586,10 +616,112 @@ export class HUD {
     this.menuEl.querySelectorAll('[data-ammo]').forEach((b) => b.addEventListener('click', () => h.onAmmo?.(b.dataset.ammo)));   // v2.5c
     this.menuEl.querySelectorAll('[data-enlist]').forEach((b) => b.addEventListener('click', () => h.onEnlist?.(+b.dataset.enlist)));
     this.menuEl.querySelectorAll('[data-dismiss]').forEach((b) => b.addEventListener('click', () => h.onDismiss?.()));
+    this.menuEl.querySelectorAll('[data-cap]').forEach((b) => b.addEventListener('click', () => h.onCap?.(+b.dataset.cap)));   // v2.9
+    this.menuEl.querySelectorAll('[data-leave]').forEach((b) => b.addEventListener('click', () => h.onLeave?.(+b.dataset.leave)));   // v2.9.1
+    this.menuEl.querySelectorAll('select[data-job]').forEach((el) => el.addEventListener('change', () => h.onJob?.(+el.dataset.job, el.value)));   // v2.9.2
+    this.menuEl.querySelectorAll('select[data-station]').forEach((el) => el.addEventListener('change', () => { if (el.value !== '') h.onStation?.(+el.dataset.station, +el.value); }));   // v2.9.3
+    this.menuEl.querySelectorAll('[data-unstation]').forEach((b) => b.addEventListener('click', () => h.onUnstation?.(+b.dataset.unstation)));
+    this.menuEl.querySelectorAll('[data-outposts]').forEach((b) => b.addEventListener('click', () => h.onRecallOutposts?.()));
+    this.menuEl.querySelectorAll('[data-jobs]').forEach((b) => b.addEventListener('click', () => (b.dataset.jobs === 'auto' ? h.onAuto?.() : h.onRecall?.())));
     this.menuEl.querySelector('[data-close]').addEventListener('click', () => h.onClose());
   }
 
+  // ---- v2.9 Phase B1: skills + quirk on each card; beds, cap and morale above the roster (one column – phone first) -----------
+  #skillsHtml(s, C) {
+    if (!C || !s.sk || s.status === 'kia') return '';
+    const q = C.quirks[s.quirk];
+    const row = (id) => { const k = s.sk[id] ?? 0, need = C.xpNeed[k], pct = k >= 7 ? 100 : Math.round(100 * (s.xp?.[id] ?? 0) / need);
+      return `<span>${C.skills[id].name}</span><span class="p9-stars" title="${C.skills[id].desc}">${'★'.repeat(k)}<i>${'★'.repeat(7 - k)}</i></span><b>${k >= 7 ? 'max' : `${pct}%`}</b>`; };
+    return `${q ? `<div class="td">Quirk: <b class="${q.good ? '' : 'warn'}">${q.name}</b> — ${q.desc}</div>` : ''}
+      <div class="stats p9-skills">${['c', 'w', 'f', 's'].map(row).join('')}</div>`;
+  }
+  /** v2.9.2: one native picker per survivor at home (on a phone it opens the system wheel – one tap, no tiny targets) */
+  /** v2.9.5 (B6): injury / infection / turning, the treatments, and the scavenging-run card with its exact odds */
+  #riskHtml(s, i, K) {
+    if (!K || s.status === 'kia') return '';
+    const tags = [];
+    if (s.injured) tags.push('<span class="warn">Injured (−20 % speed)</span>');
+    if (Number.isFinite(s.turnAt)) tags.push(`<span class="warn">TURNING — ${Math.max(0, Math.ceil(s.turnAt - K.now))} h left</span>`);
+    else if (s.inf > 0) tags.push(`<span class="${s.inf >= 50 ? 'warn' : ''}">Infection ${Math.round(s.inf)} %</span>`);
+    if (s.job === 'run' && s.run) tags.push(`On a run for ${s.run.f} — back in about ${Math.max(0, Math.ceil(s.run.u - K.now))} h`);
+    const btn = (what, label) => { const c = K.can(s, what); return c.ok ? `<button class="p3-btn" data-treat="${i}:${what}">${label}</button>` : ''; };
+    const treat = [btn('injury', 'Treat injury · 2 Meds'), btn('infection', 'Treat infection · 3 Meds'), btn('cure', 'Use a Plague Cure')].join('');
+    let run = '';
+    const P = K.pendingRun;
+    if (P && P.idx === i) {
+      const o = K.odds(s, P.gear), foc = ['food', 'meds', 'materials', 'ammo'];
+      run = `<div class="p3-card p9-run"><div class="nm">Scavenging run · about ${Math.round(o.hours)} in-game hours</div>
+        <div class="td p9-job">Look for: <select data-runfocus="${i}">${foc.map((f) => `<option value="${f}" ${f === P.focus ? 'selected' : ''}>${f[0].toUpperCase()}${f.slice(1)}</option>`).join('')}</select></div>
+        <div class="td"><label><input type="checkbox" data-rungear="${i}" ${P.gear ? 'checked' : ''} ${K.gearOk ? '' : 'disabled'}> Take gear (3 Ammo + 1 Meds)${K.gearOk ? '' : ' — not enough in the stockpile'}</label></div>
+        <div class="td">Chances: <b>injury ${o.injury} %</b> · <b>infection ${o.infection} %</b> · <b class="warn">death ${o.death} %</b></div>
+        <div class="td">Lowered by Cardio and Wits (injury), Cardio (infection), Fighting and Cardio (death), and by taking gear.</div>
+        <div class="p9-choices p9-row"><button class="p3-btn" data-run="${i}:go">Send ${s.name.split(' ')[0]}</button><button class="p3-btn" data-run="${i}:cancel">Cancel</button></div></div>`;
+    } else if (K.canSend(s).ok) run = `<button class="p3-btn" data-run="${i}:open">Send on a run…</button>`;
+    return tags.length || treat || run ? `<div class="td">${tags.join(' · ')}</div>${treat || run ? `<div class="p6-btns p9-riskbtns">${treat}${P?.idx === i ? '' : run}</div>${P?.idx === i ? run : ''}` : ''}` : '';
+  }
+  #jobHtml(s, i, C) {
+    if (!C?.jobs || s.status !== 'base') return '';
+    if (s.job === 'run') return '';   // v2.9.5: away – the run line says when they are back
+    if (s.job === 'outpost') return '<div class="td p9-job">On outpost duty — recall them under Outposts</div>';   // v2.9.3
+    const cur = s.job ?? 'guard', J = C.jobs[cur], why = C.jobWhy?.(cur);
+    const opts = Object.entries(C.jobs).map(([id, j]) => { const w = C.jobWhy?.(id); return `<option value="${id}" ${id === cur ? 'selected' : ''} ${w && id !== cur ? 'disabled' : ''}>${j.name}${j.trait && j.trait === s.trait ? ' ★' : ''}${w ? ` (${w})` : ''}</option>`; }).join('');
+    return `<div class="td p9-job">Job: <select data-job="${i}">${opts}</select></div><div class="td">${J?.desc ?? ''}${J?.trait === s.trait ? ' · <b>specialist: counts double</b>' : ''}${why ? ` · <span class="warn">${why} — no effect until built</span>` : ''}</div>`;
+  }
+  /** v2.9.3 (B4): claimed outposts – who is stationed there, slots, produce, defence; station / recall in one tap each */
+  #outpostsHtml(O) {
+    if (!O) return '';
+    const claimed = O.list.filter((o) => o.claimed); if (!claimed.length) return '';
+    const card = (o) => {
+      const free = o.stationed.length < o.slots, opts = O.candidates.map((c) => `<option value="${c.idx}">${c.name} · ${c.trait}${c.shooting ? ` · ${'★'.repeat(c.shooting)} Shooting` : ''}</option>`).join('');
+      return `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">${o.name}${o.raid ? ' · <span class="warn">UNDER ATTACK</span>' : ''}</div>
+        <div class="tr">Stationed ${o.stationed.length}/${o.slots} · defence ${o.defense} · +${o.stationed.length} ${o.produce === 'food' ? 'Food' : 'Materials'} a dawn${o.beds ? ` · ${o.beds} bed${o.beds > 1 ? 's' : ''}` : ''}</div></div></div>
+        ${o.stationed.map((x) => `<div class="td">${x.name} <button class="p3-btn" data-unstation="${x.idx}">Recall</button></div>`).join('')}
+        ${o.away.length ? `<div class="td">${o.away.join(', ')} (with you right now)</div>` : ''}
+        ${free && O.candidates.length ? `<div class="td p9-job">Station: <select data-station="${o.i}"><option value="">choose someone…</option>${opts}</select></div>` : free ? '<div class="td">Nobody resting at home to send</div>' : `<div class="td">Full${o.slots < 2 ? ' — utility tier 2 opens a second slot' : ''}</div>`}</div>`;
+    };
+    return `<h4>Outposts</h4>${claimed.map(card).join('')}
+      ${O.any ? '<div class="p9-choices p9-row"><button class="p3-btn" data-outposts="recall">Recall all from outposts</button></div>' : ''}
+      <div class="p3-note">Each defender widens the outpost's safe zone by 10 m and brings in +1 at dawn. Raids hit staffed outposts now and then — close by you can join the fight; otherwise their defence (people, Shooting, upgrades) decides it. A fallen outpost costs a life and the claim.</div>`;
+  }
+  #communityHtml(m) {
+    const C = m.community; if (!C) return '';
+    const over = Math.max(0, C.living - C.beds), Q = m.quest, b = C.band;
+    const reasons = (Q?.log ?? []).filter((r) => r.n).slice(0, 5).map((r) => `<span class="${r.n < 0 ? 'warn' : ''}">${r.n > 0 ? '+' : ''}${r.n} ${r.why}</span>`).join(' · ');
+    const capTxt = C.cap ? `${C.cap} (your cap)` : `${C.limit}`;
+    return `<div class="p3-card p3-fac p9-comm"><div class="top"><div><div class="nm">Community · ${C.living} living</div>
+        <div class="tr">Beds ${C.beds}${over ? ` · <span class="warn">${over} without a bed (−${5 * over} morale each dawn)</span>` : ''} · room for ${capTxt}</div></div>
+        <span class="p6-btns"><button class="p3-btn" data-cap="-1" title="Lower your cap">−</button><button class="p3-btn" data-cap="1" title="Raise your cap (up to beds + 1)">+</button></span></div>
+      <div class="p9-choices p9-row"><button class="p3-btn" data-jobs="auto">Auto-assign jobs</button><button class="p3-btn" data-jobs="recall">Everyone on guard</button></div>
+      ${Q ? `<div class="td">Morale <b class="${Q.morale < 40 ? 'warn' : ''}">${Q.morale} · ${b.name}</b> — ${b.desc}</div>${reasons ? `<div class="td">Lately: ${reasons}</div>` : ''}` : ''}
+      <div class="td">Beds come from your home and its Sleeping Area. One extra person can squeeze in; nobody past that (or past your own cap) can join. Skills grow by doing: sprint (Cardio), search (Wits), melee (Fighting), shoot (Shooting).</div></div>`;
+  }
+
   hideBaseMenu() { this.menuEl.classList.remove('show'); }
+
+  /** v2.9.1 (Phase B2): the recruit card – someone you rescued asks to join. One column, three big buttons (phone first).
+   *  m = { person, trait, quirk, k, skills, beds, living, limit, source, food } · pick(choice: 'recruit' | 'supplies' | 'away') */
+  showRecruitCard(m, pick) {
+    this.recruitEl ??= (() => { const el = document.createElement('div'); el.className = 'p3-menu p9-recruit'; document.body.appendChild(el); return el; })();
+    const P = m.person, room = m.living < m.limit, over = room && m.living + 1 > m.beds, first = P.name.split(' ')[0];
+    const where = { radio: 'answered your radio', flare: 'sent up the flare', holdout: 'was holed up waiting' }[m.source] ?? 'is grateful';
+    const star = (k) => `${'★'.repeat(k)}<i>${'★'.repeat(7 - k)}</i>`;
+    this.recruitEl.innerHTML = `<div class="p3-panel" style="max-width:420px">
+      <h2>${P.name} <small>${where}</small></h2>
+      <div class="p3-card"><div class="bio">“${P.bio}”</div>
+        <div class="td"><b>${P.trait}</b> — ${m.trait?.desc ?? ''}</div>
+        ${m.quirk ? `<div class="td">Quirk: <b class="${m.quirk.good ? '' : 'warn'}">${m.quirk.name}</b> — ${m.quirk.desc}</div>` : ''}
+        <div class="stats p9-skills">${['c', 'w', 'f', 's'].map((id, i) => `<span>${m.skills[id].name}</span><span class="p9-stars">${star(m.k[i])}</span><b></b>`).join('')}</div></div>
+      <div class="p3-note ${room ? (over ? 'warn' : '') : 'warn'}">Beds ${m.beds} · ${m.living} living · ${room ? (over ? `${first} would sleep on the floor (−5 morale each dawn)` : 'a bed is free') : 'no room — build a bigger Sleeping Area, move home or raise your cap'}</div>
+      <div class="p9-choices">
+        <button class="p3-btn" data-pick="recruit" ${room ? '' : 'disabled'}>Recruit ${first}</button>
+        <button class="p3-btn" data-pick="supplies" ${m.food > 0 ? '' : 'disabled'}>Give supplies (${Math.min(2, m.food)} Food · +5 morale)</button>
+        <button class="p3-btn" data-pick="away">Turn ${first} away</button>
+      </div></div>`;
+    this.recruitEl.classList.add('show');
+    this.recruitEl.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); pick(b.dataset.pick); }));
+  }
+  hideRecruitCard() { this.recruitEl?.classList.remove('show'); }
+  get recruitOpen() { return !!this.recruitEl?.classList.contains('show'); }
 
   // ---- v2.5c Step 2: yard & plot upgrades, ammo crafting, the outpost panel ------------------------------------------------
   #tierCard(name, tierName, t, btn, now, next, warn) {

@@ -226,7 +226,7 @@ export class WorldEvents extends EventTarget {
       if (e.seen && !alive.length) return this.#reward(e, 'You strip the roadblock');
       if (e.t <= 0 && d > 150) return this.#end(false, 'timeout');
     } else if (e.kind === 'flare') {
-      if (!alive.length && d < 40) return this.#reward(e, 'The traveller hands over what they carried and heads for the hills');
+      if (!alive.length && d < 40) { this.#reward(e, 'The traveller shares what they carried'); this.onRescue?.('flare'); return; }   // v2.9.1 (B2): …and may ask to join (main.js: the recruit card)
       if (e.t <= 0) { this.hud.toast('The flare burns out.'); return this.#end(false, 'timeout'); }
     } else if (e.kind === 'horde') {
       const B = e.path[1];

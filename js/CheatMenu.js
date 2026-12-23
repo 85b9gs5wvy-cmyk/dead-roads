@@ -56,6 +56,10 @@ export class CheatMenu {
         ${tog('ghost', 'Ghost mode', 'Zombies ignore you – free roam & inspect')}
         <div class="grid"><button class="b" data-act="unlockArsenal" title="All 29 arsenal guns + 600 Ammo · 4 / Q to cycle">Unlock all 29 weapons</button><button class="b" data-act="add500">+500 Materials · Fuel · Ammo · Meds</button><button class="b" data-act="killNearby">Kill nearby zombies</button><button class="b" data-act="dayNight">Toggle day / night</button></div>
       </div></details>
+      <details><summary>Community tests (Phase B)</summary><div class="body"><div class="grid">
+        <button class="b" data-act="bRecruit">Recruit card</button><button class="b" data-act="bInjure">Injure me</button><button class="b" data-act="bInfect">Infect me (turning)</button>
+        <button class="b" data-act="bSkip">+6 in-game hours</button><button class="b" data-act="bRaid">Raid an outpost</button><button class="b" data-act="bSample">+1 heart sample</button>
+        <button class="b" data-act="bFinish">Finish the build</button></div></div></details>
       <details open><summary>Vehicle spawner</summary><div class="body">
         <div class="grid"><button class="b" data-spawn="pickup">Pickup truck</button><button class="b" data-spawn="cruiser">Police cruiser</button><button class="b" data-spawn="car2">Hatchback</button><button class="b" data-spawn="jeep2">Jeep 4×4</button><button class="b" data-spawn="microbus4">Microbus</button><button class="b" data-spawn="sedan1">Sedan</button><button class="b" data-spawn="sportcar2">Sports car</button></div>
         <div class="row"><button class="b" data-act="clearVehicles">Clear spawned vehicles</button></div>

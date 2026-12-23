@@ -19,6 +19,7 @@
 // tier, only when > 0. Crafted ammo is plain `resources.ammo`. A save from before Step 2 has neither and loads as tier 0.
 
 const KEY = 'deadroads.save.v1';
+export const BACKUP_KEY = 'deadroads.save.v1.bak';   // v2.9: a copy of the last pre-Phase-B save, written once (SaveSystem.backupOnce)
 export const WORLD = 'city-1';   // v1.1: positions in saves made before the city overhaul are re-checked on load
 
 export const SaveSystem = {
@@ -26,6 +27,14 @@ export const SaveSystem = {
   load() { try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch { return null; } },
   save(data) { try { localStorage.setItem(KEY, JSON.stringify(data)); return true; } catch (e) { console.warn('Save failed', e); return false; } },
   clear() { try { localStorage.removeItem(KEY); } catch { /* private mode */ } },
+  /** v2.9: before the first Phase B save touches it, keep a copy of a save that has no `cm` key yet (once – never overwritten) */
+  backupOnce() {
+    try {
+      const raw = localStorage.getItem(KEY); if (!raw || localStorage.getItem(BACKUP_KEY)) return false;
+      const d = JSON.parse(raw); if (d && 'cm' in d) return false;
+      localStorage.setItem(BACKUP_KEY, raw); return true;
+    } catch { return false; }
+  },
   /** small summary for the main menu */
   peek() {
     const d = this.load(); if (!d) return null;
@@ -57,9 +66,11 @@ export class SaveManager {
       community: {
         activeIndex: community.activeIndex,
         survivors: community.survivors.map((s) => ({ id: s.id, name: s.name, trait: s.trait, bio: s.bio, recruited: !!s.recruited,
-          health: s.health, stamina: s.stamina, trauma: s.trauma, fatigue: s.fatigue, status: s.status, kills: s.kills, diedDay: s.diedDay })),
+          health: s.health, stamina: s.stamina, trauma: s.trauma, fatigue: s.fatigue, status: s.status, kills: s.kills, diedDay: s.diedDay, ...(s.left ? { left: 1 } : {}) })),   // v2.9: left = gone at low morale, not dead
       },
-      base: { ...base.levels },
+      cm: this.cmSerialize?.() ?? undefined,   // v2.9 Phase B1: skills / player cap – delta-only (absent while every survivor is at their defaults)
+      base: { sleeping: base.levels.sleeping, infirmary: base.levels.infirmary, workshop: base.levels.workshop },   // v2.9.4: the original three (same shape as ever)
+      fac: base.facSerialize?.() ?? undefined,   // v2.9.4 Phase B5: slot facilities, the build in progress, the scrap pile – delta-only
       upgrades: base.yard?.serialize?.() ?? undefined,  // v2.5c Step 2: delta – absent while nothing is built
       crates: scavenge.serialize(),
       vehicle: vehicle?.serialize() ?? null,
@@ -128,7 +139,9 @@ export class SaveManager {
     for (const s of community.survivors) {
       const o = saved.find((x) => x.id === s.id); if (!o) continue;
       Object.assign(s, { health: o.health, stamina: o.stamina, trauma: o.trauma, fatigue: o.fatigue, status: o.status === 'active' ? 'base' : o.status, kills: o.kills ?? 0, diedDay: o.diedDay ?? null });
+      if (o.left) s.left = true;
     }
+    this.cmRestore?.(d.cm);   // v2.9: skills + the player's cap (missing → every survivor's defaults: old saves and Classic alike)
     let idx = d.community?.activeIndex ?? 0;
     if (community.survivors[idx]?.status === 'kia') idx = community.survivors.findIndex((s) => s.status !== 'kia');
     if (idx < 0) return false;
@@ -142,6 +155,7 @@ export class SaveManager {
     game.setRucksack(d.rucksack ?? null);
     game.weaponDurability = d.durability ?? 100;
     Object.assign(base.levels, d.base ?? {});
+    base.facRestore?.(d.fac);   // v2.9.4: missing → no slot facilities, nothing building
     base.yard?.restore?.(d.upgrades);   // v2.5c Step 2: missing (older saves) → every tier 0; main.js applyYard() builds the rest
     if (d.homeBase && d.homeBase !== base.homeId && base.sites?.[d.homeBase]) base.relocate(d.homeBase, { free: true });   // v1.7
     dayNight.day = d.day ?? 1; dayNight.hour = d.hour ?? 16.5; game.day = dayNight.day; dayNight.apply();
@@ -178,6 +192,8 @@ export class SaveManager {
     if (p) {
       if (p.driving && vehicle && !oldWorld) vehicle.placePlayerBeside();
       else if (oldWorld || !Number.isFinite(p.y) || !ok(p.x, p.z, p.y)) this.relocate?.('player');
+      // v2.9: a Random save from an older world layout (gen < GEN_VERSION) that would stand you inside something new
+      else if (Number.isFinite(d.seed) && (d.gen ?? 1) < (this.genVersion ?? 1) && this.blockedAt?.(p.x, p.y, p.z)) { this.relocate?.('player'); this.genMoved = true; }
       else {
         // v1.3: restore the exact height (2nd floors, balconies) – a hair above the floor so the first frame snaps onto it
         controller.position.set(p.x, p.y + 0.05, p.z); controller.yaw = p.yaw ?? controller.yaw;

@@ -106,6 +106,7 @@ export const DH_SITES = {
   },
   depot: {
     id: 'depot', name: 'North Depot Warehouse', sub: 'Logistics shed', model: './models/dh_depot.glb',
+    heartRoom: [0.5, 3],   // v2.9.6 (B7): plague_heart_room socket on the warehouse floor (plot frame) – checked by PlagueHeartSystem.checkRoomSocket
     x: -20, z: 860, ry: Math.PI / 2,
     rect: { x0: -14.3, x1: 14.3, z0: -10.3, z1: 11.6 },
     pad: { r0: 23, r1: 45 }, view: 300,

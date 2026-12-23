@@ -32,6 +32,53 @@ export function socketHeart(pos, doors = [], clear = HEART_DOOR_CLEAR) {
   }
   return pos;
 }
+/**
+ * v2.9.6 (Phase B7): explicit `plague_heart_room` sockets inside Dead Harvest buildings (plot frame: lx, lz on the ground
+ * floor). A socket only counts if it passes both checks against the building's own metadata (models/dh_<name>.json):
+ *   clearance – at least HEART_ROOM_CLEAR m from every ground-floor wall / fitting (cols with lv null or 0) and
+ *               HEART_DOOR_CLEAR from every door;
+ *   nav       – reachable on foot from inside the front door over a 0.5 m grid of free floor (0.45 m body radius).
+ * findRoomSocket() searches the whole floor for the roomiest spot (tests check the shipped socket against it).
+ */
+export const HEART_ROOM_CLEAR = 2.6;
+const groundCols = (M) => (M.cols ?? []).filter((c) => c.lv === null || c.lv === undefined || c.lv === 0);
+const boxDist = (c, x, z) => Math.hypot(Math.max(0, Math.abs(x - c.x) - c.hw), Math.max(0, Math.abs(z - c.z) - c.hd));
+export function roomClearance(M, x, z) { let d = Infinity; for (const c of groundCols(M)) d = Math.min(d, boxDist(c, x, z)); return d; }
+function doorSpots(M) { return (M.doors ?? []).filter((d) => (d.lv ?? 0) === 0).map((d) => ({ x: d.col.x, z: d.col.z })); }
+/** cells of free floor reachable from just inside the front door (key "i,j" → [x, z]) */
+export function reachableFloor(M, step = 0.5, body = 0.45) {
+  const D = M.door; if (!D) return new Map();
+  const start = [(D.a + D.b) / 2, (D.pi ?? D.po - 0.3) - 0.6], cols = groundCols(M), free = (x, z) => Math.abs(x) < M.hw - 0.2 && Math.abs(z) < M.hd - 0.2 && cols.every((c) => boxDist(c, x, z) >= body);
+  const key = (i, j) => `${i},${j}`, out = new Map(), q = [];
+  const i0 = Math.round(start[0] / step), j0 = Math.round(start[1] / step);
+  if (!free(i0 * step, j0 * step)) return out;
+  out.set(key(i0, j0), [i0 * step, j0 * step]); q.push([i0, j0]);
+  while (q.length) {
+    const [i, j] = q.shift();
+    for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const a = i + di, b = j + dj, k = key(a, b); if (out.has(k)) continue;
+      const x = a * step, z = b * step; if (!free(x, z)) continue;
+      out.set(k, [x, z]); q.push([a, b]);
+    }
+  }
+  return out;
+}
+/** does a socket pass both checks? → { ok, clear, reach, door } */
+export function checkRoomSocket(M, lx, lz, clear = HEART_ROOM_CLEAR) {
+  const c = roomClearance(M, lx, lz), door = Math.min(Infinity, ...doorSpots(M).map((d) => Math.hypot(d.x - lx, d.z - lz)));
+  const R = reachableFloor(M); let reach = false; for (const [x, z] of R.values()) if (Math.hypot(x - lx, z - lz) < 0.36) { reach = true; break; }
+  return { ok: c >= clear && door >= HEART_DOOR_CLEAR && reach, clear: c, reach, door };
+}
+/** the roomiest reachable spot on the ground floor (or null) */
+export function findRoomSocket(M, clear = HEART_ROOM_CLEAR) {
+  let best = null;
+  for (const [x, z] of reachableFloor(M).values()) {
+    const c = roomClearance(M, x, z); if (c < clear) continue;
+    if (doorSpots(M).some((d) => Math.hypot(d.x - x, d.z - z) < HEART_DOOR_CLEAR)) continue;
+    if (!best || c > best.clear + 1e-9) best = { lx: x, lz: z, clear: c };
+  }
+  return best;
+}
 const CSS = `
 #p7win { position: fixed; inset: 0; z-index: 40; display: none; place-items: center; text-align: center; font-family: "Segoe UI", system-ui, sans-serif; color: #e9e1d2;
   background: radial-gradient(ellipse at center, rgba(34,24,14,.97), rgba(6,5,4,1)); }

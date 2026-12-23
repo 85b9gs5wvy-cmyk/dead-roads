@@ -150,6 +150,11 @@ export class QuestSystem extends EventTarget {
   }
 
   #morale(d) { this.morale = Math.max(0, Math.min(100, this.morale + d)); }
+  /** v2.9 (Phase B1): change morale for a reason the Community menu lists (deaths, rescues, crowding, food …) */
+  adjustMorale(d, why) {
+    if (!d) return; this.#morale(d);
+    (this.log ??= []).push({ n: Math.round(d), why }); if (this.log.length > 8) this.log.shift();
+  }
 
   /** dawn: morale settles toward 50, and colours how everyone at base recovers. Returns a report line or null. */
   onNewDay() {
@@ -157,12 +162,15 @@ export class QuestSystem extends EventTarget {
     const rest = this.community.survivors.filter((s) => s.status === 'base');
     if (m >= 70) { for (const s of rest) { s.fatigue = Math.max(0, s.fatigue - 4); s.trauma = Math.max(0, s.trauma - 2); } line = 'High morale — everyone at base slept a little better'; }
     else if (m <= 30) { for (const s of rest) s.fatigue = Math.min(60, s.fatigue + 3); line = 'Morale is low — people are short-tempered and restless'; }
-    this.morale += Math.sign(50 - m) * Math.min(3, Math.abs(50 - m));
+    const drift = Math.sign(50 - m) * Math.min(3, Math.abs(50 - m));
+    this.morale += drift;
+    if (drift) (this.log ??= []).push({ n: drift, why: 'settling back toward 50' });
+    if (this.log?.length > 8) this.log.splice(0, this.log.length - 8);
     if (!this.active && this.givers().length && Math.random() < 0.5) setTimeout(() => this.offerByRadio(), 9000);   // someone calls in after dawn
     return line;
   }
   /** v1.6+ sieges: survived = +morale, lost = −morale */
-  siegeResult(won) { this.#morale(won ? 6 : -10); }
+  siegeResult(won) { this.adjustMorale(won ? 6 : -10, won ? 'held the base against a siege' : 'the base was overrun'); }
 
   // ------------------------------------------------------------------ HUD / menu / map
   #pill() {
@@ -173,7 +181,7 @@ export class QuestSystem extends EventTarget {
   }
   /** base menu model */
   menuModel() {
-    return { active: this.active ? { ...this.active } : null, morale: Math.round(this.morale), influence: this.influence, done: this.done,
+    return { active: this.active ? { ...this.active } : null, morale: Math.round(this.morale), influence: this.influence, done: this.done, log: [...(this.log ?? [])].reverse(),   // v2.9: why it moved, newest first
       givers: this.givers().map(({ s, i }) => ({ i, name: s.name, trait: s.trait })) };
   }
   marker() { const q = this.active; return q && q.x !== undefined ? { x: q.x, z: q.z, name: q.title } : null; }

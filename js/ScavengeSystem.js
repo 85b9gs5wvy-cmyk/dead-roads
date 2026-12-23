@@ -124,7 +124,7 @@ export class ScavengeSystem {
     if (this.active !== target) { this.active = target; this.progress = 0; this.mode = shift ? 'fast' : 'slow'; }
     this.controller.movementLocked = true;           // stand still while rummaging
     const dur = this.mode === 'fast' ? this.fastTime : this.slowTime;
-    this.progress += dt / dur;
+    this.progress += (dt * (this.searchMul ?? 1)) / dur;   // v2.9: × Wits (and quirks)
     this.hud.progress(this.progress, this.mode === 'fast');
     this.#prompt(this.mode === 'fast' ? 'Searching fast…' : 'Searching quietly…', this.mode === 'fast' ? 'careful — you might knock something over' : 'release E to stop', 'crate');
     if (this.progress >= 1) this.#complete(target, this.mode);
