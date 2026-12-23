@@ -17,7 +17,7 @@
 //              (at most every 90 s), above 80 one may be a Screamer. Heat near home feeds the base's siege noise.
 //   Saved per survivor in `cm` (a: { i, t, n, r }) – delta-only (Survivors.serializeCM).
 import * as THREE from 'three';
-import { skillMods } from './Survivors.js';
+import { skillMods, shortName } from './Survivors.js';
 
 export const RISK = { injuryHit: 35, injurySlow: 0.8, injuryMendH: 4, turnH: 24, runMinH: 6, runMaxH: 12, heatCell: 120, heatDecay: 10 / 60, heatWave: 90 };
 const SPECIAL = { sprinter: 30, screamer: 30, juggernaut: 35 };
@@ -33,7 +33,8 @@ export function runOdds(s, gear = false) {
   const injury = Math.max(0.10, 0.25 - 0.02 * (k.w + k.c) - (gear ? 0.05 : 0));
   const infection = Math.max(0.03, 0.08 - 0.01 * k.c - (gear ? 0.02 : 0));
   const death = Math.max(0.01, 0.05 - 0.005 * (k.f + k.c) - (gear ? 0.015 : 0));
-  return { injury: pct(injury), infection: pct(infection), death: pct(death), hours: Math.max(RISK.runMinH, RISK.runMaxH - 0.5 * k.c) };
+  const safe = (1 - injury) * (1 - infection) * (1 - death);   // v2.9.7: comes home unhurt
+  return { injury: pct(injury), infection: pct(infection), death: pct(death), back: pct(1 - death), safe: pct(safe), hours: Math.max(RISK.runMinH, RISK.runMaxH - 0.5 * k.c) };
 }
 /** what a run brings back (focus: food / meds / materials / ammo; extra roll 0..1) */
 export function runLoot(s, focus, extra = 0.5) {
@@ -69,11 +70,11 @@ export class RiskSystem extends EventTarget {
     if (s.inf >= 100 && !Number.isFinite(s.turnAt)) {
       s.turnAt = this.#now() + RISK.turnH;
       this.#say(s, `is turning — 24 hours to cure them (3 Meds at an Infirmary 2+, or a Plague Cure)`, true);
-      this.radio?.broadcast?.('Community', `“${s.name.split(' ')[0]}'s got the sickness bad. We've got a day — find a cure.”`, 7);
+      this.radio?.broadcast?.('Community', `“${shortName(s.name)}'s got the sickness bad. We've got a day — find a cure.”`, 7);
     }
     this.dispatchEvent(new CustomEvent('changed'));
   }
-  #say(s, what, danger = false) { this.hud?.toast?.(`${s.name.split(' ')[0]} ${what}`, danger); }
+  #say(s, what, danger = false) { this.hud?.toast?.(`${shortName(s.name)} ${what}`, danger); }
 
   /** speed multiplier for the survivor you play (an injury slows you) */
   speedOf(s) { return s?.injured ? RISK.injurySlow : 1; }
@@ -97,6 +98,7 @@ export class RiskSystem extends EventTarget {
     if (what === 'injury') { this.game.addResource('meds', -2); s.injured = false; }
     else if (what === 'infection') { this.game.addResource('meds', -3); s.inf = 0; s.turnAt = undefined; }
     else { this.game.inventory.cure--; s.inf = 0; s.turnAt = undefined; }
+    if (what !== 'injury') { s._w12 = false; s._w3 = false; }   // v2.9.7: a second infection warns again
     this.dispatchEvent(new CustomEvent('changed'));
     return { ok: true };
   }
@@ -132,7 +134,7 @@ export class RiskSystem extends EventTarget {
   }
   #back(s) {
     const R = s.run; if (!R) return;
-    const odds = runOdds(s, !!R.g), out = runOutcome(odds, [this.rng(), this.rng(), this.rng()]), first = s.name.split(' ')[0];
+    const odds = runOdds(s, !!R.g), out = runOutcome(odds, [this.rng(), this.rng(), this.rng()]), first = shortName(s.name);
     s.job = R.prev && R.prev !== 'run' ? R.prev : 'guard'; s.run = undefined;
     if (out.dead) {
       this.community.markDead?.(s, this.day?.() ?? 1);
@@ -164,15 +166,15 @@ export class RiskSystem extends EventTarget {
       if (Number.isFinite(s.turnAt)) {
         const left = s.turnAt - now;
         if (left <= 12 && !s._w12) { s._w12 = true; this.#say(s, 'has 12 hours before they turn', true); }
-        if (left <= 3 && !s._w3) { s._w3 = true; this.#say(s, 'has 3 hours left — cure them now', true); this.radio?.broadcast?.('Community', `“${s.name.split(' ')[0]} is going grey. It's now or never.”`, 6); }
+        if (left <= 3 && !s._w3) { s._w3 = true; this.#say(s, 'has 3 hours left — cure them now', true); this.radio?.broadcast?.('Community', `“${shortName(s.name)} is going grey. It's now or never.”`, 6); }
         if (left <= 0) this.#turn(s);
       }
     }
   }
   #turn(s) {
-    s.turnAt = undefined;
-    this.radio?.broadcast?.('Community', `“${s.name.split(' ')[0]} turned. God help us.”`, 7);
-    this.quests?.adjustMorale?.(-10, `${s.name.split(' ')[0]} turned`);
+    s.turnAt = undefined; s._w12 = false; s._w3 = false;   // v2.9.7
+    this.radio?.broadcast?.('Community', `“${shortName(s.name)} turned. God help us.”`, 7);
+    this.quests?.adjustMorale?.(-10, `${shortName(s.name)} turned`);
     this.onTurn?.(s);   // main.js: you → hand over control; anyone else → a zombie where they are + permadeath
     this.dispatchEvent(new CustomEvent('changed'));
   }

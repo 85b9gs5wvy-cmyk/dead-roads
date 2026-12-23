@@ -316,6 +316,15 @@ export class FollowerSystem extends EventTarget {
     }
   }
 
+  /** v2.9.7: the community moved home – guard posts and job stations follow it. home = { center, ry, r } (r = the
+   *  building's half-size); null = back at the safehouse (its hand-placed posts). Elsewhere posts ring the building
+   *  r + 3 m out and each job works its own spot r + 1.5 m out, so nobody walks back to the old safehouse. */
+  setHome(home) {
+    this.home = home ?? null;
+    if (!this.home) { this.posts = POSTS.map(([x, y, z]) => (this.house ? this.house.localToWorld(new THREE.Vector3(x, y, z)) : new THREE.Vector3(x, y, z))); return; }
+    const { center: c, ry = 0, r = 8 } = this.home, y = (x, z) => this.heightAt?.(x, z) ?? c.y;
+    this.posts = [0, 1, 2, 3, 4, 5, 6].map((i) => { const a = ry + (i / 7) * Math.PI * 2 + 0.2, x = c.x + Math.sin(a) * (r + 3), z = c.z + Math.cos(a) * (r + 3); return new THREE.Vector3(x, y(x, z), z); });
+  }
   #postOf(s) {
     if (this.tower?.tower && this.tower.guardId === s.id) return this.tower.post;   // v1.6: watchtower duty
     const guards = this.community.survivors.filter((x) => x.status === 'base' && (x.job ?? 'guard') === 'guard' && !(this.tower?.tower && this.tower.guardId === x.id));   // v2.9.2: only those on guard share the posts
@@ -447,6 +456,10 @@ export class FollowerSystem extends EventTarget {
     const J = JOBS[s.job]; if (!J?.at || s.job === 'guard') return null;
     if (J.at === 'hidden') return 'hidden';
     const k = Math.max(0, this.community.survivors.filter((x) => x.status === 'base' && x.job === s.job).indexOf(s));
+    if (this.home) {   // v2.9.7: away from the safehouse – each job has its own side of the building
+      const { center: c, ry = 0, r = 8 } = this.home, ji = Math.max(0, Object.keys(JOBS).indexOf(s.job)), a = ry + Math.PI + (ji - 3) * 0.55 + k * 0.12;
+      const x = c.x + Math.sin(a) * (r + 1.5), z = c.z + Math.cos(a) * (r + 1.5); return new THREE.Vector3(x, this.heightAt?.(x, z) ?? c.y, z);
+    }
     if (J.at === 'garden') { const g = this.gardenSpot?.(); return g ? new THREE.Vector3(g.x + ((k % 3) - 1) * 1.6, 0, g.z + Math.floor(k / 3) * 1.6) : null; }
     return this.house ? this.house.localToWorld(new THREE.Vector3(J.at[0] + k * 1.1, J.at[1], J.at[2])) : null;
   }
@@ -455,10 +468,21 @@ export class FollowerSystem extends EventTarget {
     if (this.#fight(a, dt, { range: 6, accuracy: 0.45, guard: true })) return;
     const d = Math.hypot(st.x - a.pos.x, st.z - a.pos.z);
     if (d > 60) { a.placeAt(_v.copy(st).setY(st.y + 0.3)); return; }
-    if (d > 0.5) { a.moveToward(st, d > 6 ? 3.6 : 1.4, dt); a.locomote('Idle'); }
+    if (d > 0.5) { a.moveToward(st, d > 6 ? 3.6 : 1.4, dt); a.locomote('Idle'); this.#unstick(a, st, d, dt); }
     else { a.speed = 0; a.face(this.base.center, dt, 2); a.locomote('Idle'); a.place(); }
   }
 
+  /** v2.9.7: there is no path-finding – someone walking into a wall for 2 s (less than 0.4 m closer) and out of your
+   *  sight line (or 25 m+ away) simply arrives; in plain view they keep trying, so nobody pops in front of you */
+  #unstick(a, to, d, dt) {
+    const k = a._stk ??= { t: 0, d };
+    k.t += dt; if (k.t < 2) return;
+    const stuck = k.d - d < 0.4; k.t = 0; k.d = d; if (!stuck) return;
+    const me = this.controller?.position, far = !me || Math.hypot(me.x - a.pos.x, me.z - a.pos.z) > 25;
+    let unseen = far;
+    if (!unseen && me && this.controller?.yaw !== undefined) { const fx = -Math.sin(this.controller.yaw), fz = -Math.cos(this.controller.yaw), dx = a.pos.x - me.x, dz = a.pos.z - me.z; unseen = (fx * dx + fz * dz) / (Math.hypot(dx, dz) || 1) < 0.2; }
+    if (unseen) { a.placeAt(_v.copy(to).setY((to.y ?? a.pos.y) + 0.3)); k.d = 0; }
+  }
   /** v2.9.3 (B4): stationed at an outpost – guards the shed; beyond 120 m of you it is data only (hidden, parked at its spot) */
   #updateOutpost(a, s, dt, p) {
     const me = this.controller.position;
@@ -490,7 +514,7 @@ export class FollowerSystem extends EventTarget {
     const d = Math.hypot(post.x - a.pos.x, post.z - a.pos.z);
     if (d > 0.5) {
       if (d > 60) { this.#toPost(a, s, true); return; }
-      a.moveToward(post, d > 6 ? 3.6 : 1.4, dt); a.locomote('Guard');
+      a.moveToward(post, d > 6 ? 3.6 : 1.4, dt); a.locomote('Guard'); this.#unstick(a, post, d, dt);
     } else {
       a.speed = 0;
       a.face(_v.set(post.x * 2 - this.base.center.x, 0, post.z * 2 - this.base.center.z), dt, 2);

@@ -91,8 +91,9 @@ export class FlashlightSystem {
     this._probeT -= dt;
     if (this.probe && this._probeT <= 0) {           // how far until a wall? (10 Hz)
       this._probeT = 0.1;
-      const d = this.probe(cam.getWorldPosition(this._tmp), this._f, 1.2);
-      this.clear = d ?? 2;
+      const far = indoor > 0.05 ? 4 : 1.2;   // v2.9.7: indoors look further – how close is the wall the beam lands on?
+      const d = this.probe(cam.getWorldPosition(this._tmp), this._f, far);
+      this.clear = d ?? Math.max(2, far);
     }
     const want = THREE.MathUtils.clamp(this.clear - 0.12, 0.5, -this.emit.z);
     this._fwd += (want - this._fwd) * Math.min(1, dt * 14);
@@ -128,9 +129,15 @@ export class FlashlightSystem {
     this._nearK += ((this._nearWant ?? 1) - this._nearK) * Math.min(1, dt * 10);
     // v2.7.3: indoors walls and furniture sit 1–4 m away – the full outdoor torch washed rooms out to white. Inside it is
     // 45 % weaker and reaches 35 % less far (outdoors indoor = 0: exactly as before)
-    const inK = THREE.MathUtils.clamp(indoor, 0, 1), inDim = 1 - 0.45 * inK;
+    // v2.9.7: still a hard white disc on a wall or door close in front of you – indoors the torch is now 60 % weaker,
+    // its edge much softer and a little wider, and a wall closer than 2.6 m dims it the way a close face does
+    // (light ∝ 1 / d^1.7, so the wall gets what it would at 2.6 m). Outdoors: exactly as before.
+    const inK = THREE.MathUtils.clamp(indoor, 0, 1), inDim = 1 - 0.6 * inK;
     this.spot.distance = this.range * (1 - 0.35 * inK);
-    const target = this.on ? this.power * this.flickerLevel * this._wallK * this._nearK * inDim : 0;
+    this.spot.penumbra = 0.55 + 0.35 * inK; this.spot.angle = this.angle + 0.08 * inK;
+    const wallNear = 1 + (THREE.MathUtils.clamp((this.clear / 2.6) ** 1.7, 0.15, 1) - 1) * inK;
+    this._wallNear = (this._wallNear ?? 1) + (wallNear - (this._wallNear ?? 1)) * Math.min(1, dt * 10);
+    const target = this.on ? this.power * this.flickerLevel * this._wallK * this._nearK * inDim * this._wallNear : 0;
     // viewmodel cap: in the dark with the torch on, the gun can never blow out to white / trip the bloom threshold
     const vm = this.on ? 0.45 + 6 * (1 - THREE.MathUtils.clamp(dark, 0, 1)) ** 2 : 50;
     this.vmCap.value += (vm - this.vmCap.value) * Math.min(1, dt * 8);

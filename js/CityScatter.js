@@ -12,6 +12,7 @@
 import * as THREE from 'three';
 import { bakeModel } from './Districts.js';
 import { packInstances, cullInstanced } from './Culling.js';
+import { STREET } from './WorldGen.js';
 
 export const CAR_MODELS = ['rusted_car', 'pickup_truck', 'stylized_sedan1', 'stylized_car2', 'stylized_microbus4', 'police_car'];
 const MODEL_KINDS = { dumpster: 'dumpster', barricade: 'street_barricade', sofa: 'sofa_90deg_brown', chair: 'chair_1', crate: 'supply_crate' };
@@ -49,7 +50,11 @@ function builders() {
   const m = mats(), B = (w, h, d) => new THREE.BoxGeometry(w, h, d), C = (a, b, h, s = 6) => new THREE.CylinderGeometry(a, b, h, s), I = (r) => new THREE.IcosahedronGeometry(r, 0);
   const quad = (w, h) => new THREE.PlaneGeometry(w, h);
   return {
-    tree: parts([[m.bark, C(0.13, 0.2, 3.2), 0, 1.6, 0], [m.leaf, I(1.7), 0, 3.9, 0], [m.leaf2, I(1.25), 0.5, 5.0, 0.3]]),
+    tree: parts([[m.bark, C(0.13, 0.2, 3.2), 0, 1.6, 0], [m.leaf, I(1.7), 0, 3.9, 0], [m.leaf2, I(1.25), 0.5, 5.0, 0.3]]),   // v2.7.2 shape (tests count 'tree')
+    // v2.9.7: three better-built shapes, picked by the plan's variant: a round broadleaf, a pine and a tall narrow poplar
+    tree0: parts([[m.bark, C(0.14, 0.22, 3.4, 7), 0, 1.7, 0], [m.leaf, new THREE.IcosahedronGeometry(1.75, 1), 0, 4.1, 0], [m.leaf2, new THREE.IcosahedronGeometry(1.3, 1), 0.85, 4.7, 0.4], [m.leaf2, new THREE.IcosahedronGeometry(1.2, 1), -0.8, 4.5, -0.45], [m.leaf, new THREE.IcosahedronGeometry(1.1, 1), 0.1, 5.4, -0.2]]),
+    tree1: parts([[m.bark, C(0.12, 0.2, 2.2, 7), 0, 1.1, 0], [m.leaf, new THREE.ConeGeometry(1.9, 2.6, 9), 0, 2.9, 0], [m.leaf2, new THREE.ConeGeometry(1.5, 2.3, 9), 0, 4.2, 0], [m.leaf, new THREE.ConeGeometry(1.05, 2.0, 9), 0, 5.4, 0], [m.leaf2, new THREE.ConeGeometry(0.6, 1.5, 8), 0, 6.4, 0]]),
+    tree2: parts([[m.bark, C(0.1, 0.17, 3.6, 7), 0, 1.8, 0], [m.leaf2, new THREE.IcosahedronGeometry(1.0, 1), 0, 3.6, 0, 0, 0, 0], [m.leaf, new THREE.IcosahedronGeometry(0.95, 1), 0.1, 4.8, 0.05], [m.leaf2, new THREE.IcosahedronGeometry(0.75, 1), -0.05, 5.9, 0]]),
     deadtree: parts([[m.dead, C(0.1, 0.17, 3.8), 0, 1.9, 0], [m.dead, C(0.04, 0.07, 1.6), 0.45, 3.2, 0, 0, 0, -0.9], [m.dead, C(0.04, 0.06, 1.3), -0.4, 2.8, 0.2, 0.3, 0, 0.8], [m.dead, C(0.03, 0.05, 1.1), 0, 3.6, -0.4, -0.8, 0, 0]]),
     fallen: parts([[m.bark, C(0.18, 0.26, 7), 0, 0.26, 0, 0, 0, Math.PI / 2], [m.leaf, I(1.3), 3.9, 0.9, 0], [m.dead, C(0.05, 0.08, 1.2), -2, 0.6, 0.4, 0.7, 0, 0]]),
     bush: parts([[m.leaf2, I(0.8), 0, 0.45, 0], [m.leaf, I(0.55), 0.45, 0.4, 0.2]]),
@@ -105,12 +110,15 @@ export class CityScatter {
       this.#instance(k, pr, list, null, CULL[k] ?? 120);
       if (k === 'dumpster' || k === 'barricade') for (const o of list) addCol(o.x, this.heightAt(o.x, o.z), o.z, k === 'dumpster' ? 1.9 : 2.2, k === 'dumpster' ? 1.3 : 1.0, k === 'dumpster' ? 1.2 : 0.4, o.ry);
     }
-    // low-poly kit
+    // low-poly kit (v2.9.7: living trees drawn as one of three shapes by their plan variant – all counted as 'tree')
+    for (const v of [0, 1, 2]) { const list = (by.get('tree') ?? []).filter((o) => (o.v ?? 0) % 3 === v); if (list.length) this.#instance('tree', B[`tree${v}`], list, null, CULL.tree ?? Infinity); }
     for (const [k, pr] of Object.entries(B)) {
+      if (/^tree/.test(k)) { if (k === 'tree') for (const o of by.get('tree') ?? []) if (o.s >= 1) addCol(o.x, this.heightAt(o.x, o.z), o.z, 0.4, 3, 0.4, o.ry); continue; }
       const list = by.get(k); if (!list?.length) continue;
       this.#instance(k, pr, list, k === 'luggage' ? (o, i, im) => im.setColorAt(i, new THREE.Color().setHSL((o.x * 7.31 + o.z * 3.17) % 1, 0.35, 0.3)) : null, CULL[k] ?? Infinity);
       if (k === 'tree' || k === 'fallen') for (const o of list) if (o.s >= 1 || k === 'fallen') addCol(o.x, this.heightAt(o.x, o.z), o.z, k === 'fallen' ? 7 * o.s : 0.4, k === 'fallen' ? 0.5 : 3, 0.4, o.ry);
     }
+    this.#paving();   // v2.9.7
     this.scene.add(this.group); cols.updateMatrixWorld(true);
     this.controller?.addColliders?.(cols, 'cityscatter'); this.cols = cols;
     return this;
@@ -119,11 +127,27 @@ export class CityScatter {
   /** one InstancedMesh per part; tilt t leans / topples the item about its own x axis, s scales it */
   #instance(kind, prts, list, tint, far) {
     const q = new THREE.Quaternion(), e = new THREE.Euler(), v = new THREE.Vector3(), sc = new THREE.Vector3();
+    // v2.9.7: sit every item ON the ground: the lowest corner of the whole item's box (after its tilt and scale) touches the
+    // lowest ground under its footprint – tipped props no longer float or sink, and nothing hovers on a slope
+    const mn = [Infinity, Infinity, Infinity], mx = [-Infinity, -Infinity, -Infinity];
+    for (const { geo } of prts) { geo.computeBoundingBox(); const bb = geo.boundingBox; ['x', 'y', 'z'].forEach((k, j) => { mn[j] = Math.min(mn[j], bb.min[k]); mx[j] = Math.max(mx[j], bb.max[k]); }); }
+    const corners = []; for (const X of [mn[0], mx[0]]) for (const Y of [mn[1], mx[1]]) for (const Z of [mn[2], mx[2]]) corners.push([X, Y, Z]);
+    const turn = (c, o) => {   // scale, then the 'YXZ' tilt (x) and yaw (y) the instance gets
+      const x = c[0] * o.s, y = c[1] * o.s * (o.h ?? 1), z = c[2] * o.s, ct = Math.cos(o.t), st = Math.sin(o.t), cy = Math.cos(o.ry), sy = Math.sin(o.ry);
+      const y1 = y * ct - z * st, z1 = y * st + z * ct; return [x * cy + z1 * sy, y1, -x * sy + z1 * cy];
+    };
+    const flat = /^(grass|weed|blood)$/.test(kind);
+    const seat = list.map((o) => {
+      if (flat) return this.heightAt(o.x, o.z);
+      let low = Infinity, ground = Infinity; for (const c of corners) { const w = turn(c, o); low = Math.min(low, w[1]); ground = Math.min(ground, this.heightAt(o.x + w[0], o.z + w[2])); }
+      const g0 = this.heightAt(o.x, o.z); ground = Math.max(ground, g0 - 0.6);   // a steep bank: sink a little, never far
+      return ground - low - (kind === 'tree' || kind === 'deadtree' ? 0.08 : 0.02);
+    });
     for (const { geo, mat } of prts) {
       const im = new THREE.InstancedMesh(geo, mat, list.length);
       list.forEach((o, i) => {
-        const y = this.heightAt(o.x, o.z) + (o.t > 1 ? 0.25 : 0);
-        e.set(o.t, o.ry, 0, 'YXZ'); q.setFromEuler(e); v.set(o.x, y, o.z); sc.set(o.s, o.s, o.s);
+        const y = seat[i];
+        e.set(o.t, o.ry, 0, 'YXZ'); q.setFromEuler(e); v.set(o.x, y, o.z); sc.set(o.s, o.s * (o.h ?? 1), o.s);
         im.setMatrixAt(i, new THREE.Matrix4().compose(v, q, sc)); tint?.(o, i, im);
       });
       im.instanceMatrix.needsUpdate = true; if (im.instanceColor) im.instanceColor.needsUpdate = true;
@@ -131,6 +155,58 @@ export class CityScatter {
       packInstances(im); this.group.add(im); this.meshes.push(im);
     }
     this.counts[kind] = (this.counts[kind] ?? 0) + list.length;
+  }
+
+  /** v2.9.7: sidewalks along both sides of every city street, a walkway from each building's door to its sidewalk, the
+   *  small parking lots (with stalls and a driveway) and the painted kerb bays – ONE mesh (vertex colours), one draw call */
+  #paving() {
+    const plan = this.plan, P = plan.paving ?? { bays: [], lots: [] }, RS = STREET.half + STREET.shoulder;
+    const streets = plan.roads.filter((r) => r.city || r.id === 'nc_link');
+    const segD = (a, b, x, z) => { const dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / L2)); return Math.hypot(x - a[0] - dx * t, z - a[1] - dz * t); };
+    const roadD = (x, z, skip) => { let d = Infinity; for (const r of plan.roads) { if (r === skip) continue; for (let i = 1; i < r.pts.length; i++) d = Math.min(d, segD(r.pts[i - 1], r.pts[i], x, z)); } return d; };
+    const inside = (x, z) => (plan.rects ?? []).some((r) => x > r.x0 && x < r.x1 && z > r.z0 && z < r.z1) || (plan.station && x > plan.station.rect.x0 && x < plan.station.rect.x1 && z > plan.station.rect.z0 && z < plan.station.rect.z1);
+    const pos = [], col = [], CON = [0.56, 0.55, 0.52], WALK = [0.5, 0.48, 0.45], ASP = [0.16, 0.16, 0.17], PAINT = [0.78, 0.76, 0.68];
+    const quad = (pts, c, lift) => {   // pts: 4 [x, z] corners in order
+      const y = pts.map(([x, z]) => this.heightAt(x, z) + lift);
+      for (const k of [0, 1, 2, 0, 2, 3]) { pos.push(pts[k][0], y[k], pts[k][1]); col.push(...c); }
+    };
+    const strip = (a, b, w, c, lift, ok = () => true, step = 2) => {   // a straight strip a → b, width w, cut where ok() fails
+      const L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (L < 0.2) return; const ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L, nx = -uz * w / 2, nz = ux * w / 2;
+      for (let t = 0; t < L - 1e-3; t += step) {
+        const t1 = Math.min(L, t + step), x0 = a[0] + ux * t, z0 = a[1] + uz * t, x1 = a[0] + ux * t1, z1 = a[1] + uz * t1;
+        if (!ok((x0 + x1) / 2, (z0 + z1) / 2)) continue;
+        quad([[x0 + nx, z0 + nz], [x1 + nx, z1 + nz], [x1 - nx, z1 - nz], [x0 - nx, z0 - nz]], c, lift);
+      }
+    };
+    // sidewalks: 1.8 m wide just past the shoulder, both sides, broken at junctions and building plots
+    for (const r of streets) for (let i = 1; i < r.pts.length; i++) {
+      const a = r.pts[i - 1], b = r.pts[i], L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, nx = -(b[1] - a[1]) / L, nz = (b[0] - a[0]) / L, off = RS + 1.1;
+      for (const sd of [-1, 1]) strip([a[0] + nx * off * sd, a[1] + nz * off * sd], [b[0] + nx * off * sd, b[1] + nz * off * sd], 1.8, CON, 0.06,
+        (x, z) => roadD(x, z, r) > RS + 1.2 && !inside(x, z));
+    }
+    // walkways: each building's door path, from the front step out to the sidewalk
+    for (const [a, b] of plan.doorPaths ?? []) {
+      const L = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1, ux = (b[0] - a[0]) / L, uz = (b[1] - a[1]) / L; let end = 0;
+      for (let t = 0; t <= L; t += 0.5) { if (roadD(a[0] + ux * t, a[1] + uz * t) < RS + 2.0) break; end = t; }
+      if (end > 0.6) strip([a[0] - ux * 0.3, a[1] - uz * 0.3], [a[0] + ux * (end + 0.2), a[1] + uz * (end + 0.2)], 1.4, WALK, 0.055, () => true, 1);
+    }
+    // parking lots: asphalt pad, two rows of stalls, a driveway to the street
+    for (const L of P.lots) {
+      const cs = Math.cos(L.ry), sn = Math.sin(L.ry), at = (u, w) => [L.x + sn * u + cs * w, L.z + cs * u - sn * w];
+      quad([at(-L.w / 2, -L.d / 2), at(L.w / 2, -L.d / 2), at(L.w / 2, L.d / 2), at(-L.w / 2, L.d / 2)], ASP, 0.05);
+      for (const u of [-5.6, -2.8, 0, 2.8, 5.6]) for (const [w0, w1] of [[-5, -0.6], [0.6, 5]]) strip(at(u, w0), at(u, w1), 0.12, PAINT, 0.07, () => true, 5);
+      // driveway: from the lot's street-side edge straight to the nearest street
+      let best = null; for (const r of streets) for (let i = 1; i < r.pts.length; i++) { const a = r.pts[i - 1], b = r.pts[i], dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((L.x - a[0]) * dx + (L.z - a[1]) * dz) / L2)), px = a[0] + dx * t, pz = a[1] + dz * t, d = Math.hypot(px - L.x, pz - L.z); if (!best || d < best.d) best = { d, px, pz }; }
+      if (best && best.d < 40) { const ux = (best.px - L.x) / best.d, uz = (best.pz - L.z) / best.d, s0 = Math.min(L.w, L.d) / 2 - 0.5;
+        strip([L.x + ux * s0, L.z + uz * s0], [best.px - ux * (STREET.half - 0.3), best.pz - uz * (STREET.half - 0.3)], 4, ASP, 0.052, (x, z) => !inside(x, z)); }
+    }
+    // kerb bays: the two end marks of each parked car's bay
+    for (const B of P.bays) { const cs = Math.cos(B.ry), sn = Math.sin(B.ry), at = (u, w) => [B.x + sn * u + cs * w, B.z + cs * u - sn * w]; for (const u of [-3, 3]) strip(at(u, -1.2), at(u, 1.2), 0.12, PAINT, 0.03, () => true, 3); }
+    if (!pos.length) return;
+    const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3)); g.computeVertexNormals(); g.computeBoundingSphere();
+    const m = new THREE.Mesh(g, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.95, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+    m.name = 'CityPaving_NoCol'; m.receiveShadow = true; m.renderOrder = 1; this.group.add(m); this.paving = m;
+    this.counts.paving = pos.length / 18;
   }
 
   /** per-instance distance cull: grass / stains close, clutter mid, trees and cars out to the view distance */

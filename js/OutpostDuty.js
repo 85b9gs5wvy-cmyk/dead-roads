@@ -12,6 +12,7 @@
 //   defender dies, the rest come home, the claim is lost). Raids spend Ammo from the stockpile, and they are NOT sieges:
 //   the radio says "Outpost raid" and nothing here touches the base's noise or siege clock.
 //   Saved on each outpost as `a` (stationed ids, delta) – reconcile() turns them back into jobs after a load.
+import { shortName } from './Survivors.js';   // v2.9.7
 import * as THREE from 'three';
 
 export const DUTY = { raidChance: 0.1, liveRange: 120, liveTime: 180, ring: 4.5 };   // liveRange = the defenders' draw distance, so you always see them fight
@@ -86,7 +87,7 @@ export class OutpostDuty extends EventTarget {
       const st = op.claimed ? this.stationed(i) : []; if (!st.length) return;
       const kind = this.produceOf(op);
       this.game.addResource(kind, st.length);
-      lines.push(`${op.name}: ${st.map((s) => s.name.split(' ')[0]).join(' & ')} brought in +${st.length} ${kind === 'food' ? 'Food' : 'Materials'}`);
+      lines.push(`${op.name}: ${st.map((s) => shortName(s.name)).join(' & ')} brought in +${st.length} ${kind === 'food' ? 'Food' : 'Materials'}`);
       if (this.live || this.rng() >= DUTY.raidChance) return;
       const p = this.controller?.position;
       if (p && Math.hypot(p.x - op.center.x, p.z - op.center.z) < DUTY.liveRange) { this.#startLive(op, i, day); lines.push(`Outpost raid — ${op.name} is under attack!`); }
@@ -97,7 +98,7 @@ export class OutpostDuty extends EventTarget {
 
   /** an off-screen raid, settled from the outpost's defence */
   #settle(op, i, day, threat = raidThreat(day, this.rng())) {
-    const st = this.stationed(i), def = defenseOf(st, op.utility), out = resolveRaid(def, threat), first = (s) => s.name.split(' ')[0];
+    const st = this.stationed(i), def = defenseOf(st, op.utility), out = resolveRaid(def, threat), first = (s) => shortName(s.name);
     const ammo = Math.min(this.game.resources.ammo ?? 0, out === 'held' ? 2 : 3); if (ammo) this.game.addResource('ammo', -ammo);
     let line;
     if (out === 'held') {

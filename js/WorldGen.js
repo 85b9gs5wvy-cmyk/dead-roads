@@ -219,6 +219,7 @@ export function planWorld(seed, sites) {
   for (const L of plan.lots) { const F = CITY.FOOT[L.model], [fx, fz] = rot(L.ry, (F.x0 + F.x1) / 2, F.z1), [dx, dz] = rot(L.ry, 0, SETBACK + 2); doorPaths.push([[L.x + fx, L.z + fz], [L.x + fx + dx, L.z + fz + dz]]); }
   plan.doorPaths = doorPaths;
   plan.scatter = planScatter(plan, cx, cz, ST, rngFor(seed, 'scatter'));   // v2.7.2: the collapsed-city layer (CityScatter.js)
+  plan.paving = { bays: plan.scatter.bays ?? [], lots: plan.scatter.lots ?? [] };   // v2.9.7: kerb bays + parking lots (CityScatter)
   return plan;
 }
 
@@ -272,18 +273,22 @@ function planScatter(plan, cx, cz, ST, R) {
   const atDoor = (x, z) => plan.doorPaths.some(([a, b]) => segDist(a, b, x, z) < 3.2);   // a 6.4 m wide clear path to every door
   const inCity = (x, z, m = 24) => inRect(C, x, z, m);
   const offRoad = (x, z, rad) => roadD(x, z) > RS + rad + 0.3;
-  const put = (k, x, z, o = {}) => out.push({ k, x: Math.round(x * 100) / 100, z: Math.round(z * 100) / 100, ry: Math.round((o.ry ?? R() * 6.283) * 1000) / 1000, s: Math.round((o.s ?? 1) * 100) / 100, t: Math.round((o.t ?? 0) * 1000) / 1000, v: o.v ?? 0 });
+  const bays = [], lots = [];   // v2.9.7: painted kerb bays and small parking lots (CityScatter paves and paints them)
+  const put = (k, x, z, o = {}) => out.push({ k, x: Math.round(x * 100) / 100, z: Math.round(z * 100) / 100, ry: Math.round((o.ry ?? R() * 6.283) * 1000) / 1000, s: Math.round((o.s ?? 1) * 100) / 100, t: Math.round((o.t ?? 0) * 1000) / 1000, v: o.v ?? 0, ...(o.h ? { h: Math.round(o.h * 100) / 100 } : {}) });
   // 1. vehicles along every street edge: parked, nosed in, a few shoved onto the kerb; never inside the 3.2 m half-lane
   const CARS = ['rusted_car', 'pickup_truck', 'stylized_sedan1', 'stylized_car2', 'stylized_microbus4', 'police_car'];
   for (const r of streets) for (let i = 1; i < r.pts.length; i++) {
     const [ax, az] = r.pts[i - 1], [bx, bz] = r.pts[i], L = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / L, uz = (bz - az) / L;
     for (let t = 16; t < L - 16; t += 9 + R() * 12) for (const side of [-1, 1]) {
       if (R() > (r.city ? 0.4 : 0.16)) continue;
-      const kerb = R() < 0.22, off = kerb ? RS + 0.9 : RH + 0.55 + R() * 0.3, x = ax + ux * t - uz * off * side, z = az + uz * t + ux * off * side;
+      // v2.9.7: three in four park properly – square to the kerb in a painted bay on a city street; the rest are the old
+      // apocalypse strays (shoved onto the kerb, skewed across the parking strip)
+      const kerb = R() < 0.22, bay = r.city && !kerb && R() < 0.75, off = kerb ? RS + 0.9 : bay ? RH + 1.25 : RH + 0.55 + R() * 0.3, x = ax + ux * t - uz * off * side, z = az + uz * t + ux * off * side;
       if (plan.roads.some((q) => q !== r && q.pts.some((p2, j) => j && segDist(q.pts[j - 1], p2, x, z) < RS + 6))) continue;   // keep junctions clear
       if (blocked(x, z, 2.2)) continue;
-      const yaw = Math.atan2(ux, uz) + (R() < 0.5 ? 0 : Math.PI) + (kerb ? (R() - 0.5) * 1.1 : (R() - 0.5) * 0.3);
-      put('car', x, z, { ry: yaw, v: Math.floor(R() * CARS.length) + (R() < 0.3 ? 100 : 0) });   // v ≥ 100: burned-out shell
+      const yaw = Math.atan2(ux, uz) + (R() < 0.5 ? 0 : Math.PI) + (kerb ? (R() - 0.5) * 1.1 : (R() - 0.5) * (bay ? 0.04 : 0.3));
+      put('car', x, z, { ry: yaw, v: Math.floor(R() * CARS.length) + (R() < (bay ? 0.12 : 0.3) ? 100 : 0) });   // v ≥ 100: burned-out shell
+      if (bay) bays.push({ x: Math.round(x * 100) / 100, z: Math.round(z * 100) / 100, ry: Math.round(Math.atan2(ux, uz) * 1000) / 1000 });
     }
   }
   // 2. the open ground inside the city: sample a 3 m grid; the further from buildings and roads, the denser and wilder
@@ -298,11 +303,23 @@ function planScatter(plan, cx, cz, ST, R) {
     const q = R(), wild = Math.min(1, p.room / 14), edge = !inCity(p.x, p.z, 0);
     if (p.rd < RS + 1.6) { if (q < 0.5) put('weed', p.x, p.z, { s: 0.6 + R() * 0.6 }); continue; }               // kerb-crack weeds
     if (p.bd < 1.4) { if (q < 0.35) put(R() < 0.6 ? 'weed' : 'rubble', p.x, p.z, { s: 0.7 + R() * 0.6 }); continue; }   // around foundations
-    if (q < 0.04 + 0.12 * wild && p.room > 3) put(R() < 0.22 ? 'deadtree' : 'tree', p.x, p.z, { s: 0.75 + R() * 0.6, t: R() < 0.15 ? 0.12 + R() * 0.25 : 0 });
+    if (q < 0.04 + 0.12 * wild && p.room > 3) { const dead = R() < 0.22; put(dead ? 'deadtree' : 'tree', p.x, p.z, { s: 0.85 + R() * 0.35, t: dead && R() < 0.3 ? 0.04 + R() * 0.06 : 0, h: 0.85 + R() * 0.35, v: Math.floor(R() * 3) }); }   // v2.9.7: upright, sized like real trees, three shapes
     else if (q < 0.16 + 0.16 * wild) put('bush', p.x, p.z, { s: 0.6 + R() * 0.9 });
     else if (q < 0.58 || edge) put('grass', p.x, p.z, { s: 0.7 + R() * 0.8 });
-    else if (q < 0.66 && p.room > 2) put(['barrel', 'tire', 'crate', 'trash', 'trash', 'cart', 'luggage', 'tire'][Math.floor(R() * 8)], p.x, p.z, { s: 0.85 + R() * 0.3, t: R() < 0.3 ? 1.57 : 0 });
+    else if (q < 0.62 && p.room > 2 && p.bd < 9) { const k = ['barrel', 'tire', 'crate', 'trash', 'trash', 'cart', 'luggage', 'tire'][Math.floor(R() * 8)]; put(k, p.x, p.z, { s: 0.85 + R() * 0.3, t: TIPS.has(k) && R() < 0.3 ? 1.57 : 0 }); }   // v2.9.7: clutter only by the buildings, half as much
   }
+  // v2.9.7: a 14 × 11 m lot facing its nearest street, 2–4 cars in 2.8 m stalls (one may be burned out)
+  const lotAt = (p) => {
+    let best = null; for (const r of streets) for (let i = 1; i < r.pts.length; i++) { const a = r.pts[i - 1], b = r.pts[i], d = segDist(a, b, p.x, p.z); if (!best || d < best.d) best = { d, a, b }; }
+    if (!best) return false;
+    const ux = best.b[0] - best.a[0], uz = best.b[1] - best.a[1], L = Math.hypot(ux, uz) || 1, ry = Math.atan2(ux / L, uz / L);
+    const cs = Math.cos(ry), sn = Math.sin(ry), at = (u, w) => [p.x + sn * u + cs * w, p.z + cs * u - sn * w];   // u along the street, w across
+    for (const [u, w] of [[-7, -5.5], [7, -5.5], [-7, 5.5], [7, 5.5], [0, 0]]) { const [x, z] = at(u, w); if (blocked(x, z, 0.8) || !offRoad(x, z, 0.5) || plan.doorPaths.some(([a, b]) => segDist(a, b, x, z) < 3.4)) return false; }
+    lots.push({ x: Math.round(p.x * 100) / 100, z: Math.round(p.z * 100) / 100, ry: Math.round(ry * 1000) / 1000, w: 14, d: 11 });
+    const n = 2 + Math.floor(R() * 3), stalls = [-4.2, -1.4, 1.4, 4.2].sort(() => R() - 0.5).slice(0, n);
+    for (const u of stalls) { const [x, z] = at(u, -2.2 + (R() < 0.5 ? 0 : 4.4)); put('car', x, z, { ry: ry + Math.PI / 2 + (R() < 0.5 ? 0 : Math.PI) + (R() - 0.5) * 0.06, v: Math.floor(R() * CARS.length) + (R() < 0.15 ? 100 : 0) }); }
+    return true;
+  };
   // 3. the biggest gaps: a fallen tree, a cluster of dumped cars or a camp (bedrolls, a tarp, a cooler, a fire pit)
   const big = open.filter((p) => p.room > 9).sort((a, b) => b.room - a.room);
   const used = [];
@@ -310,22 +327,27 @@ function planScatter(plan, cx, cz, ST, R) {
     if (used.some((u) => Math.hypot(u.x - p.x, u.z - p.z) < 26) || used.length >= 14) continue;
     used.push(p); const pick = used.length % 3;
     if (pick === 0) { put('campfire', p.x, p.z); for (let i = 0; i < 3; i++) { const a = R() * 6.28, d = 2.2 + R() * 1.2; put(['bedroll', 'bedroll', 'cooler'][i], p.x + Math.cos(a) * d, p.z + Math.sin(a) * d, { ry: a }); } put('tarp', p.x + 3.5, p.z + 1, { ry: R() * 6.28 }); }
+    else if (pick === 1 && lotAt(p)) { /* v2.9.7: a small parking lot, its cars nose-in to the stalls */ }
     else if (pick === 1) { for (let i = 0; i < 2 + Math.floor(R() * 2); i++) { const a = R() * 6.28, d = 3 + R() * 4; const x = p.x + Math.cos(a) * d, z = p.z + Math.sin(a) * d; if (!blocked(x, z, 2.4) && offRoad(x, z, 2.4)) put('car', x, z, { v: Math.floor(R() * CARS.length) + (R() < 0.5 ? 100 : 0) }); } }
     else put('fallen', p.x, p.z, { s: 0.9 + R() * 0.4 });
   }
   // 4. street life: barricades and furniture on lawns, luggage and carts on the sidewalks, a few blood stains on the road
   for (const r of streets) for (let i = 1; i < r.pts.length; i++) {
     const [ax, az] = r.pts[i - 1], [bx, bz] = r.pts[i], L = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / L, uz = (bz - az) / L;
-    for (let t = 8; t < L - 8; t += 6 + R() * 10) {
+    for (let t = 8; t < L - 8; t += 9 + R() * 14) {   // v2.9.7: sparser (was 6–16 m)
       const side = R() < 0.5 ? -1 : 1, q = R();
       if (q < 0.10) { const off = (R() - 0.5) * 2 * (RH - 0.8); put('blood', ax + ux * t - uz * off, az + uz * t + ux * off, { s: 0.8 + R() * 1.2 }); continue; }
       const off = RS + 1.0 + R() * 2.5, x = ax + ux * t - uz * off * side, z = az + uz * t + ux * off * side;
       if (blocked(x, z, 0.8) || roadD(x, z) < RS + 0.6) continue;
-      put(q < 0.25 ? 'barricade' : q < 0.4 ? 'luggage' : q < 0.5 ? 'cart' : q < 0.6 ? 'sofa' : q < 0.7 ? 'chair' : q < 0.8 ? 'dumpster' : 'trash', x, z, { ry: Math.atan2(ux, uz) + (R() - 0.5) * 1.2, t: R() < 0.25 ? 1.2 : 0 });
+      const k = q < 0.25 ? 'barricade' : q < 0.4 ? 'luggage' : q < 0.5 ? 'cart' : q < 0.6 ? 'sofa' : q < 0.7 ? 'chair' : q < 0.8 ? 'dumpster' : 'trash';
+      put(k, x, z, { ry: Math.atan2(ux, uz) + (R() - 0.5) * 1.2, t: TIPS.has(k) && R() < 0.25 ? 1.57 : 0 });   // v2.9.7: only small things lie on their side
     }
   }
-  return out.filter((o) => o.k === 'grass' || o.k === 'weed' || o.k === 'blood' || !atDoor(o.x, o.z));
+  const keep = out.filter((o) => o.k === 'grass' || o.k === 'weed' || o.k === 'blood' || !atDoor(o.x, o.z));
+  keep.bays = bays; keep.lots = lots;   // v2.9.7 (array props – the scatter list itself stays the same shape)
+  return keep;
 }
+const TIPS = new Set(['barrel', 'crate', 'cart', 'chair', 'trash', 'luggage']);   // v2.9.7: what may lie on its side
 function segDist(a, b, x, z) { const dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / L2)); return Math.hypot(x - a[0] - dx * t, z - a[1] - dz * t); }
 
 /** where on the plant's front its gate (the shutter / main door) is: Dead Harvest door spec, or the front centre */

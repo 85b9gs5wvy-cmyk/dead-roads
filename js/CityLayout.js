@@ -53,7 +53,7 @@ export function route9PoleSpots() {
   const tangent = (z) => { const d = highwayX(z + 0.5) - highwayX(z - 0.5), l = Math.hypot(d, 1); return [d / l, 1 / l]; };
   for (let z = H.z0 + 14, i = 0; z < H.z1 - 10; z += 38, i++) {
     const [tx, tz] = tangent(z), o = H.half + H.shoulder + 2.6;
-    out.push({ i, x: highwayX(z) + tz * o, z: z - tx * o, ry: Math.atan2(tx, tz) + Math.PI / 2 });
+    out.push({ i, x: highwayX(z) + tz * o, z: z - tx * o, ry: Math.atan2(tx, tz) });   // v2.9.7: crossarm square to the road (it ran along it – the three wires lay on top of each other)
   }
   return out;
 }

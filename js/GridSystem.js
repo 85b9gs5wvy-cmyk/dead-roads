@@ -168,7 +168,8 @@ export class GridSystem {
     if (U) for (const it of U.items.values()) {
       if (it.use !== 'switch' || this._known.has(it.id) || !it.obj.parent) continue;
       const p = it.obj.getWorldPosition(new THREE.Vector3());
-      G.addBuilding(it.id, { D: WORLD ? WORLD.feedD(p.x, p.z) : Math.hypot(p.x - SUBSTATION.x, p.z - SUBSTATION.z) * ROUTE });   // v2.7: along the generated line this._known.add(it.id); this._pos ??= {}; this._pos[it.id] = p;
+      G.addBuilding(it.id, { D: WORLD ? WORLD.feedD(p.x, p.z) : Math.hypot(p.x - SUBSTATION.x, p.z - SUBSTATION.z) * ROUTE });   // v2.7: along the generated line
+      this._known.add(it.id); this._pos ??= {}; this._pos[it.id] = p;   // v2.9.7: these were stuck inside the comment above – the nearby “breaker tripped” toast never fired
     }
     for (const b of G.buildings()) { const s = U?.st(b.id); if (!s) continue; if (b.brk !== !!s.sw) G.setBreaker(b.id, !!s.sw); G.setGen(b.id, !!s.gen); }
   }

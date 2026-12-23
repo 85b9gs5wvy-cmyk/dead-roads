@@ -61,12 +61,13 @@ import { claimableBases, enforceHearts, MIN_CLAIMED } from './SafeZones.js';   /
 import { GridVisuals } from './GridVisuals.js';
 import { PorchLights, porchLocal } from './PorchLights.js';   // v2.8
 import { OutpostDuty } from './OutpostDuty.js';   // v2.9.3
-import { RiskSystem, runOdds } from './RiskSystem.js';   // v2.9.5
-import { skillMods, serializeCM, restoreCM, moraleDawn, moraleBand, communityLimit, SKILLS, QUIRKS, XP_NEED, nextPerson, preview, offeredFrom, JOBS, jobBlocked, autoAssign, dawnEvents } from './Survivors.js';   // v2.9 Phase B1 · v2.9.1 B2
+import { RiskSystem, runOdds, runLoot } from './RiskSystem.js';   // v2.9.5
+import { skillMods, serializeCM, restoreCM, moraleDawn, moraleBand, communityLimit, SKILLS, QUIRKS, XP_NEED, nextPerson, preview, offeredFrom, JOBS, jobBlocked, autoAssign, dawnEvents, shortName } from './Survivors.js';   // v2.9 Phase B1 · v2.9.1 B2
 import { GEN_VERSION } from './WorldSeed.js';
 import { HERO_SITES, heroRects, WORLD, heroToWorld } from './HeroSites.js';   // v2.7: WORLD = the Random world plan (null in Classic)                   // v2.5f Step 4: Dead Harvest hero plots
 import { HeroPlotSystem } from './HeroPlots.js';
-import { CityScatter } from './CityScatter.js';   // v2.7.2: the new city's collapsed-city layer (Random worlds only)
+import { CityScatter } from './CityScatter.js';
+import { StreetLamps } from './StreetLamps.js';   // v2.9.7: the new city's street lamps (Random worlds only)   // v2.7.2: the new city's collapsed-city layer (Random worlds only)
 import { FactionSystem } from './FactionSystem.js';                        // v2.5g Step 5: Black Pine factions, nemeses, traitor camps
 import { CAMPS, campRects } from './FactionSites.js';                      // v2.5g
 import { RosterSystem } from './VehicleRoster.js';                         // v2.6 Step 6: more of the existing cars, out in the county
@@ -420,7 +421,7 @@ let fort = null, bosses = null;   // v1.6
 let perimeter = null;            // v2.5c Step 2
 let streamer = null;              // v1.7: landmark GPU streaming
 let contracts = null;   // v2.4
-let country = null, outer = null, quests = null, roads = null, towns = null, far = null, pois = null, districts = null, cityScatter = null;   // v2.7.2 cityScatter
+let country = null, outer = null, quests = null, roads = null, towns = null, far = null, pois = null, districts = null, cityScatter = null, cityLamps = null;   // v2.9.7 cityLamps   // v2.7.2 cityScatter
 let farmYards = null;   // v2.5
 let grassField = null;  // v2.5c
 let gridVis = null;     // v2.5e
@@ -428,7 +429,10 @@ let heroes = null, sideQuests = null;   // v2.5f
 let duty = null;   // v2.9.3 (B4): survivors stationed at outposts
 let genRoomHome = null;
 let risk = null;   // v2.9.5 (B6): injuries, infection, runs, heat
-const moraleFlags = { crisis: false, thriving: false };   // v2.9.6: one crisis / good-spell broadcast until morale moves away again   // v2.9.4: the home building whose generator the Generator Room runs
+const moraleFlags = { crisis: false, thriving: false };
+// v2.9.7: the Community menu's Log tab – radio lines and dawn reports from this session, newest first (not saved)
+const eventLog = [];
+function logEvent(text) { if (!text) return; eventLog.unshift({ day: dayNight?.day ?? 1, text: String(text).replace(/<[^>]+>/g, '') }); if (eventLog.length > 40) eventLog.length = 40; }   // v2.9.6: one crisis / good-spell broadcast until morale moves away again   // v2.9.4: the home building whose generator the Generator Room runs
 let factions = null;                    // v2.5g
 let roster = null, worldEvents = null, makeVehicle = null;   // v2.6
 let gridSys = null;     // v2.5b   // v2.1: far terrain + countryside POIs
@@ -621,7 +625,7 @@ async function placeModels() {
   for (const L of CITY.districtLots()) { const c = CITY.lotCorners(L); exclusions.push({ x0: Math.min(...c.map((q) => q[0])) - 0.3, x1: Math.max(...c.map((q) => q[0])) + 0.3, z0: Math.min(...c.map((q) => q[1])) - 0.3, z1: Math.max(...c.map((q) => q[1])) + 0.3 }); }
   setStatus('Laying out the open world…', 0.89);
   pois = await new POIs({ scene, loader: models, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m) }).build();   // v2.1
-  if (WORLD) { setStatus('Wrecking the new city…', 0.891); cityScatter = await new CityScatter({ scene, loader: models, heightAt: groundHeight, controller, quality: Q, plan: WORLD }).build(); }   // v2.7.2
+  if (WORLD) { setStatus('Wrecking the new city…', 0.891); cityScatter = await new CityScatter({ scene, loader: models, heightAt: groundHeight, controller, quality: Q, plan: WORLD }).build(); cityLamps = new StreetLamps({ scene, heightAt: groundHeight, poles: WORLD.poles, env }).build(); }   // v2.7.2 · v2.9.7 lamps
   farmYards = new FarmYards({ scene, loader: models, heightAt: groundHeight, addCollider: (m, tag) => controller.addColliders(m, tag), shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();   // v2.5: paddocks, hay yards, gardens, the mill's grain yard
   far = new FarTerrain({ scene, material: env.groundMat, controller, quality: Q, shadows: Q.shadow >= 2048 && !IS_MOBILE });
   country = await new Countryside({ scene, env, quality: Q, heightAt: groundHeight, townY: townY(), addCollider: (m) => controller.addColliders(m), loader: models, shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();
@@ -765,6 +769,7 @@ async function boot() {
     }
     const hp = homePoi(); if (hp) { hp.x = base.center.x; hp.z = base.center.z; hp.name = base.homeName; }
     map?.invalidate?.();
+    pointFollowersHome(id);   // v2.9.7: guard posts and job stations move with the community
   };
   for (const [k, n] of [['food', 4], ['meds', 1], ['materials', 4]]) game.addResource(k, n);
   hud.setSurvivor(community.active);
@@ -808,14 +813,14 @@ async function boot() {
       const sum = R.reduce((a, r) => a + r.n, 0); if (sum) lines.push(`Morale ${sum > 0 ? '+' : ''}${sum} — ${R.map((r) => r.why).join(', ')}`);
       if (quests.morale < 20 && Math.random() < 0.3) {
         const s = community.markLeft(e.detail);
-        if (s) { lines.push(`${s.name} packed up and left in the night`); quests.adjustMorale(-5, `${s.name} left`); radio?.broadcast?.('Community', `“${s.name.split(' ')[0]}'s bunk is empty. Took a bag and went before dawn.”`, 7); }
+        if (s) { lines.push(`${s.name} packed up and left in the night`); quests.adjustMorale(-5, `${s.name} left`); radio?.broadcast?.('Community', `“${shortName(s.name)}'s bunk is empty. Took a bag and went before dawn.”`, 7); }
       }
     }
     { const ql = quests?.onNewDay(); if (ql) lines.push(ql); }   // v1.8 morale
     // v2.9.6 (B7): the night's community events – an argument, a morale crisis, a good spell (each at most once a day)
     if (quests) for (const ev of dawnEvents(community.living, quests.morale, moraleFlags)) {
       if (ev.kind === 'argument') {
-        const A = ev.a.name.split(' ')[0], Bn = ev.b.name.split(' ')[0];
+        const A = shortName(ev.a.name), Bn = shortName(ev.b.name);
         quests.adjustMorale(-3, `${A} and ${Bn} argued`); ev.a.fatigue = Math.min(60, (ev.a.fatigue ?? 0) + 5); ev.b.fatigue = Math.min(60, (ev.b.fatigue ?? 0) + 5);
         lines.push(`${A} and ${Bn} were at each other's throats last night`);
         radio?.broadcast?.('Community', `“${A} started on ${Bn} again. Nobody slept much.”`, 6);
@@ -824,6 +829,7 @@ async function boot() {
     }
     if (quests && quests.morale >= 25) moraleFlags.crisis = false;   // can warn again after a recovery
     if (quests && quests.morale < 70) moraleFlags.thriving = false;
+    for (const l of [...lines].reverse()) logEvent(l);   // v2.9.7: Log tab
     hud.banner(`Day ${e.detail}`, lines);
   });
   dayNight.addEventListener('phase', (e) => {
@@ -1182,7 +1188,7 @@ async function boot() {
   cheats = new CheatMenu({
     game, controller, touch: TOUCH,
     actions: {
-      time: (n) => { dayNight.hour = { day: 12, dusk: 19.4, night: 23 }[n]; dayNight.skip(0); env.refreshStreetlights?.(camera); reflections?.update(0, { sky, dayNight, weather, force: true }); hud.toast(`Time → ${dayNight.clock}`); },
+      time: (n) => { dayNight.hour = { day: 12, dusk: 19.4, night: 23 }[n]; dayNight.skip(0); env.refreshStreetlights?.(camera); cityLamps?.update(0, true); reflections?.update(0, { sky, dayNight, weather, force: true }); hud.toast(`Time → ${dayNight.clock}`); },
       weather: (n) => { weather.set(n, true); hud.toast(`Weather → ${weather.label}`); },
       addAll: () => { for (const k of Object.keys(game.resources)) game.addResource(k, 10); },
       // v2.9.6: Phase B test tools (Cheat menu → Community tests)
@@ -1192,7 +1198,7 @@ async function boot() {
       bSkip: () => { dayNight.skip(6); hud.toast('Time → +6 h (builds, runs, infection clocks move on)'); },
       bRaid: () => { const r = duty?.testRaid(); hud.toast(r ?? 'No staffed outpost to raid — station someone first'); },
       bSample: () => { risk?.onHeartDestroyed(); },
-      bFinish: () => { if (base.build) { base.build.done = base.build.need; base.tickWork(); } else hud.toast('Nothing is being built'); },
+      bFinish: () => { if (base.build) base._finishBuild(); else hud.toast('Nothing is being built'); },   // v2.9.7: done at once, even with the menu open (the game clock is paused)
       refuel: () => { if (vehicle) { for (const v of vehicle.list ?? [vehicle]) v.fuel = 100; hud.toast('Every vehicle refuelled'); } },
       killNearby: () => hud.toast(`Killed ${zombies.killNearby(controller.position, 40)} zombies`),
       siege: () => { if (!siege.warn('noise')) hud.toast('A siege is already under way'); },
@@ -1207,7 +1213,7 @@ async function boot() {
       teleport: teleportTo,
       // v2.2 test kit
       add500: () => { for (const k of ['materials', 'fuel', 'ammo', 'meds']) game.addResource(k, 500); hud.toast('+500 Materials · Fuel · Ammo · Meds'); },
-      dayNight: () => { const night = dayNight.hour >= 19.5 || dayNight.hour < 5.5; dayNight.hour = night ? 12 : 23; dayNight.skip(0); env.refreshStreetlights?.(camera); reflections?.update(0, { sky, dayNight, weather, force: true }); hud.toast(night ? 'Time → day' : 'Time → night'); },
+      dayNight: () => { const night = dayNight.hour >= 19.5 || dayNight.hour < 5.5; dayNight.hour = night ? 12 : 23; dayNight.skip(0); env.refreshStreetlights?.(camera); cityLamps?.update(0, true); reflections?.update(0, { sky, dayNight, weather, force: true }); hud.toast(night ? 'Time → day' : 'Time → night'); },
       spawnVehicle: (kind) => spawnVehicle(kind),
       clearVehicles: () => { const n = spawnedVehicles.length; while (spawnedVehicles.length) removeSpawned(spawnedVehicles[0]); hud.toast(n ? `Removed ${n} spawned vehicle${n === 1 ? '' : 's'}` : 'No spawned vehicles'); },
       unlockArsenal: () => { const n = weapon.unlockAll(); game.addResource('ammo', 600); hud.toast(n ? `All 29 weapons unlocked (+600 Ammo) — 4 / Q to cycle` : 'You already have every weapon'); saves?.saveNow('arsenal'); },   // v2.1
@@ -1227,7 +1233,7 @@ async function boot() {
 
   // ---- Phase 6 ----------------------------------------------------------------------
   setStatus('Loading world… your people', 0.993);
-  followers = new FollowerSystem({ scene, loader: models, community, zombies, controller, camera, game, hud, audio, particles, base, vehicle, house, dayNight });
+  followers = new FollowerSystem({ scene, loader: models, community, zombies, controller, camera, game, hud, audio, particles, base, vehicle, house, dayNight, heightAt: groundHeight });   // v2.9.7 heightAt (stations at a moved home)
   scavenge.altCarrier = followers.carrier;
   followers.tower = fort;   // v1.6: watchtower post
   if (elevators) elevators.followers = followers;
@@ -1274,6 +1280,7 @@ async function boot() {
     onOpen: () => { overlayOpen(tradeSt); hud.prompt(null); }, onClose: () => overlayClose(tradeSt),
   });
   map.radio = radio;
+  { const bc = radio.broadcast.bind(radio); radio.broadcast = (who, text, sec) => { logEvent(`${who}: ${text}`); return bc(who, text, sec); }; }   // v2.9.7: radio lines go in the Log tab
   // ---- v1.8: survivor personal quests + morale --------------------------------------------
   quests = new QuestSystem({ scene, loader: models, zombies, scavenge, community, game, base, hud, audio, map, controller, heightAt: groundHeight,
     addColliders: (o, tag) => controller.addColliders(o, tag), removeColliders: (tag) => controller.removeColliders(tag) });
@@ -1359,6 +1366,14 @@ async function boot() {
     for (const L of CITY.OUTER_LANDMARKS) anchors[L.id] = { x: L.x, z: L.z, ry: L.ry, name: L.name };
     anchors.outpost = { x: OUTPOST.x, z: OUTPOST.z, ry: OUTPOST.ry, name: 'Route 9 Garage' };
     anchors.gas = { x: GAS.x, z: GAS.z, ry: GAS.ry, name: 'the Gas Station' };
+    // v2.9.7: a Random world cleared the old downtown – contacts and jobs that lived there move to the new city's
+    // matching building (Sgt. Boone never spawned; Gas Station jobs pointed at an empty lot). Anchor = the front edge.
+    if (WORLD) {
+      const front = (id) => { const S = HERO_SITES[id]; if (!S?.rect) return null; const w = heroToWorld(S, 0, S.rect.z1 + 0.5); return { x: w.x, z: w.z, ry: S.ry, name: S.name }; };
+      for (const [old, now] of [['precinct', 'police'], ['pharmacy', 'hospital'], ['aptA', 'apartments']]) if (!anchors[old]) { const a = front(now); if (a) anchors[old] = a; }
+      const C = WORLD.city ?? { x: 0, z: 0 }, gas = CITY.OUTER_LANDMARKS.filter((l) => l.kind === 'gas').sort((a, b) => Math.hypot(a.x - C.x, a.z - C.z) - Math.hypot(b.x - C.x, b.z - C.z))[0];
+      if (gas && CITY.inOldDowntown(GAS.x, GAS.z, 2)) anchors.gas = { x: gas.x, z: gas.z, ry: gas.ry, name: gas.name };
+    }
     const conSt = {};
     contracts = new ContractSystem({ scene, loader: models, zombies, scavenge, community, game, base, hud, audio, map, controller, camera, weapon, interior,
       hearts, bosses, quests, outposts: [outpost, ...ruralOutposts].filter(Boolean), anchors, heightAt: groundHeight, touch: TOUCH,
@@ -1379,7 +1394,7 @@ async function boot() {
         else if (z.killKind === 'bullet' || z.killKind === 'buckshot') community.gainXP(community.active, 's', 1);
       }; }
     { const s1 = scavenge.onSearched; scavenge.onSearched = (c) => { s1?.(c); community.gainXP(community.active, 'w', 1); }; }
-    community.addEventListener('skillup', (e) => { const { s, name, stars } = e.detail; hud.toast(`${s.name.split(' ')[0]} · ${name} ${'★'.repeat(stars)}${'☆'.repeat(Math.max(0, 7 - stars))}`); saves?.saveNow('skill'); });
+    community.addEventListener('skillup', (e) => { const { s, name, stars } = e.detail; hud.toast(`${shortName(s.name)} · ${name} ${'★'.repeat(stars)}${'☆'.repeat(Math.max(0, 7 - stars))}`); saves?.saveNow('skill'); });
     community.addEventListener('kia', (e) => quests?.adjustMorale(-15, `${e.detail.name} died`));
     community.addEventListener('recruited', (e) => quests?.adjustMorale(5, `${e.detail.name} joined`));
     followers.aimOf = (sid) => community.aimOf(community.survivors.find((q) => q.id === sid));
@@ -1525,6 +1540,7 @@ async function boot() {
     if (!saves.apply(SaveSystem.load())) hud.toast('Save could not be restored — starting fresh');
     else {
       duty?.reconcile();   // v2.9.3: who is stationed where (outposts[i].a) → their jobs
+      pointFollowersHome();   // v2.9.7: a save made at another home – posts and stations there, not at the safehouse
       zombies.resetAll(); hud.toast(`Welcome back, ${community.active.name}. Day ${dayNight.day}.`);
       if (saves.relocated) setTimeout(() => hud.banner('The map has changed', ['You wake at your home base.', 'Your community, supplies and progress are all intact.']), 1500);
       else if (saves.genMoved) setTimeout(() => hud.toast('The city has changed since this save — you wake at your front door.'), 1500);   // v2.9: one line, no pop-up
@@ -1570,7 +1586,7 @@ async function boot() {
 
 ui.overlay.addEventListener('click', () => { audio.start(); controller.requestLock(); });
 controller.onLockChange = (locked) => {
-  let modal = hud?.menuOpen || kiaOpen || cheats?.isOpen || map?.isOpen || radio?.isTrading || contracts?.isOpen || hearts?.isVictoryOpen || settings?.isOpen;
+  let modal = hud?.menuOpen || hud?.recruitOpen || kiaOpen || cheats?.isOpen || map?.isOpen || radio?.isTrading || contracts?.isOpen || hearts?.isVictoryOpen || settings?.isOpen;
   if (!locked && !modal && !TOUCH && settings?.open()) modal = true;
   ui.overlay.classList.toggle('hidden', locked || modal);
   ui.hud.classList.toggle('dim', !locked);
@@ -1642,7 +1658,7 @@ function offerRecruit(person, source, done) {
   overlayOpen(recruitSt); hud.prompt(null);
   hud.showRecruitCard({ person, trait: TRAITS[person.trait], quirk: QUIRKS[P.quirk], k: P.k, skills: SKILLS, beds: community.beds(), living: community.living.length, limit: community.limit(), source, food: game.resources.food ?? 0 }, (choice) => {
     hud.hideRecruitCard(); overlayClose(recruitSt);
-    const first = person.name.split(' ')[0];
+    const first = shortName(person.name);
     if (choice === 'recruit') {
       const s = community.addSurvivor(person);
       if (s) { hud.banner(`${person.name} joined`, [`${person.trait} · ${QUIRKS[s.quirk]?.name ?? ''} · ${person.bio}`, `${first} heads home — find them on guard there, or in the Tab menu`]); audio.upgrade?.(); }
@@ -1682,7 +1698,8 @@ function menuModel() {
     community: { beds: community.beds(), living: community.living.length, limit: community.limit(), cap: community.playerCap, ceiling: MAX_COMMUNITY, skills: SKILLS, quirks: QUIRKS, xpNeed: XP_NEED,
       band: moraleBand(quests?.morale ?? 50), jobs: JOBS, jobWhy: (j) => jobBlocked(j, jobCtx()) },   // v2.9.2: the job picker
     outposts: duty?.menuModel() ?? null,   // v2.9.3
-    risk: risk ? { can: (s, w) => risk.canTreat(s, w), canSend: (s) => risk.canSend(s), odds: (s, g) => runOdds(s, g), gearOk: risk.gearOk(), now: dayNight.day * 24 + dayNight.hour,
+    events: eventLog,   // v2.9.7: Log tab
+    risk: risk ? { can: (s, w) => risk.canTreat(s, w), canSend: (s) => risk.canSend(s), odds: (s, g) => runOdds(s, g), loot: (s, f) => [runLoot(s, f, 0), runLoot(s, f, 0.99)], gearOk: risk.gearOk(), now: dayNight.day * 24 + dayNight.hour,
       brew: risk.canBrew(), samples: game.inventory.samples ?? 0, cures: game.inventory.cure ?? 0, pendingRun: menuRun } : null,   // v2.9.5
     home: { name: base.homeName, options: Object.entries(HOME_BASES).filter(([id]) => base.sites[id]).map(([id, B]) => ({ id, ...B, current: id === base.homeId, ...base.canRelocate(id) })) },
   };
@@ -1724,7 +1741,7 @@ function openMenu() {
     onLeave: (i) => {   // v2.9.1: two taps – ask, then confirm
       if (menuLeaving !== i) { menuLeaving = i; hud.showBaseMenu(menuModel(), handlers); return; }
       menuLeaving = null; const s = community.survivors[i], take = community.dismiss(s, dayNight.day);
-      if (take) { quests?.adjustMorale(-3, `asked ${s.name.split(' ')[0]} to leave`); hud.toast(`${s.name} packs a bag and leaves${take.food || take.meds ? ` (took ${take.food} Food, ${take.meds} Meds)` : ''}`); }
+      if (take) { quests?.adjustMorale(-3, `asked ${shortName(s.name)} to leave`); hud.toast(`${s.name} packs a bag and leaves${take.food || take.meds ? ` (took ${take.food} Food, ${take.meds} Meds)` : ''}`); }
       hud.showBaseMenu(menuModel(), handlers);
     },
     onJob: (i, j) => { community.setJob(community.survivors[i], j); hud.showBaseMenu(menuModel(), handlers); },   // v2.9.2
@@ -1733,7 +1750,7 @@ function openMenu() {
     onStation: (oi, si) => { const r = duty.assign(community.survivors[si], oi); hud.toast(r.ok ? `${community.survivors[si].name} heads out to ${duty.list()[oi].name}` : r.why); hud.showBaseMenu(menuModel(), handlers); },   // v2.9.3
     onUnstation: (si) => { const s = community.survivors[si]; if (duty.recall(s)) hud.toast(`${s.name} comes home`); hud.showBaseMenu(menuModel(), handlers); },
     onRecallOutposts: () => { const n = duty.recallAll(); hud.toast(n ? `${n} coming home from the outposts` : 'Nobody is out at an outpost'); hud.showBaseMenu(menuModel(), handlers); },
-    onTreat: (i, what) => { const s = community.survivors[i], r = risk.treat(s, what); hud.toast(r.ok ? `${s.name.split(' ')[0]}: ${what === 'injury' ? 'injury treated' : 'infection cured'}` : r.why); hud.showBaseMenu(menuModel(), handlers); },   // v2.9.5
+    onTreat: (i, what) => { const s = community.survivors[i], r = risk.treat(s, what); hud.toast(r.ok ? `${shortName(s.name)}: ${what === 'injury' ? 'injury treated' : 'infection cured'}` : r.why); hud.showBaseMenu(menuModel(), handlers); },   // v2.9.5
     onBrew: () => { const r = risk.brew(); hud.toast(r.ok ? 'Plague Cure brewed' : r.why); hud.showBaseMenu(menuModel(), handlers); },
     onRun: (i, act, v) => {   // 'open' → the card · 'focus' / 'gear' → change it · 'go' → send · 'cancel'
       if (act === 'open') menuRun = { idx: i, focus: 'food', gear: risk.gearOk() };
@@ -1783,14 +1800,22 @@ function onSurvivorDied() {
 /** v2.9.5 (B6): someone turned. You → control passes to your follower (where you stand), else someone at home; nobody left →
  *  the existing death / game-over screen. Anyone else → a zombie where they are and they are gone for good. */
 function onTurned(s) {
-  const first = s.name.split(' ')[0];
+  const first = shortName(s.name);
   if (s === community.active) {
     const p = controller.position.clone(), fIdx = community.survivors.findIndex((q) => q.status === 'follower'), hIdx = community.survivors.findIndex((q) => q.status === 'base' && q !== s && q.job !== 'run');
-    if (fIdx < 0 && hIdx < 0) { onSurvivorDied(); return; }
+    // v2.9.7: nobody at home or following – someone out at an outpost or on a run comes home and takes over
+    let oIdx = -1;
+    if (fIdx < 0 && hIdx < 0) {
+      oIdx = community.survivors.findIndex((q) => q !== s && q.status === 'base' && (q.job === 'outpost' || q.job === 'run'));
+      if (oIdx < 0) { onSurvivorDied(); return; }
+      const q = community.survivors[oIdx];
+      if (q.job === 'outpost') duty?.recall(q); else { q.job = q.run?.prev && q.run.prev !== 'run' ? q.run.prev : 'guard'; q.run = undefined; }
+    }
+    const takeIdx = fIdx >= 0 ? fIdx : hIdx >= 0 ? hIdx : oIdx;
     community.markKIA(dayNight.day);
-    hud.banner(`${s.name} turned`, ['The infection took them.', `${community.survivors[fIdx >= 0 ? fIdx : hIdx].name} takes over${fIdx >= 0 ? '' : ' at home'}`]);
+    hud.banner(`${s.name} turned`, ['The infection took them.', `${community.survivors[takeIdx].name} takes over${fIdx >= 0 ? '' : oIdx >= 0 ? ' — back home early' : ' at home'}`]);
     if (fIdx >= 0) { community.survivors[fIdx].status = 'base'; game.reset(); community.switchTo(fIdx, { force: true }); zombies.addSpecial?.('walker', p); }
-    else continueAs(hIdx);
+    else continueAs(takeIdx);
     saves?.saveNow('turned');
     return;
   }
@@ -1800,6 +1825,17 @@ function onTurned(s) {
   zombies.addSpecial?.('walker', at.add(new THREE.Vector3(1.5, 0, 1.5)));
   hud.toast(`${first} turned — put them down`, true);
   duty?.sync(); saves?.saveNow('turned');
+}
+
+/** v2.9.7: tell FollowerSystem where home is now – the safehouse keeps its hand-placed posts, any other home gets a ring
+ *  sized to its building (the streamed interior's root, else the base radius) */
+function pointFollowersHome(id = base.homeId) {
+  if (!followers) return;
+  if (id === 'safehouse') { followers.setHome(null); return; }
+  const bid = HOME_BASES[id]?.building ?? id, b = interior.buildings.find((q) => q.id === bid)?.root;
+  let r = Math.min(20, Math.max(6, (base.radius ?? 16) * 0.45)), ry = 0;
+  if (b) { const sz = new THREE.Box3().setFromObject(b).getSize(new THREE.Vector3()); if (Number.isFinite(sz.x) && sz.x > 0) r = Math.min(24, Math.max(sz.x, sz.z) / 2); ry = b.rotation?.y ?? 0; }
+  followers.setHome({ center: base.center.clone(), ry, r });
 }
 
 /** v2.9.6: the cheat menu steps aside for the recruit card */
@@ -2017,7 +2053,7 @@ function loop() {
     if (utility) {
       const hb = HOME_BASES[base.homeId]?.building ?? base.homeId, us = utility.st(hb);
       if (genRoomHome && genRoomHome !== hb) { const o = utility.st(genRoomHome); if (o.room) { o.room = false; o.gen = false; } }
-      if (base.genRoomOn) { if (!us.room || !us.gen) { us.room = true; us.gen = true; utility.onChange?.(); } genRoomHome = hb; }
+      if (base.genRoomOn) { if (!us.room || !us.gen) { us.room = true; us.gen = true; us.sw = true; utility.onChange?.(); } genRoomHome = hb; }   // v2.9.7: the room also closes the knife switch – the house lights up by itself
       else if (us.room) { us.room = false; us.gen = false; utility.onChange?.(); genRoomHome = null; }
     }
     hearts?.update(dt, { paused });
@@ -2050,6 +2086,7 @@ function loop() {
   }
   models.update(dt);
   env.update(dt, t, camera);
+  cityLamps?.update(dt);   // v2.9.7
   cityProps?.update(dt, t);
   updateCulling(dt);
   // v2.5: camera velocity (smoothed; teleports / respawns ignored) – the streamers pre-warm what lies ahead of you

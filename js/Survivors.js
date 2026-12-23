@@ -14,6 +14,9 @@
 //   Save (`cm`, delta-only – absent until something differs from these defaults):
 //     { v: 1, cap?: n, s?: { <id>: { k: [c, w, f, s], x: [c, w, f, s], j?: job } }, o?: [names offered] }   (k = stars, x = progress, j = job at home)
 
+/** v2.9.7: a first name for buttons – “Dr. Ruth Okafor” → “Dr. Ruth”, never a bare “Dr.” */
+export function shortName(n = '') { const w = String(n).split(' '); return /\.$/.test(w[0]) && w[1] ? `${w[0]} ${w[1]}` : w[0]; }
+
 export const SKILLS = {
   c: { name: 'Cardio', desc: '+3 % max stamina and −3 % sprint drain per star' },
   w: { name: 'Wits', desc: '+6 % search speed per star' },

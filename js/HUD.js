@@ -2,6 +2,8 @@
 // health + stamina bars, noise meter, resource counter, interaction prompt with progress ring,
 // loot / warning toasts, damage vignette and a death screen.
 
+import { shortName } from './Survivors.js';   // v2.9.7
+
 const CSS = `
 #p2hud { position: fixed; inset: 0; pointer-events: none; z-index: 6; font-family: "Segoe UI", system-ui, sans-serif; color: #e9e1d2; }
 #p2hud.hidden { opacity: 0; }
@@ -45,6 +47,26 @@ const CSS = `
 .p2-dead.show { opacity: 1; pointer-events: auto; }
 .p2-dead h2 { margin: 0; font-size: 34px; letter-spacing: .35em; text-transform: uppercase; }
 .p2-dead p { margin: 0; color: rgba(233,225,210,.65); letter-spacing: .2em; font-size: 12px; text-transform: uppercase; }
+/* v2.9.7: tabbed Community menu – one column; the title, tab bar and footer stay put and only the open tab scrolls */
+.p3-panel.p9-tabbed, body.touch .p3-panel.p9-tabbed { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) auto; gap: 8px; overflow: hidden; width: min(760px, 100vw); box-sizing: border-box; }
+.p3-panel.p9-tabbed > .p9-pane { display: none; overflow-y: auto; overflow-x: hidden; min-height: 0; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding-right: 4px; }
+.p3-panel.p9-tabbed > .p9-pane.on { display: block; }
+.p9-tabs { display: flex; flex-wrap: wrap; gap: 4px; } .p9-tabs::-webkit-scrollbar { display: none; }
+.p9-tab { flex: 1 1 auto; min-height: 42px; padding: 8px 12px; border: 1px solid rgba(233,225,210,.2); background: rgba(233,225,210,.05); color: #e9e1d2; font: 600 12px "Segoe UI", system-ui, sans-serif; letter-spacing: .12em; text-transform: uppercase; cursor: pointer; pointer-events: auto; white-space: nowrap; }
+.p9-tab.on { background: rgba(201,162,92,.28); border-color: #c9a25c; color: #fff; }
+.p3-panel.p9-tabbed * { min-width: 0; } .p3-panel.p9-tabbed .p3-btn { white-space: normal; overflow-wrap: anywhere; }
+.p3-panel.p9-tabbed .p3-card .top { flex-wrap: wrap; } .p3-panel.p9-tabbed .p6-btns { flex-wrap: wrap; } .p3-panel.p9-tabbed select { max-width: 100%; }
+.p3-panel.p9-tabbed .p3-card .stats { grid-template-columns: 52px minmax(0, 1fr) 46px; } .p3-panel.p9-tabbed .p3-stock { flex-wrap: wrap; }
+.p3-panel.p9-tabbed h2 { flex-wrap: wrap; gap: 2px 10px; } .p3-panel.p9-tabbed .p3-foot { flex-wrap: wrap; gap: 6px; }
+body.touch .p3-panel.p9-tabbed { height: 100vh; max-height: 100vh; width: 100vw; padding: 8px 10px; gap: 6px; } body.touch .p9-tab { min-height: 40px; padding: 6px 10px; font-size: 11px; }
+@media (max-width: 520px) { .p9-tab .n { display: none; } }
+@media (max-width: 640px) { .p3-panel.p9-tabbed { height: 100vh; max-height: 100vh; padding: 10px; } .p3-panel.p9-tabbed > .p9-pane.on { overflow-y: auto; } .p9-tab { padding: 8px 8px; font-size: 11px; letter-spacing: .06em; } }
+@media (max-height: 430px) { .p3-panel.p9-tabbed h2 { font-size: 12px; } .p3-panel.p9-tabbed .p3-foot span { display: none; } }
+/* v2.9.7: the recruit card is one column, sized to its content – no empty right half, no sideways scroll, buttons wrap */
+.p9-recruit .p3-panel, body.touch .p9-recruit .p3-panel { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; width: min(440px, 94vw); box-sizing: border-box; height: auto; max-height: 92vh; overflow-x: hidden; overflow-y: auto; }
+.p9-recruit .p3-panel > div:not(.p3-foot):not(.x) { overflow: visible; padding-right: 0; }
+.p9-recruit .p3-btn, .p9-run .p3-btn { white-space: normal; overflow-wrap: anywhere; line-height: 1.3; text-align: center; }
+.p9-recruit h2 { flex-wrap: wrap; gap: 4px 10px; } .p9-recruit .bio, .p9-recruit .td { overflow-wrap: anywhere; }
 `;
 
 // ---- Phase 3 styles -------------------------------------------------------------------
@@ -505,7 +527,7 @@ export class HUD {
       const btn = s.status === 'kia' ? `<span class="tr" style="color:#c8432f">${s.left ? 'Left' : 'KIA'} · day ${s.diedDay}</span>`   /* v2.9: left at low morale */
         : i === m.activeIndex ? '<span class="tr">Playing</span>'
         : s.status === 'follower' ? `<button class="p3-btn" data-dismiss="${i}">Send home</button>`   // Phase 6
-        : `<span class="p6-btns">${s.status === 'base' && m.canLeave ? (m.leaving === i ? `<button class="p3-btn warn" data-leave="${i}" title="They take up to 2 Food and 1 Meds">Confirm: ${s.name.split(' ')[0]} leaves</button>` : `<button class="p3-btn" data-leave="${i}">Ask to leave</button>`) : ''}<button class="p3-btn" data-switch="${i}" ${sw.ok ? '' : 'disabled'} title="${sw.why ?? ''}">Play as</button>${m.canEnlist ? (() => { const en = m.canEnlist(s); return `<button class="p3-btn" data-enlist="${i}" ${en.ok ? '' : 'disabled'} title="${en.why ?? ''}">Take along</button>`; })() : ''}</span>`;
+        : `<span class="p6-btns">${s.status === 'base' && m.canLeave ? (m.leaving === i ? `<button class="p3-btn warn" data-leave="${i}" title="They take up to 2 Food and 1 Meds">Confirm: ${shortName(s.name)} leaves</button>` : `<button class="p3-btn" data-leave="${i}">Ask to leave</button>`) : ''}<button class="p3-btn" data-switch="${i}" ${sw.ok ? '' : 'disabled'} title="${sw.why ?? ''}">Play as</button>${m.canEnlist ? (() => { const en = m.canEnlist(s); return `<button class="p3-btn" data-enlist="${i}" ${en.ok ? '' : 'disabled'} title="${en.why ?? ''}">Take along</button>`; })() : ''}</span>`;
       const mh = m.maxHealth(s), ms = m.maxStamina(s), sb = m.staminaBase(s);
       return `<div class="p3-card ${cls}">
         <div class="top"><div><div class="nm">${s.name}</div><div class="tr">${s.trait} · ${s.status === 'base' ? (s.job === 'run' ? 'out on a scavenging run' : s.job === 'outpost' ? 'on outpost duty' : `${(m.community?.jobs?.[s.job ?? 'guard']?.name ?? 'Guard').toLowerCase()} at base`) : s.status === 'follower' ? 'following you' : s.status === 'active' ? 'in the field' : s.left ? 'left the community' : 'killed in action'}${s.recruited ? ' · recruit' : ''}</div></div>${btn}</div>
@@ -572,13 +594,24 @@ export class HUD {
         <div class="td">Survivors resting at base sometimes need something done. Helping them lifts everyone's morale — high morale helps people recover overnight.</div></div>`
       : '<div class="p3-note">Nobody is resting at base right now. People may also radio in with requests.</div>'}`;
     const short = m.resources.food < m.forecast.food || m.resources.materials < m.forecast.materials;
-    this.menuEl.innerHTML = `<div class="p3-panel">
-      <h2>Community &amp; Base <small>Day ${m.day} · ${m.atBase ? 'at the safehouse' : 'away from the safehouse'}</small></h2>
-      <div><h4>Survivors</h4>${this.#communityHtml(m)}${this.#outpostsHtml(m.outposts)}${cards}
-        <div class="p3-note">Switching sends your current survivor home to rest; the new one heads out from the safehouse porch.
+    // v2.9.7: tabs – Roster · Base · Outposts · Morale · Log. The tab bar never scrolls away; each tab scrolls on its own.
+    const C = m.community, Qm = m.quest, OP = m.outposts, nOP = OP ? OP.list.filter((o) => o.claimed).length : 0, raid = OP?.list.some((o) => o.claimed && o.raid);
+    const logRows = (m.events ?? []).slice(0, 40).map((r) => `<div class="td"><b>Day ${r.day}</b> · ${r.text}</div>`).join('');   // radio lines + dawn reports, newest first
+    const moraleHtml = Qm ? `<div class="p3-card p3-fac"><div class="top"><div><div class="nm">Morale ${Qm.morale}${C?.band ? ` · ${C.band.name}` : ''}</div><div class="tr">${C?.band?.desc ?? ''}</div></div></div>
+        <div class="p3-mini" style="margin-top:6px"><i style="width:${Math.max(0, Math.min(100, Qm.morale))}%;background:${Qm.morale < 40 ? '#c8432f' : '#e3c98c'}"></i></div>
+        ${(Qm.log ?? []).filter((r) => r.n).slice(0, 6).map((r) => `<div class="td"><b class="${r.n < 0 ? 'warn' : ''}">${r.n > 0 ? '+' : ''}${r.n}</b> ${r.why}</div>`).join('') || '<div class="td">Nothing has moved it lately.</div>'}</div>` : '';
+    const n = (t) => `<span class="n">${t}</span>`;   // counts hide on a narrow phone
+    const tabs = [['roster', `Roster${C ? n(` · ${C.living}`) : ''}`], ['base', `Base${m.build ? ' ⚒' : ''}`], ['outposts', `Outposts${nOP ? n(` · ${nOP}`) : ''}${raid ? ' ⚠' : ''}`], ['morale', `Morale${Qm ? n(` · ${Qm.morale}`) : ''}`], ['log', 'Log']];
+    this.menuTab ??= 'roster';
+    const prevPane = this.menuEl.querySelector('.p9-pane.on'), keepTop = prevPane?.dataset.pane === this.menuTab ? prevPane.scrollTop : 0;
+    this.menuEl.innerHTML = `<div class="p3-panel p9-tabbed">
+      <h2>Community &amp; Base <small>Day ${m.day} · ${m.atBase ? 'at home' : 'away from home'}</small></h2>
+      <div class="p9-tabs" role="tablist">${tabs.map(([id, label]) => `<button class="p9-tab ${id === this.menuTab ? 'on' : ''}" data-tab="${id}" role="tab">${label}</button>`).join('')}</div>
+      <div class="p9-pane ${this.menuTab === 'roster' ? 'on' : ''}" data-pane="roster">${this.#communityHtml(m)}${cards}
+        <div class="p3-note">Switching sends your current survivor home to rest; the new one heads out from the home porch.
         Take one survivor along as a follower: they fight beside you, ride in the truck and carry a second rucksack.
         ${m.rucksack ? '<br><span class="warn">You are carrying a rucksack — deposit it at the locker before switching.</span>' : ''}</div></div>
-      <div><h4>Stockpile</h4>
+      <div class="p9-pane ${this.menuTab === 'base' ? 'on' : ''}" data-pane="base"><h4>Stockpile</h4>
         <div class="p3-stock"><div>Food<b>${m.resources.food}</b></div><div>Meds<b>${m.resources.meds}</b></div><div>Materials<b>${m.resources.materials}</b></div><div>Crowbar<b>${Math.round(m.durability)}%</b></div></div>
         <h4>Facilities</h4>${facs}
         ${fortHtml}
@@ -596,8 +629,17 @@ export class HUD {
         ${m.siegeNoise !== undefined ? `<div class="p3-note ${m.siegeNoise > 70 ? 'warn' : ''}">Base noise: ${Math.round(m.siegeNoise)}/100 — upgrades, gunshots and engines near home draw sieges. Every second night or so, they come anyway.</div>` : ''}
         <div class="p3-note ${short ? 'warn' : ''}">Upkeep each dawn: −${m.forecast.food} Food (1 per survivor, less with cooks), −${m.forecast.materials} Materials (1 per facility level).
         ${short ? 'You will come up short — scavenge before morning.' : ''}</div></div>
-      <div class="p3-foot"><span><kbd>Tab</kbd> or the button to return. The street waits while you plan.</span><button class="p3-btn" data-close>Back to the street</button></div>
+      <div class="p9-pane ${this.menuTab === 'outposts' ? 'on' : ''}" data-pane="outposts">${this.#outpostsHtml(OP) || '<div class="p3-note">No outposts claimed yet. Clear one out and claim it, then station people there from this tab.</div>'}</div>
+      <div class="p9-pane ${this.menuTab === 'morale' ? 'on' : ''}" data-pane="morale">${moraleHtml}${questHtml}</div>
+      <div class="p9-pane ${this.menuTab === 'log' ? 'on' : ''}" data-pane="log"><h4>Recent events</h4>${logRows || '<div class="p3-note">Nothing yet.</div>'}</div>
+      <div class="p3-foot"><span><kbd>Tab</kbd> or the button to return.</span><button class="p3-btn" data-close>Back to the street</button></div>
     </div>`;
+    { const on = this.menuEl.querySelector('.p9-pane.on'); if (on && keepTop) on.scrollTop = keepTop; }
+    this.menuEl.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', (e) => {
+      e.stopPropagation(); this.menuTab = b.dataset.tab;
+      this.menuEl.querySelectorAll('[data-tab]').forEach((t) => t.classList.toggle('on', t === b));
+      this.menuEl.querySelectorAll('.p9-pane').forEach((q) => { q.classList.toggle('on', q.dataset.pane === this.menuTab); if (q.dataset.pane === this.menuTab) q.scrollTop = 0; });
+    }));
     this.menuEl.classList.add('show');
     this.menuEl.querySelectorAll('[data-switch]').forEach((b) => b.addEventListener('click', () => h.onSwitch(+b.dataset.switch)));
     this.menuEl.querySelectorAll('[data-up]').forEach((b) => b.addEventListener('click', () => h.onUpgrade(b.dataset.up)));
@@ -653,9 +695,10 @@ export class HUD {
       run = `<div class="p3-card p9-run"><div class="nm">Scavenging run · about ${Math.round(o.hours)} in-game hours</div>
         <div class="td p9-job">Look for: <select data-runfocus="${i}">${foc.map((f) => `<option value="${f}" ${f === P.focus ? 'selected' : ''}>${f[0].toUpperCase()}${f.slice(1)}</option>`).join('')}</select></div>
         <div class="td"><label><input type="checkbox" data-rungear="${i}" ${P.gear ? 'checked' : ''} ${K.gearOk ? '' : 'disabled'}> Take gear (3 Ammo + 1 Meds)${K.gearOk ? '' : ' — not enough in the stockpile'}</label></div>
-        <div class="td">Chances: <b>injury ${o.injury} %</b> · <b>infection ${o.infection} %</b> · <b class="warn">death ${o.death} %</b></div>
+        <div class="td">Comes back: <b>${o.back} %</b> · unhurt: <b>${o.safe} %</b>${K.loot ? (() => { const [lo, hi] = K.loot(s, P.focus); const k = Object.keys(lo)[0]; return ` · brings <b>${lo[k]}–${hi[k]} ${k[0].toUpperCase()}${k.slice(1)}</b>`; })() : ''}</div>
+        <div class="td">Risks: <b>injury ${o.injury} %</b> · <b>infection ${o.infection} %</b> · <b class="warn">death ${o.death} %</b></div>
         <div class="td">Lowered by Cardio and Wits (injury), Cardio (infection), Fighting and Cardio (death), and by taking gear.</div>
-        <div class="p9-choices p9-row"><button class="p3-btn" data-run="${i}:go">Send ${s.name.split(' ')[0]}</button><button class="p3-btn" data-run="${i}:cancel">Cancel</button></div></div>`;
+        <div class="p9-choices p9-row"><button class="p3-btn" data-run="${i}:go">Send ${shortName(s.name)}</button><button class="p3-btn" data-run="${i}:cancel">Cancel</button></div></div>`;
     } else if (K.canSend(s).ok) run = `<button class="p3-btn" data-run="${i}:open">Send on a run…</button>`;
     return tags.length || treat || run ? `<div class="td">${tags.join(' · ')}</div>${treat || run ? `<div class="p6-btns p9-riskbtns">${treat}${P?.idx === i ? '' : run}</div>${P?.idx === i ? run : ''}` : ''}` : '';
   }
@@ -686,13 +729,12 @@ export class HUD {
   #communityHtml(m) {
     const C = m.community; if (!C) return '';
     const over = Math.max(0, C.living - C.beds), Q = m.quest, b = C.band;
-    const reasons = (Q?.log ?? []).filter((r) => r.n).slice(0, 5).map((r) => `<span class="${r.n < 0 ? 'warn' : ''}">${r.n > 0 ? '+' : ''}${r.n} ${r.why}</span>`).join(' · ');
     const capTxt = C.cap ? `${C.cap} (your cap)` : `${C.limit}`;
     return `<div class="p3-card p3-fac p9-comm"><div class="top"><div><div class="nm">Community · ${C.living} living</div>
         <div class="tr">Beds ${C.beds}${over ? ` · <span class="warn">${over} without a bed (−${5 * over} morale each dawn)</span>` : ''} · room for ${capTxt}</div></div>
         <span class="p6-btns"><button class="p3-btn" data-cap="-1" title="Lower your cap">−</button><button class="p3-btn" data-cap="1" title="Raise your cap (up to beds + 1)">+</button></span></div>
       <div class="p9-choices p9-row"><button class="p3-btn" data-jobs="auto">Auto-assign jobs</button><button class="p3-btn" data-jobs="recall">Everyone on guard</button></div>
-      ${Q ? `<div class="td">Morale <b class="${Q.morale < 40 ? 'warn' : ''}">${Q.morale} · ${b.name}</b> — ${b.desc}</div>${reasons ? `<div class="td">Lately: ${reasons}</div>` : ''}` : ''}
+      ${Q ? `<div class="td">Morale <b class="${Q.morale < 40 ? 'warn' : ''}">${Q.morale} · ${b.name}</b> — details in the Morale tab</div>` : ''}
       <div class="td">Beds come from your home and its Sleeping Area. One extra person can squeeze in; nobody past that (or past your own cap) can join. Skills grow by doing: sprint (Cardio), search (Wits), melee (Fighting), shoot (Shooting).</div></div>`;
   }
 
@@ -701,8 +743,8 @@ export class HUD {
   /** v2.9.1 (Phase B2): the recruit card – someone you rescued asks to join. One column, three big buttons (phone first).
    *  m = { person, trait, quirk, k, skills, beds, living, limit, source, food } · pick(choice: 'recruit' | 'supplies' | 'away') */
   showRecruitCard(m, pick) {
-    this.recruitEl ??= (() => { const el = document.createElement('div'); el.className = 'p3-menu p9-recruit'; document.body.appendChild(el); return el; })();
-    const P = m.person, room = m.living < m.limit, over = room && m.living + 1 > m.beds, first = P.name.split(' ')[0];
+    this.recruitEl ??= (() => { const el = document.createElement('div'); el.className = 'p3-menu p9-recruit'; el.style.zIndex = '40'; document.body.appendChild(el); return el; })();   // v2.9.7: z 40 – above the pause / settings overlay
+    const P = m.person, room = m.living < m.limit, over = room && m.living + 1 > m.beds, first = shortName(P.name);
     const where = { radio: 'answered your radio', flare: 'sent up the flare', holdout: 'was holed up waiting' }[m.source] ?? 'is grateful';
     const star = (k) => `${'★'.repeat(k)}<i>${'★'.repeat(7 - k)}</i>`;
     this.recruitEl.innerHTML = `<div class="p3-panel" style="max-width:420px">

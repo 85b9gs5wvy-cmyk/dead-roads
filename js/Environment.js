@@ -549,7 +549,7 @@ export class Environment {
     const states = [];
     spots.forEach((sp, i) => {
       const yaw = sp.facing !== undefined ? (sp.facing > 0 ? 0 : Math.PI) : (sp.facingZ > 0 ? -Math.PI / 2 : Math.PI / 2);
-      Q.setFromEuler(E.set((r() - 0.5) * 0.04, yaw, (r() - 0.5) * 0.04));
+      r(); r(); Q.setFromEuler(E.set(0, yaw, 0));   // v2.9.7: poles stand straight (the random lean read as crooked); rng draws kept so the rest stays the same
       M.compose(P.set(sp.x, groundHeight(sp.x, sp.z), sp.z), Q, S);
       poles.setMatrixAt(i, M); heads.setMatrixAt(i, M); lenses.setMatrixAt(i, M);
       r();
@@ -616,7 +616,7 @@ export class Environment {
     const pools = new THREE.InstancedMesh(poolGeo, poolMat, Math.max(1, live.length));
     const M = new THREE.Matrix4(), Qn = new THREE.Quaternion(), P = new THREE.Vector3(), S = new THREE.Vector3();
     live.forEach((st, j) => {
-      const R = st.white ? 12 : 13.5;
+      const R = st.white ? 16 : 18;   // v2.9.7: wider pools (12 / 13.5 left dark gaps between lamps)
       M.compose(P.set(st.sp.head.x, st.gy + 0.045, st.sp.head.z), Qn, S.set(R, 1, R)); pools.setMatrixAt(j, M);
       pools.setColorAt(j, new THREE.Color(0, 0, 0));
     });
@@ -674,7 +674,7 @@ export class Environment {
       });
       lenses.instanceColor.needsUpdate = true;
       live.forEach((st, j) => {
-        pools.setColorAt(j, col.copy(st.white ? LED : SODIUM).multiplyScalar(0.42 * st.k));
+        pools.setColorAt(j, col.copy(st.white ? LED : SODIUM).multiplyScalar(0.62 * st.k));   // v2.9.7: 0.42 → 0.62 – the road under a lamp now reads as lit
         cones?.setColorAt(j, col.copy(st.white ? LED : SODIUM).multiplyScalar(0.07 * st.k));
       });
       pools.instanceColor.needsUpdate = true; if (cones) cones.instanceColor.needsUpdate = true;
