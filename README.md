@@ -28,18 +28,17 @@ Quality presets: append `?q=low`, `?q=medium` or `?q=high` (default) to the URL.
 | H | Use Meds (+35 health) |
 | [ ] | Exposure down / up |
 
-## v2.5b – Power grid, quest board props, vehicle/zombie polish, gun textures
+## v2.4 – NPC contracts, Quest Boards, tiered gun unlocks
 
-- New systems: `PowerGrid.js`, `GridSystem.js`
-- New models: `quest_board.glb`, `water_trough.glb`
-- Polished GLBs: Luger P08, rusted car, pickup truck, stylized sportcar, zombie shambler, corner store
-- Full gun texture set including WalnutWood_256_orm.jpg and companions
-- Cache key `?v=25b1` on index.html and JS modules
-- Click-to-play overlay + main menu intact
+Full changelog and systems (contracts, contacts, gun tiers, quest boards, map, vehicles, interiors, fortifications, plague hearts, etc.) are included in this build. See the detailed notes in the source package for power-grid, radio, and save-system behaviour.
 
-Full systems (contracts, contacts, gun tiers, quest boards, map, vehicles, interiors, fortifications, plague hearts, radio, save system, etc.) are included in this build.
+## Power grid (js/GridSystem.js)
 
-Power grid notes from the build:
+- The grid starts down. The radio line crew points you to the **County Substation** in the Industrial & Rail Yard, which gets a ⚡ marker on the map.
+- Restart it in three steps: backup diesel (`portable_generator`, 1 Fuel), line fuses (`fuse_box`, 2 Materials), then the isolator (`knife_switch`).
+- Power runs out at 55 m/s. The first start trips every basement knife switch.
+- A building with its knife switch closed is then powered with no generator.
+- Breakers occasionally trip.
 - Surges every 15–25 minutes take the grid down, with a radio warning 30 s ahead, and can blow fuse boxes. Each costs 1 Material to fix.
 - Saves are delta-only (key `grid`). Older saves load with the grid down.
 
