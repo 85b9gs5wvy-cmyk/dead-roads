@@ -171,7 +171,7 @@ ROADS.find((r) => r.id === 'commerce').lots = true;   // the strip's road gets s
 ROADS.push({ id: 'home_drive', name: 'Safehouse Drive', dirt: true, half: 2.6, shoulder: 0.8, pts: [[-3, -366], [-14, -366], [-22, -368]] });   // the strip's road gets shops where there is room
 
 // every road resampled every 2 m: [x, z, cumulative length]
-for (const r of ROADS) {
+function prepRoad(r) {   // v2.7: a function, so WorldGen's roads (addRoads) get exactly the same treatment
   const out = []; let L = 0;
   for (let i = 0; i < r.pts.length - 1; i++) {
     const [ax, az] = r.pts[i], [bx, bz] = r.pts[i + 1], d = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.round(d / 2));
@@ -188,15 +188,26 @@ for (const r of ROADS) {
     if (Math.sign(a) !== Math.sign(b)) r.bridges.push({ i, s: out[i][2], span: 34, x: out[i][0], z: out[i][1] });
   }
 }
+for (const r of ROADS) prepRoad(r);
 /** v2.1 Stage D: turning circles at the ends of the suburban courts: [{ x, z, r, road }] */
 export const CUL_DE_SACS = ROADS.filter((r) => r.bulb).map((r) => { const e = r.pts[r.pts.length - 1]; return { x: e[0], z: e[1], r: r.bulb, road: r }; });
 export function inCulDeSac(x, z, m = 0) { return CUL_DE_SACS.some((b) => Math.hypot(x - b.x, z - b.z) <= b.r + m); }
 export const BRIDGES = ROADS.flatMap((r) => r.bridges.map((b) => ({ ...b, road: r.id, half: r.half + r.shoulder })));
 // spatial hash of road segments (24 m cells) for fast distance queries
 const RCELL = 24, _rh = new Map();
-for (const [ri, r] of ROADS.entries()) for (let i = 0; i < r.samples.length - 1; i++) {
+function hashRoad(ri, r) { for (let i = 0; i < r.samples.length - 1; i++) {
   const [x, z] = r.samples[i], k = `${Math.floor(x / RCELL)},${Math.floor(z / RCELL)}`;
   (_rh.get(k) ?? _rh.set(k, []).get(k)).push(ri * 100000 + i);
+} }
+for (const [ri, r] of ROADS.entries()) hashRoad(ri, r);
+/** v2.7: WorldGen's roads join the network – resampled, bridged, hashed, exactly like the hand-built ones. Only ever called
+ *  once at load in a Random world (WorldGen.initWorld), before any system reads the roads. */
+export function addRoads(list) {
+  for (const r of list) {
+    prepRoad(r); const ri = ROADS.push(r) - 1; hashRoad(ri, r);
+    for (const b of r.bridges) BRIDGES.push({ ...b, road: r.id, half: r.half + r.shoulder });
+    if (r.bulb) { const e = r.pts[r.pts.length - 1]; CUL_DE_SACS.push({ x: e[0], z: e[1], r: r.bulb, road: r }); }
+  }
 }
 /** nearest county road to (x, z): { d, road, i, t, s (metres along), x, z } or null beyond ~24 m */
 export function roadQuery(x, z) {
@@ -956,6 +967,33 @@ export function districtLots() {
 for (const L of districtLots()) if (L.enter) {
   OUTER_LANDMARKS.push({ id: L.id, model: L.model, name: L.name, dist: L.dist, spec: SPEC_OF[L.model], keep: KEEP_MODELS.has(L.model) || undefined, x: L.x, z: L.z, ry: L.ry,
     body: BODY_OF[L.model] ?? [{ x0: FOOT[L.model].x0 + 0.3, x1: FOOT[L.model].x1 - 0.3, z0: FOOT[L.model].z0 + 0.3, z1: Math.min(0, FOOT[L.model].z1), h: FOOT[L.model].h }] });
+}
+/** v2.7: a Random world drops the old downtown's streets (the Stage D city / lot / court roads). The spatial hash, bridges
+ *  and turning circles are rebuilt from what is left. Called once at load (WorldGen.initWorld), before anything reads roads. */
+export function removeRoads(pred) {
+  const keep = ROADS.filter((r) => !pred(r)), n = ROADS.length - keep.length;
+  ROADS.length = 0; ROADS.push(...keep);
+  _rh.clear(); for (const [ri, r] of ROADS.entries()) hashRoad(ri, r);
+  BRIDGES.length = 0; for (const r of ROADS) for (const b of r.bridges) BRIDGES.push({ ...b, road: r.id, half: r.half + r.shoulder });
+  CUL_DE_SACS.length = 0; for (const r of ROADS) if (r.bulb) { const e = r.pts[r.pts.length - 1]; CUL_DE_SACS.push({ x: e[0], z: e[1], r: r.bulb, road: r }); }
+  return n;
+}
+/** v2.7: the old downtown's footprint – the v1 grid, downtown and the suburbs (ZONES) plus the Stage D districts */
+export function inOldDowntown(x, z, m = 0) { return ZONES.some((Z) => inZone(Z, x, z, m)) || CITY_DISTRICTS.some((D) => inZone(D, x, z, m)); }
+/** v2.7: WorldGen's city lots – enterable Dead Roads buildings stream like the district ones (an OUTER_LANDMARKS entry
+ *  with their interior spec), filler towers join districtLots() so Districts.js instances them with a solid box. */
+export function addCityLots(list) {
+  const lots = districtLots();
+  for (const L of list) {
+    if (L.enter) {
+      OUTER_LANDMARKS.push({ id: L.id, model: L.model, name: L.name, dist: 'nc', spec: SPEC_OF[L.model], keep: KEEP_MODELS.has(L.model) || undefined, x: L.x, z: L.z, ry: L.ry,
+        body: BODY_OF[L.model] ?? [{ x0: FOOT[L.model].x0 + 0.3, x1: FOOT[L.model].x1 - 0.3, z0: FOOT[L.model].z0 + 0.3, z1: Math.min(0, FOOT[L.model].z1), h: FOOT[L.model].h }] });
+    } else {
+      const c = lotCorners(L), F = FOOT[L.model];
+      lots.push({ model: L.model, x: L.x, z: L.z, ry: L.ry, dist: 'nc', enter: false, tint: L.tint ?? 0, id: L.id,
+        cx: (c[0][0] + c[2][0]) / 2, cz: (c[0][1] + c[2][1]) / 2, rad: Math.hypot(F.x1 - F.x0, F.z1 - F.z0) / 2, corners: c });
+    }
+  }
 }
 /** v2.1 Stage D: the central city's footprint (old zones + new districts), m² – shown in the guide */
 export function centralArea() {

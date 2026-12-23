@@ -59,7 +59,7 @@ import { bandLabels } from './WorldBands.js';
 import { FarmYards } from './FarmYards.js';
 import { claimableBases, enforceHearts, MIN_CLAIMED } from './SafeZones.js';   // v2.5c
 import { GridVisuals } from './GridVisuals.js';
-import { HERO_SITES, heroRects } from './HeroSites.js';                   // v2.5f Step 4: Dead Harvest hero plots
+import { HERO_SITES, heroRects, WORLD } from './HeroSites.js';   // v2.7: WORLD = the Random world plan (null in Classic)                   // v2.5f Step 4: Dead Harvest hero plots
 import { HeroPlotSystem } from './HeroPlots.js';
 import { FactionSystem } from './FactionSystem.js';                        // v2.5g Step 5: Black Pine factions, nemeses, traitor camps
 import { CAMPS, campRects } from './FactionSites.js';                      // v2.5g
@@ -323,11 +323,15 @@ const HEARTS = [
   { id: 'millbrook', name: 'Millbrook', x: 322, z: -98, guards: 3, sprinter: true },   // v2.0
   { id: 'oakridge', name: 'Oakridge', x: -300, z: 170, guards: 3, sprinter: true },     // v2.0: a Juggernaut walks past it
 ];
+if (WORLD) ['gas', 'garage', 'south'].forEach((id, i) => { const h = HEARTS.find((q) => q.id === id), to = WORLD.hearts[i]; if (h && to) Object.assign(h, to, { name: `${WORLD.name} outskirts` }); });   // v2.7: the old downtown is gone – its three hearts beat at the new city's edge (ids kept: saves)
 const SAFE_BASES = claimableBases({ CITY, house: HOUSE, outpost: OUTPOST });   // v2.5c: claimable bases keep hearts and their waves away
 enforceHearts(HEARTS, SAFE_BASES);
 for (const h of HEARTS) addFlatPad(h.x, h.z, 4, 8, h.z > 600 ? townY() : CITY.inMillbrook(h.x, h.z) ? millY() : CITY.inOakridge(h.x, h.z) ? oakY() : 0);
 addFlatPad(-49, 497, 24, 35);   // v1.7: Ridge Farm yard (farmhouse, barn, silo)
-for (const S of Object.values(HERO_SITES)) addFlatPad(S.x, S.z, S.pad.r0, S.pad.r1, levelHere(S.x, S.z));   // v2.5f: Dead Harvest hero plots
+// v2.7: a Random world's new city stands on ONE level pad (its buildings and the power station level to the same height)
+const CITY_Y = WORLD ? levelHere(WORLD.city.x, WORLD.city.z) : 0;
+if (WORLD) addFlatPad(WORLD.city.x, WORLD.city.z, Math.hypot(WORLD.city.rect.x1 - WORLD.city.x, WORLD.city.rect.z1 - WORLD.city.z) + 6, Math.hypot(WORLD.city.rect.x1 - WORLD.city.x, WORLD.city.rect.z1 - WORLD.city.z) + 86, CITY_Y);
+for (const S of Object.values(HERO_SITES)) addFlatPad(S.x, S.z, S.pad.r0, S.pad.r1, S.city ? CITY_Y : levelHere(S.x, S.z));   // v2.5f: Dead Harvest hero plots
 for (const C of CAMPS) addFlatPad(C.x, C.z, 20, 30, levelHere(C.x, C.z));   // v2.5g: Black Pine faction camps
 
 const env = new Environment(scene, { quality: Q, anisotropy: Q.stripPBR ? 1 : renderer.capabilities.getMaxAnisotropy(), onStatus: (m) => setStatus(m), shadowSplit: SHADOW_SPLIT, shadowNear: SHADOW_NEAR });
@@ -585,7 +589,8 @@ async function placeModels() {
     suburbCrates.push(inst.scene);
   }
   setStatus('Building the city blocks…', 0.88);
-  cityProps = await new CityProps({ scene, loader: models, quality: Q, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m), shadowSplit: SHADOW_SPLIT, shadowNear: SHADOW_NEAR }).build();
+  cityProps = await new CityProps({ scene, loader: models, quality: Q, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m, 'cityprops'),   // v2.7: tagged (a Random world drops them)
+    shadowSplit: SHADOW_SPLIT, shadowNear: SHADOW_NEAR }).build();
   cityProps.setCullDistance(renderDist);
   for (const r of cityProps.footprints()) exclusions.push(r);
   setStatus('Planting the countryside…', 0.885);
@@ -600,8 +605,44 @@ async function placeModels() {
   farmYards = new FarmYards({ scene, loader: models, heightAt: groundHeight, addCollider: (m, tag) => controller.addColliders(m, tag), shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();   // v2.5: paddocks, hay yards, gardens, the mill's grain yard
   far = new FarTerrain({ scene, material: env.groundMat, controller, quality: Q, shadows: Q.shadow >= 2048 && !IS_MOBILE });
   country = await new Countryside({ scene, env, quality: Q, heightAt: groundHeight, townY: townY(), addCollider: (m) => controller.addColliders(m), loader: models, shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();
+  // v2.7: a Random world keeps only the new city – the old downtown's buildings, props, crates, cruisers and street meshes go
+  const gone = WORLD ? clearOldDowntown({ crates, gasCrates, indoorCrates, suburbCrates, precinctCrates }, cruisers) : new Set();
   for (const c of [...suburbCrates.map((x) => ({ scene: x })), car, locker, ...crates.map((x) => ({ scene: x })), ...gasCrates.map((x) => ({ scene: x })), ...indoorCrates.map((x) => ({ scene: x.obj })), ...precinctCrates.map((x) => ({ scene: x }))]) addCullRoot(c?.scene);
-  return { exclusions, crates, blockers: [car?.scene, ...(districts?.colliders ?? []), ...cityProps.colliders].filter(Boolean), enterRoots: [house?.scene, store?.scene, clinic?.scene, shed?.scene, gas?.scene, house2?.scene, apart?.scene, ...towers, ...suburbs].filter(Boolean), suburbCrates, cruisers, precinctCrates, house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene, gas: gas?.scene, gasCrates, indoorCrates };
+  return { exclusions, crates, blockers: [car?.scene, ...(districts?.colliders ?? []), ...cityProps.colliders].filter((o) => o && !gone.has(o)), enterRoots: [house?.scene, store?.scene, clinic?.scene, shed?.scene, gas?.scene, house2?.scene, apart?.scene, ...towers, ...suburbs].filter((o) => o && !gone.has(o)), suburbCrates, cruisers, precinctCrates, house: house?.scene, car: car?.scene, locker: locker?.scene, truck: truck?.scene, shed: shed?.scene, gas: gas?.scene, gasCrates, indoorCrates };
+}
+
+/**
+ * v2.7: a Random world – take the old downtown out once the city has been built, so only the new city remains.
+ * Goes: every interior building standing in the old downtown footprint (CITY.inOldDowntown: the v1 grid, downtown, the
+ * suburbs and the Stage D districts) – stores, clinic, houses, towers, precinct, the downtown gas station, suburb homes –
+ * with its colliders; the CityProps blocks and props; downtown crates and cruisers; the street, sidewalk, marking, street-
+ * light and traffic-light meshes; every untagged collider left in that footprint. Stays: the Route 9 Garage (the starter job
+ * sends you to Dale there), the safehouse, the county roads that pass by, the rail yard and the strip.
+ * Returns the removed roots (so the bullet world / blockers lists drop them).
+ */
+function clearOldDowntown(lists, cruisers) {
+  const inOld = (x, z) => CITY.inOldDowntown(x, z, 2), keep = new Set(['outpost', 'safehouse']);
+  const nearKeep = (x, z) => Math.hypot(x - OUTPOST.x, z - OUTPOST.z) < 28 || Math.hypot(x - HOUSE.x, z - HOUSE.z) < 40;
+  const gone = new Set(), drop = (o) => { if (!o) return; scene.remove(o); gone.add(o); };
+  for (const b of [...interior.buildings]) {
+    const p = b.root.position; if (keep.has(b.id) || !inOld(p.x, p.z) || nearKeep(p.x, p.z)) continue;
+    drop(b.root); controller.removeColliders(b.id); interior.buildings.splice(interior.buildings.indexOf(b), 1);
+  }
+  for (const arr of Object.values(lists)) for (let i = arr.length - 1; i >= 0; i--) {
+    const o = arr[i]?.obj ?? arr[i]; const p = o?.position; if (!p || !inOld(p.x, p.z) || nearKeep(p.x, p.z)) continue;
+    drop(o); arr.splice(i, 1);
+  }
+  for (let i = cruisers.length - 1; i >= 0; i--) { const c = cruisers[i], p = c.model.position; if (inOld(p.x, p.z)) { drop(c.model); cruisers.splice(i, 1); } }
+  cityProps?.hide(); controller.removeColliders('cityprops');
+  for (const n of ['Road', 'Sidewalks_NoCol', 'RoadMarkings_NoCol', 'StreetLights_NoCol', 'LampHeads_NoCol', 'TrafficLights_NoCol', 'TrafficLenses_NoCol', 'LampPools_NoCol', 'LampCones_NoCol']) {
+    let o; while ((o = scene.getObjectByName(n))) { o.parent?.remove(o); gone.add(o); }
+  }
+  scene.traverse((o) => { if (/^LampLen/.test(o.name)) o.visible = false; });
+  controller.colliders = controller.colliders.filter((c) => c.tag || !inOld(c.cx, c.cz) || nearKeep(c.cx, c.cz));
+  // the map stops drawing the old grid (its avenues / streets / alleys only fed the street meshes and the map)
+  CITY.AVENUES.length = 0; CITY.STREETS.length = 0; CITY.ALLEYS.length = 0;
+  console.info(`v2.7 Random world: old downtown cleared (${gone.size} objects, ${WORLD.removed?.roads ?? 0} streets)`);
+  return gone;
 }
 
 // -------------------------------------------------------------------------------------
@@ -990,6 +1031,11 @@ async function boot() {
     else if (name === 'start') {   // v2.2a: outside the starting safehouse's front door (BaseManager.STARTING_SAFEHOUSE_POS), even when home has moved
       const s = startingSpawn(groundHeight); p = s.pos; yaw = s.yaw; name = STARTING_SAFEHOUSE_POS.name;
     }
+    else if (name === 'city' || name === 'plant') {   // v2.7: the Random world's new city (Main Street at Centre Street) / power station gate
+      if (!WORLD) { hud.toast('Classic world – the new city only exists in a Random world'); return; }
+      const [x, z] = name === 'city' ? [WORLD.city.x + 3, WORLD.city.z - 75 + 3] : WORLD.station.gate;
+      p = new THREE.Vector3(x, 0, z); p.y = groundHeight(x, z); name = name === 'city' ? WORLD.name : 'Riverside Power Station';
+    }
     else if (name === 'downtown') {   // v2.2: Main Avenue at Union Street, between the towers
       p = new THREE.Vector3(-3.5, 0, 128); p.y = groundHeight(p.x, p.z); yaw = 0; name = 'Downtown Plaza';
     }
@@ -1155,7 +1201,7 @@ async function boot() {
   // v1.7 neighbourhood labels
   mapPois.push({ name: CITY.WEST_SUBURB.name, kind: 'area', x: -88, z: 30 }, { name: CITY.EAST_SUBURB.name, kind: 'area', x: 88, z: -100 });
   for (const b of bandLabels()) mapPois.push({ name: b.name, kind: 'area', tier: 'band', x: b.x, z: b.z });   // v2.5: world-view band names
-  map = new MapSystem({ base,   // v2.2a: home icon follows BaseManager
+  map = new MapSystem({ base, oldCity: !WORLD,   // v2.7: a Random world's map has no old downtown   // v2.2a: home icon follows BaseManager
     scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: [outpost, ...ruralOutposts].filter(Boolean), pois: mapPois, heightAt: groundHeight, touch: TOUCH, city: CITY,
     enterables: interior.mapShapes(),
     canOpen: () => !!community && controller.enabled && !hud.menuOpen && !kiaOpen && !cheats?.isOpen && !radio?.isTrading && !contracts?.isOpen && !game.dead,
@@ -1251,7 +1297,7 @@ async function boot() {
   // ---- v2.4: NPC contracts + Quest Boards + gun tiers ---------------------------------------------------------------
   {
     const anchors = {};
-    for (const [id, E] of Object.entries(CITY.ENTERABLE)) anchors[id] = { x: E.x, z: E.z, ry: E.ry, name: E.name };
+    for (const [id, E] of Object.entries(CITY.ENTERABLE)) if (!WORLD || interior.buildings.some((b) => b.id === id)) anchors[id] = { x: E.x, z: E.z, ry: E.ry, name: E.name };   // v2.7: never a removed downtown building
     for (const L of CITY.OUTER_LANDMARKS) anchors[L.id] = { x: L.x, z: L.z, ry: L.ry, name: L.name };
     anchors.outpost = { x: OUTPOST.x, z: OUTPOST.z, ry: OUTPOST.ry, name: 'Route 9 Garage' };
     anchors.gas = { x: GAS.x, z: GAS.z, ry: GAS.ry, name: 'the Gas Station' };
@@ -1310,9 +1356,13 @@ async function boot() {
   gridSys.onChange = () => saves?.saveNow('grid');
   if (radio) radio.gridHook = gridSys;
   saves.grid = gridSys;
+  saves.seed = WORLD ? { seed: WORLD.seed, gen: WORLD.gen } : null;   // v2.7: a Random world's seed goes into every save (WorldSeed reads it back on Continue)
   // v2.5f Step 4: the Dead Harvest hero plots (The Rusty Anchor on Route 9, Riverside Power Station on Highway 12)
-  heroes = new HeroPlotSystem({ scene, loader: models, controller, heightAt: groundHeight, quality: { ...Q, mobile: IS_MOBILE } }).build();
+  heroes = new HeroPlotSystem({ scene, loader: models, controller, utility, scavenge, audio, heightAt: groundHeight, quality: { ...Q, mobile: IS_MOBILE } }).build();   // v2.7: utility – each city building's breaker + fuse box
+  gridSys.insideOf = (id) => { const p = controller.position; return heroes.isInside(id, p.x, p.y, p.z) || interior.inside?.id === id; };   // v2.7: breaker cue
+  interior.extraIndoor = (p) => { const id = heroes.insideId(p.x, p.y, p.z); return id ? (gridSys.grid.building(id)?.live ? 0.6 : 1) : 0; };   // v2.7: Dead Harvest interiors dim like ours – a bit less while their lights are on
   map.pois.push(...heroes.pins());
+  if (WORLD) map.pois.push({ name: WORLD.name, kind: 'area', x: WORLD.city.x, z: WORLD.city.z });   // v2.7: the new city
   interior.addSealedDoors(heroes.sealedDoors());
   // v2.5e Step 3: lights that follow the live grid (subscribes to gridSys.on – no PointLights, shared emissive materials)
   // v2.5g Step 5: Black Pine factions & nemeses – three camps (Ash Reavers / Greenline Wardens / Ironroad Traders),

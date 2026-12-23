@@ -943,7 +943,10 @@ export class InteriorSystem extends EventTarget {
       }
       this.dispatchEvent(new CustomEvent('indoor', { detail: b?.id ?? null }));
     }
-    this.indoor += ((b ? 1 : 0) - this.indoor) * (1 - Math.exp(-4 * dt));
+    // v2.7: inside a Dead Harvest city building (no InteriorSystem building) the same dimming applies – main.js sets
+    // extraIndoor(p) → 0 outside, 1 in a dark building, less while its breaker is on and power is live (its lamps)
+    const ext = !b && !driving ? (this.extraIndoor?.(p) ?? 0) : 0;
+    this.indoor += ((b ? 1 : ext) - this.indoor) * (1 - Math.exp(-4 * dt));
     // v1.5.7: an enclosed room hides the city – except a tower's upper floors, whose windows look out over it
     this.enclosed = b && !(b.spec.tower && this.#levelOf(b, p) >= 1) ? b : null;
     const view = this.enclosed ? Math.min(this.indoorView, this.viewDist || Infinity) : this.viewDist;

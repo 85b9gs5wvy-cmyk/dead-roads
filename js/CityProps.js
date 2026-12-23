@@ -77,7 +77,7 @@ export class CityProps {
   #collider(cx, cy, cz, w, h, d, ry = 0) {
     const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshBasicMaterial());
     m.position.set(cx, cy, cz); m.rotation.y = ry; m.visible = false; m.name = 'CityCollider';
-    this.scene.add(m); m.updateMatrixWorld(true);
+    this.scene.add(m); m.updateMatrixWorld(true); (this._added ??= []).push(m);
     this.addCollider?.(m); this.colliders.push(m);
     return m;
   }
@@ -88,7 +88,7 @@ export class CityProps {
     const [sf, pc, dm, bar, car] = await Promise.all(['storefront', 'police_car', 'dumpster', 'street_barricade', 'rusted_car'].map((n) => this.#load(`./models/${n}.glb`)));
     const add = (list) => {
       for (const m of list) {
-        this.scene.add(m);
+        this.scene.add(m); (this._added ??= []).push(m);
         if (m.userData?.cull) this.cullables.push(m);
       }
       return list;
@@ -160,7 +160,7 @@ export class CityProps {
 
     // ---- district boundary (invisible walls behind the barricades) ---------------------------------
     for (const w of CITY.boundaryWalls()) this.#collider((w.x0 + w.x1) / 2, 4, (w.z0 + w.z1) / 2, w.x1 - w.x0, 8, w.z1 - w.z0);
-    if (this.shadowSplit) for (const im of this.cullables) { const tw = makeShadowTwin(im); if (tw) this.scene.add(tw); }
+    if (this.shadowSplit) for (const im of this.cullables) { const tw = makeShadowTwin(im); if (tw) { this.scene.add(tw); (this._added ??= []).push(tw); } }
     return this;
   }
 
@@ -227,6 +227,8 @@ export class CityProps {
    * v1.5.7: draw only the copies within `far` m of (px, pz) (default: the slider). With the shadow split, copies
    * within shadowNear go to the casting twin. Returns the number of instances left on screen.
    */
+  /** v2.7: a Random world has no old downtown – take every prop out of the scene (main.js also drops their colliders) */
+  hide() { for (const o of this._added ?? []) this.scene.remove(o); this.cullables = []; this.colliders = []; this.lightMats = []; this.hidden = true; }
   cull(px, pz, far = this.cullDist) {
     let total = 0;
     for (const im of this.cullables) total += cullInstanced(im, px, pz, far, this.shadowSplit ? this.shadowNear : 0);

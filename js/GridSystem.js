@@ -28,8 +28,18 @@ import * as THREE from 'three';
 import { createGrid } from './PowerGrid.js';
 import { signMaterialsZ } from './TownSigns.js';
 import { route9PoleSpots } from './CityLayout.js';
+import { WORLD } from './HeroSites.js';        // v2.7: the Random world plan (null in Classic)
+import { SEED, rngFor } from './WorldSeed.js';
 
-export const SUBSTATION = { x: 62, z: -266, ry: 0, name: 'County Substation' };   // a free 12 × 8 m pad in the yard (checked against roads, rail, containers, crates, the Freight Warehouse)
+export const SUBSTATION = { x: 62, z: -266, ry: 0, name: 'County Substation', where: 'in the Industrial & Rail Yard' };   // a free 12 × 8 m pad in the yard (checked against roads, rail, containers, crates, the Freight Warehouse)
+// v2.7: in a Random world the Riverside Power Station is the main station – its black-start yard (diesel, line fuses,
+// isolator) stands in the gap between the city and the plant's gate, so "restore main power" has the same target in every
+// seed, and every distance along the feeder is measured from there.
+if (WORLD) {
+  const st = WORLD.station, d = { E: [1, 0], W: [-1, 0], N: [0, 1], S: [0, -1] }[st.side];
+  Object.assign(SUBSTATION, { x: Math.round(st.gate[0] - d[0] * 11 - d[1] * 16), z: Math.round(st.gate[1] - d[1] * 11 + d[0] * 16), ry: 0,
+    name: 'Riverside Power Station', where: `at the ${WORLD.name} power plant` });
+}
 const ROUTE = 1.25;           // feeder length ≈ straight-line distance × 1.25 (lines follow the roads)
 const SURGE = { min: 900, max: 1500, warn: 30 };
 const STEPS = { gen: 'backup diesel', b0: 'line fuses', b1: 'isolator' };
@@ -38,7 +48,7 @@ export class GridSystem {
   /** @param {object} o { scene, loader, controller, game, hud, audio, utility, radio, heightAt, addColliders(obj, tag) } */
   constructor(o) {
     Object.assign(this, o);
-    this.grid = createGrid({ rules: { plantSteps: ['gen', 'b0', 'b1'], surgeFuseChance: 0.6, brk: { minLive: 300, rollEvery: 60, chance: 0.12 } } });
+    this.grid = createGrid({ rules: { plantSteps: ['gen', 'b0', 'b1'], surgeFuseChance: 0.6, brk: { minLive: 300, rollEvery: 60, chance: 0.12 } }, random: WORLD ? rngFor(SEED, 'breakers') : undefined });   // v2.7: seeded breaker trips in a Random world
     this.surgeT = null;            // seconds of energised grid until the next surge (null while down)
     this.heard = false;            // the line crew has told you where the substation is
     this.props = {}; this.root = null; this.lamp = null;
@@ -46,6 +56,8 @@ export class GridSystem {
     this.events = new EventTarget();   // v2.5e
     // v2.5e: the Route 9 poles on the county feeder (distance along the line ≈ straight line × ROUTE)
     this.r9 = route9PoleSpots().map((P) => ({ id: `r9-${P.i}`, x: P.x, z: P.z, d: Math.hypot(P.x - SUBSTATION.x, P.z - SUBSTATION.z) * ROUTE, dead: false }));
+    if (WORLD) for (const P of WORLD.poles) this.r9.push({ id: P.id, x: P.x, z: P.z, d: P.d, dead: false });   // v2.7: the new city's poles, real distance along the line
+    this.insideOf = null;          // v2.7: (building id) → is the player inside it? (main.js) – a trip there plays the breaker cue
   }
 
   // ------------------------------------------------------------------------------------------------ v2.5e: subscriptions
@@ -156,7 +168,7 @@ export class GridSystem {
     if (U) for (const it of U.items.values()) {
       if (it.use !== 'switch' || this._known.has(it.id) || !it.obj.parent) continue;
       const p = it.obj.getWorldPosition(new THREE.Vector3());
-      G.addBuilding(it.id, { D: Math.hypot(p.x - SUBSTATION.x, p.z - SUBSTATION.z) * ROUTE }); this._known.add(it.id); this._pos ??= {}; this._pos[it.id] = p;
+      G.addBuilding(it.id, { D: WORLD ? WORLD.feedD(p.x, p.z) : Math.hypot(p.x - SUBSTATION.x, p.z - SUBSTATION.z) * ROUTE });   // v2.7: along the generated line this._known.add(it.id); this._pos ??= {}; this._pos[it.id] = p;
     }
     for (const b of G.buildings()) { const s = U?.st(b.id); if (!s) continue; if (b.brk !== !!s.sw) G.setBreaker(b.id, !!s.sw); G.setGen(b.id, !!s.gen); }
   }
@@ -180,7 +192,8 @@ export class GridSystem {
       const s = e.id ? U?.st(e.id) : null, near = e.id && me && this._pos?.[e.id] ? Math.hypot(me.x - this._pos[e.id].x, me.z - this._pos[e.id].z) < 60 : false;
       if (e.type === 'trip') {
         if (s) s.sw = false;
-        if (e.why === 'random' && near) this.hud.toast('\u26A1 The main breaker TRIPPED — throw the knife switch again');
+        if (e.why === 'random' && this.insideOf?.(e.id)) { this.audio?.breakerTrip?.(); this.hud.toast('\u26A1 The lights die around you — the main breaker TRIPPED'); }   // v2.7: you are inside
+        else if (e.why === 'random' && near) this.hud.toast('\u26A1 The main breaker TRIPPED — throw the knife switch again');
       } else if (e.type === 'trip-warn' && near) this.hud.toast('The lights stutter…');
       else if (e.type === 'energised') {
         this.hud.toast(e.first ? '\u26A1 Grid energised — the start-up surge tripped every main breaker. Throw each building\u2019s knife switch to take power.' : '\u26A1 Grid energised — power is running down the lines', 7);
@@ -201,7 +214,7 @@ export class GridSystem {
   wantsCall() { return !this.grid.on && !this.heard; }
   call(radio) {
     this.heard = true;
-    radio.broadcast('Radio · line crew', `“This is county line crew, anyone on this channel. The grid is down. The ${SUBSTATION.name} in the Industrial & Rail Yard can black-start it: backup diesel, line fuses, then the isolator. We can't get there. Can you?”`, 9);
+    radio.broadcast('Radio · line crew', `“This is county line crew, anyone on this channel. The grid is down. The ${SUBSTATION.name} ${SUBSTATION.where} can black-start it: backup diesel, line fuses, then the isolator. We can't get there. Can you?”`, 9);
     this.onChange?.();
   }
   markers() { return !this.grid.on && this.heard ? [{ x: SUBSTATION.x, z: SUBSTATION.z, kind: 'grid', label: 'Substation' }] : []; }

@@ -62,6 +62,7 @@ export class CheatMenu {
         <div class="note">~6 m ahead of you, facing your way · full tank, trunk, ENTER prompt · up to 6 (the oldest makes room) · not saved</div>
       </div></details>
       <details open><summary>Quick teleports</summary><div class="body">
+        <div class="grid"><button class="b" data-tp="city" title="v2.7 – Random world only: Main Street in the new city">New city (Random world)</button><button class="b" data-tp="plant" title="v2.7 – Random world only: the Riverside Power Station gate (main power)">Power station (Random world)</button></div>
         <div class="grid"><button class="b" data-tp="start" title="v2.2a – outside the front door of the starting safehouse beside Highway 12 (BaseManager.STARTING_SAFEHOUSE_POS)">Safehouse / home (outside city)</button><button class="b" data-tp="downtown">Downtown plaza</button><button class="b" data-tp="suburbs" title="Each press: Maple Heights → Elm Park → Westfield → Northgate">Suburbs ▸</button><button class="b" data-tp="industrial">Industrial rail yard</button><button class="b" data-tp="town">Pine Creek</button><button class="b" data-tp="millbrook">Millbrook</button><button class="b" data-tp="oakridge">Oakridge</button><button class="b" data-tp="heart:nearest">Nearest Plague Heart</button></div>
       </div></details>
       <details><summary>World &amp; performance</summary><div class="body">

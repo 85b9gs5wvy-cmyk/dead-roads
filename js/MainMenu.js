@@ -69,6 +69,7 @@ const CSS = `
 #mainmenu button.big { cursor: pointer; padding: 15px 18px; font: 700 14px "Segoe UI", system-ui, sans-serif; letter-spacing: .3em; text-transform: uppercase; text-align: left;
   color: #e9e1d2; background: rgba(233,225,210,.05); border: 1px solid rgba(233,225,210,.18); border-left: 3px solid #c9a25c; transition: background .15s, padding .15s; }
 #mainmenu button.big:hover, #mainmenu button.big:focus-visible { background: rgba(201,162,92,.18); padding-left: 24px; outline: none; }
+#mainmenu .seedrow input { width: 100%; box-sizing: border-box; padding: 12px 14px; margin: 2px 0 6px; font: 600 14px "Segoe UI", system-ui, sans-serif; letter-spacing: .2em; color: #e9e1d2; background: rgba(0,0,0,.35); border: 1px solid rgba(201,162,92,.45); border-radius: 6px; }
 #mainmenu button.big small { display: block; margin-top: 4px; font-weight: 500; font-size: 11px; letter-spacing: .12em; text-transform: none; color: rgba(233,225,210,.6); }
 #mainmenu button.big.warn { border-left-color: #c8432f; }
 #mainmenu button.big.guide { border-left-color: rgba(233,225,210,.45); }
@@ -126,7 +127,7 @@ function build() {
         <h1>Dead Roads</h1>
         <div class="tag">Route 9 · after the fall</div>
         <div class="btns">
-          ${peek ? `<button class="big" data-act="continue">Continue<small>${peek.name ?? 'Survivor'} · Day ${peek.day} · ${peek.alive} alive · saved ${ago(peek.savedAt)}</small></button>` : ''}
+          ${peek ? `<button class="big" data-act="continue">Continue<small>${peek.name ?? 'Survivor'} · Day ${peek.day} · ${peek.alive} alive · saved ${ago(peek.savedAt)}${peek.seed !== null && peek.seed !== undefined ? ` · Random world #${peek.seed}` : ''}</small></button>` : ''}
           <button class="big ${peek ? 'warn' : ''}" data-act="new">New Game<small>${peek ? 'Starts a fresh community — your current save will be overwritten' : 'Three survivors, one safehouse, a long night ahead'}</small></button>
           <button class="big guide" data-act="guide">Controls &amp; survival guide<small>Searching, noise, rucksacks, permadeath, Plague Hearts</small></button>
         </div>
@@ -200,11 +201,28 @@ function build() {
     const nb = el.querySelector('[data-act="new"]');
     nb.addEventListener('click', () => {
       if (peek && !nb.dataset.confirm) { nb.dataset.confirm = '1'; nb.innerHTML = 'Are you sure?<small>Tap again to abandon your community and start over</small>'; return; }
-      start(false);
+      chooseWorld();
     });
   };
 
-  const start = async (continueSave) => {
+  // v2.7: which world – the hand-built Classic county, or a Random world built from a seed (blank = a new random one).
+  // The seed is handed to main.js in __GAME_OPTS; WorldSeed.js reads it before the world is built, and every save keeps it.
+  const chooseWorld = () => {
+    const box = el.querySelector('.btns');
+    box.innerHTML = `
+      <button class="big" data-act="classic">Classic county<small>The hand-built county, its towns and downtown – the world you know</small></button>
+      <button class="big" data-act="random">Random world<small>A new city, power station, roads and grid placed by a seed – the same seed always builds the same world</small></button>
+      <div class="seedrow"><input id="mm-seed" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="Seed (blank = random)" aria-label="World seed"></div>
+      <button class="big guide" data-act="back">Back</button>`;
+    box.querySelector('[data-act="classic"]').addEventListener('click', () => start(false, null));
+    box.querySelector('[data-act="random"]').addEventListener('click', () => {
+      const v = String(box.querySelector('#mm-seed').value || '').replace(/[^0-9]/g, '');
+      start(false, v ? Number(v) % 1000000 : 1 + Math.floor(Math.random() * 999999));
+    });
+    box.querySelector('[data-act="back"]').addEventListener('click', () => render());
+  };
+
+  const start = async (continueSave, seed = null) => {
     const touch = settings.controls === 'touch' || (settings.controls === 'auto' && touchDetected);
     if (!continueSave) SaveSystem.clear();
     window.__GAME_OPTS = {
@@ -213,6 +231,7 @@ function build() {
       renderDistance: clampRenderDistance(settings.renderDistance),
       touch,
       continueSave,
+      ...(continueSave ? {} : { seed }),   // v2.7: null = Classic, a number = that Random world (a continued save brings its own)
     };
     if (touch) {   // fullscreen + landscape where the browser allows it (needs this user gesture)
       try { await document.documentElement.requestFullscreen?.({ navigationUI: 'hide' }); } catch { /* ignore */ }

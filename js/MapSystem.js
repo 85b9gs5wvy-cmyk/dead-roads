@@ -54,7 +54,7 @@ export class MapSystem {
    */
   constructor(o) {
     Object.assign(this, o);
-    this.region = 'city';   // v1.7: 'city' (downtown + suburbs) or 'world' (+ Route 9 North and beyond)
+    this.region = 'world';   // v2.7: the map always shows the whole world (zoom in for detail) – the city / countryside toggle is gone
     this.#setBounds();
     this.radio = null;          // set later (RadioSystem) – adds event icons
     this.hearts = null;         // Phase 7: PlagueHeartSystem – pulsing crimson icons
@@ -79,7 +79,7 @@ export class MapSystem {
         <span><i style="background:${COL.heart}"></i>Plague Heart</span><span><i style="background:#8fb0ff"></i>Contact</span><span><i style="background:#ffd98a;border-radius:0;transform:rotate(45deg)"></i>Contract</span><span><i style="background:${COL.follower}"></i>Follower</span><span><i style="background:${COL.way}"></i>Waypoint</span></div>
         <span class="mstat"></span>
         <div style="display:flex;gap:6px;align-items:center"><div class="zoom"><button data-zout title="Zoom out">−</button><button data-zin title="Zoom in">+</button><button data-me title="Centre on me">◎</button></div>
-        ${o.city?.WORLD_BOUNDS ? '<button data-region>Show countryside</button>' : ''}<button data-lore hidden title="Show / hide discovery pins">Lore: on</button><button data-clear>Clear</button><button data-close>Close</button></div></div></div>`;
+        <button data-lore hidden title="Show / hide discovery pins">Lore: on</button><button data-clear>Clear</button><button data-close>Close</button></div></div></div>`;
     document.body.appendChild(el);
     this.canvas = el.querySelector('canvas'); this.ctx = this.canvas.getContext('2d');
     el.querySelector('[data-close]').addEventListener('click', (e) => { e.stopPropagation(); this.close(); });
@@ -144,7 +144,8 @@ export class MapSystem {
   open() {
     if (this.isOpen) return;
     const B = this.city?.BOUNDS, p = this.controller?.position;
-    if (B && p && this.city.WORLD_BOUNDS) { const K = this.city.CENTRAL; if (K ? !this.city.inZone(K, p.x, p.z, -10) : !this.city.inCity(p.x, p.z, 4)) this.setRegion('world'); }   // v2.0: anywhere out of town
+    // v2.7: no city / countryside switching – the whole world is always on the map; the first time it opens zoomed in on you
+    if (!this._opened) { this._opened = true; this.zoom = 6; }
     if (this.zoom > 1) { const q = this.controller.position; this.center = { x: q.x, z: q.z }; }   // zoomed in: open on yourself
     this.el.classList.add('show'); document.body.classList.add('map-open'); this.#layout(); this.#draw(); this.onOpen?.(); }
   close() {
@@ -286,8 +287,8 @@ export class MapSystem {
     const text = (t, x, z, along) => { const [px, py] = this.toMap(x, z); this.#baseLabel(g, t, px, py, (along === 'z' ? Math.PI / 2 : 0) + this.turn); };
     g.fillStyle = '#2b2d22'; g.fillRect(0, 0, w, h);                                   // fields / hills outside
     if (C.COUNTRY) this.#countryLayer(g, R, poly0);   // v2.1 Stage D: the city view needs the districts and their streets too
-    for (const z of C.ZONES ?? [C.DISTRICT]) R(z, '#3a3832');                          // lots & yards (v1.4: district + downtown)
-    for (const k of Object.values(C.LOTS)) R(k, '#433f35');
+    if (this.oldCity !== false) for (const z of C.ZONES ?? [C.DISTRICT]) R(z, '#3a3832');   // v2.7: not in a Random world                          // lots & yards (v1.4: district + downtown)
+    if (this.oldCity !== false) for (const k of Object.values(C.LOTS)) R(k, '#433f35');
     const A = C.AVENUE, AV = C.AVENUES ?? [A];
     for (const r of C.sidewalkRects()) R(r, '#7d786d');                                // sidewalks
     for (const a of C.ALLEYS) R(a, '#4c4943');                                         // alleys
@@ -329,7 +330,7 @@ export class MapSystem {
     for (const st of C.STREETS) text(st.name.toUpperCase(), st.x0 >= 40 || st.x1 <= -40 ? (st.x0 + st.x1) / 2 - 14 : st.x1 > 50 ? 33 : st.x1 - 26, st.z + 1.4, 'x');
     g.font = `600 ${Math.round(7 * s)}px "Segoe UI", sans-serif`; g.fillStyle = 'rgba(233,225,210,.35)';
     text('WEST ALLEY', -28.9, -100, 'z'); text('EAST ALLEY', 27.1, -100, 'z');
-    if (C.DOWNTOWN) { g.fillStyle = 'rgba(233,225,210,.3)'; g.font = `700 ${Math.round(11 * s)}px "Segoe UI", sans-serif`; text('DOWNTOWN', -46, 96, 'x'); }
+    if (C.DOWNTOWN && this.oldCity !== false) { g.fillStyle = 'rgba(233,225,210,.3)'; g.font = `700 ${Math.round(11 * s)}px "Segoe UI", sans-serif`; text('DOWNTOWN', -46, 96, 'x'); }
     // north arrow + scale
     g.fillStyle = 'rgba(233,225,210,.6)'; g.font = `600 ${Math.round(10 * s)}px "Segoe UI", sans-serif`;
     g.fillText(this.rot ? '◀ N' : 'N ▲', 8 * s, 16 * s);
@@ -357,7 +358,7 @@ export class MapSystem {
       g.stroke();
     }
     for (const Zn of C.FLAT_ZONES ?? []) R(Zn, 'rgba(60,58,54,.92)');
-    for (const Zn of (C.CITY_DISTRICTS ?? []).filter((d) => d.kind === 'park')) R(Zn, 'rgba(52,74,40,.75)');   // v2.0 Stage D lots; v2.1: + the new districts (under their streets)
+    for (const Zn of (this.oldCity === false ? [] : C.CITY_DISTRICTS ?? []).filter((d) => d.kind === 'park')) R(Zn, 'rgba(52,74,40,.75)');   // v2.0 Stage D lots; v2.1: + the new districts (under their streets)
     for (const r of C.ROADS ?? []) {
       const styles = r.dirt ? [['#4a3a28', (r.half + r.shoulder) * 2], ['#8a7050', r.half * 2]] : r.city ? [['#7d786d', (r.half + r.shoulder) * 2], ['#56534d', r.half * 2]] : [['#2a2925', (r.half + r.shoulder) * 2], ['#56534d', r.half * 2]];   // v2.1: dirt tracks brown, city streets with sidewalks
       for (const [col, w] of styles) {

@@ -47,7 +47,7 @@ export const DH_SITES = {
   },
   redline: {
     id: 'redline', name: 'Redline Auto & Speed Shop', sub: 'Garage, dyno and gas pumps', model: './models/dh_redline.glb',
-    x: 360, z: -200, ry: -Math.PI / 2,
+    x: 374, z: -162, ry: -Math.PI / 2,   // v2.7: moved ≥ 160 m from the Ash Reaver camp (was x: 360, z: -200, ry: -Math.PI / 2)
     rect: { x0: -16.5, x1: 16.5, z0: -13.5, z1: 18.8 },
     pad: { r0: 30, r1: 52 }, view: 340,
     cols: [[0,0,15,10],[2.1,15.2,0.2,0.2],[5.5,15.2,0.2,0.2],[3.8,15.2,2.3,0.9],[-14.15,11.8,0.35,0.4],[-13.8,15.2,1,2],[-8.6,-11.3,2.8,1.1],[7,-11.35,2.5,1.05]],
@@ -58,7 +58,9 @@ export const DH_SITES = {
     x: 500, z: 260, ry: 0,
     rect: { x0: -24.5, x1: 20.5, z0: -9.3, z1: 23.8 },
     pad: { r0: 39, r1: 61 }, view: 380,
-    cols: [[0,0,11,8],[6.5,14,1.4,2.4],[-8.5,20.5,1.4,2.4],[-22,19,1.4,2.4],[18,15,1.4,2.4],[-21.5,1.2,0.28,0.28],[-14.5,10.7,0.28,0.28],[-5,12.8,0.25,0.25],[-5,9.6,1.4,0.3],[4.8,9.6,1.4,0.3]],
+    // v2.7 step 2: the four parked-car boxes are gone – those cars were Dead Harvest lot dressing, not part of the police
+    // model, and the re-baked file no longer carries them (invisible walls otherwise)
+    cols: [[0,0,11,8],[-21.5,1.2,0.28,0.28],[-14.5,10.7,0.28,0.28],[-5,12.8,0.25,0.25],[-5,9.6,1.4,0.3],[4.8,9.6,1.4,0.3]],
     dress: { sawhorse: [], pole: [] },
   },
   hospital: {
@@ -120,7 +122,7 @@ export const DH_SITES = {
   },
   cornerstore: {
     id: 'cornerstore', name: 'Corner Store', sub: '24-hour convenience store', model: './models/dh_cornerstore.glb',
-    x: 340, z: 400, ry: -Math.PI / 2,
+    x: 388, z: 268, ry: Math.PI / 2,   // v2.7: moved ≥ 160 m from the Ironroad caravan stop (was x: 340, z: 400, ry: -Math.PI / 2)
     rect: { x0: -9.3, x1: 9.3, z0: -7.3, z1: 8.6 },
     pad: { r0: 17, r1: 30 }, view: 300,
     cols: [[0,0,8,6]],

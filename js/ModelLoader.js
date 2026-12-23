@@ -46,6 +46,9 @@ for (const g of ['crowbar', 'pistol_9mm', 'shotgun_pump']) MODEL_REV[`${g}.glb`]
 // corner store – the CORNER MARKET fascia redrawn at the board's real aspect; luger – the polished v2.3e file restored
 // (the repo had the unpolished source back under the same name)
 Object.assign(MODEL_REV, { 'zombie_shambler.glb': 'p3', 'stylized_sportcar2.glb': 'v2', 'pickup_truck.glb': 'b2', 'rusted_car.glb': 'r1', 'corner_store.glb': 's1', 'luger_p08.glb': 'e3' });
+// v2.7 step 2: the 15 city buildings were re-baked as shell + inside under their old shell names – phones must not keep
+// the old v2.5f / v2.6.2 files (the *_in.glb insides are new paths and need no revision)
+for (const k of ['rusty_anchor', 'riverside_power', 'school', 'fire', 'redline', 'police', 'hospital', 'apartments', 'birch', 'hawthorne', 'maple', 'depot', 'northgate', 'cornerstore', 'willow']) MODEL_REV[`dh_${k}.glb`] = 'c2';
 const revUrl = (url) => { const f = url.split('/').pop(), r = MODEL_REV[f]; return r ? `${url}${url.includes('?') ? '&' : '?'}rev=${r}` : url; };
 // v2.3 polish: when a phone strips a character's ORM map, its roughness falls back to the material factor (1.0 =
 // chalky). Use the texture's average instead, per material, and no metal at all (the old floor was 20 % metal).

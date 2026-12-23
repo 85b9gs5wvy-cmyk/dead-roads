@@ -31,7 +31,7 @@ export const SaveSystem = {
     const d = this.load(); if (!d) return null;
     const alive = (d.community?.survivors ?? []).filter((s) => s.status !== 'kia');
     if (!alive.length) return null;
-    return { day: d.day ?? 1, hour: d.hour ?? 12, alive: alive.length, savedAt: d.savedAt, name: d.community.survivors[d.community.activeIndex]?.name };
+    return { day: d.day ?? 1, hour: d.hour ?? 12, alive: alive.length, savedAt: d.savedAt, name: d.community.survivors[d.community.activeIndex]?.name, seed: Number.isFinite(d.seed) ? d.seed : null };   // v2.7: seed → Random world
   },
 };
 
@@ -51,6 +51,7 @@ export class SaveManager {
     const p = controller.position;
     return {
       v: 1, savedAt: Date.now(), world: WORLD,
+      ...(this.seed ?? {}),   // v2.7: { seed, gen } in a Random world (set by main.js); absent in Classic, so Classic saves keep their exact shape
       day: dayNight.day, hour: dayNight.hour,
       resources: { ...game.resources }, rucksack: game.rucksack, durability: game.weaponDurability,
       community: {

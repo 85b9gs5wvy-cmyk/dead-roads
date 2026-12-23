@@ -1,0 +1,291 @@
+// WorldGen.js – v2.7: the seeded Random world. Pure planning (no three.js); HeroSites.js calls initWorld() once, at load,
+// before anything is built. Classic worlds (WorldSeed.SEED === null) never run any of this.
+//
+// Strict order – each stage only uses what the stages before it decided:
+//   1. POWER STATION  the Riverside Power Station is placed first, on open, gently rolling land just outside the county,
+//                     clear of rivers, roads, POIs, landmarks and faction camps. It is the "restore main power" target in
+//                     every seed (GridSystem moves the black-start yard to its gate) and the origin of the grid.
+//   2. ROADS          the new city grows from the station: two east–west and three north–south streets, the plant road
+//                     out to the station's gate, and one connector from the city to the nearest existing road.
+//   3. POWER GRID     service poles along every new road, each with its distance along the feeder from the station
+//                     (feedD) – buildings and poles get their energising time from where they really are on the line.
+//   4. EVERYTHING ELSE 24 plots along the streets get the 14 other Dead Harvest buildings, seven Dead Roads enterable
+//                     buildings and three filler towers (a seeded shuffle); then H-9, the cemetery and Fort Harvest get
+//                     seeded spots out in the open world. Lore pins, camps, Plague Hearts, POIs and the county towns keep
+//                     their places (saves and quests point at them), and every new site keeps clear of them.
+//
+// Every placement is a pure function of the seed (WorldSeed.rngFor(seed, stage)), so the same seed rebuilds the same
+// world and saved keys (building ids, landmark ids) never move.
+import * as CITY from './CityLayout.js';
+import { CAMPS, CAMP_R } from './FactionSites.js';
+import { SEED, GEN_VERSION, rngFor } from './WorldSeed.js';
+import { LORE_PINS } from './LorePins.js';
+
+export const CITY_NAME = 'Harlow';             // placeholder name for the new city (change freely – nothing keys on it)
+export const CITY_HALF = { x: 216, z: 132 };  // the plot grid's half-extent around its centre (m)
+export const STREET = { half: 4.2, shoulder: 1.4 };
+export const ROW_Z = 75;                      // the two east–west streets run at centre z ± 75
+export const PLOT_X = [-165, -105, -45, 45, 105, 165];
+export const SETBACK = 11;                    // street centre → building front (lane, shoulder, sidewalk, a yard)
+const GAP = 22;                               // city edge → station front / connector start
+const CITY_IDS = ['anchor', 'school', 'fire', 'redline', 'police', 'hospital', 'apartments', 'birch', 'hawthorne', 'maple', 'depot', 'northgate', 'cornerstore', 'willow'];
+const DR_ENTER = ['corner_store', 'clinic_interior', 'diner_cafe', 'hardware_store', 'apartment_2story', 'house_2story', 'gas_station'];
+const DR_NAMES = { corner_store: 'Harlow Market', clinic_interior: 'Harlow Pharmacy', diner_cafe: 'Main Street Diner', hardware_store: 'Harlow Hardware',
+  apartment_2story: 'Second Street Flats', house_2story: 'The Linden House', gas_station: 'Harlow Fuel' };
+const TOWERS = ['office_tower', 'apartment_tower', 'office_tower'];
+const OUTLYING = ['h9', 'cemetery', 'fort'];
+
+// ---------------------------------------------------------------------------------------------------------- geometry
+/** plot-local → world, three.js rotation.y convention (same as HeroSites.heroToWorld) */
+export function rot(ry, lx, lz) { const c = Math.cos(ry), s = Math.sin(ry); return [lx * c + lz * s, -lx * s + lz * c]; }
+/** world AABB of a local rect turned by ry and placed at (x, z) */
+export function worldRect(x, z, ry, r, m = 0) {
+  const P = [[r.x0, r.z0], [r.x1, r.z0], [r.x0, r.z1], [r.x1, r.z1]].map(([a, b]) => rot(ry, a, b));
+  return { x0: x + Math.min(...P.map((p) => p[0])) - m, x1: x + Math.max(...P.map((p) => p[0])) + m, z0: z + Math.min(...P.map((p) => p[1])) - m, z1: z + Math.max(...P.map((p) => p[1])) + m };
+}
+const overlap = (a, b, m = 0) => a.x0 - m < b.x1 && b.x0 - m < a.x1 && a.z0 - m < b.z1 && b.z0 - m < a.z1;
+const inRect = (r, x, z, m = 0) => x > r.x0 - m && x < r.x1 + m && z > r.z0 - m && z < r.z1 + m;
+
+/** open land? county (+80 m), rivers, existing roads, POIs, landmarks, camps and the world edge all keep away */
+function landOk(R, m, extra = []) {
+  const W = CITY.WORLD_BOUNDS;
+  if (R.x0 < W.x0 + 260 || R.x1 > W.x1 - 260 || R.z0 < W.z0 + 260 || R.z1 > W.z1 - 260) return false;
+  for (const P of CITY.POIS) if (inRect(R, P.x, P.z, m + 90)) return false;
+  for (const L of CITY.OUTER_LANDMARKS) if (inRect(R, L.x, L.z, m + 60)) return false;
+  for (const c of CAMPS) if (inRect(R, c.x, c.z, m + CAMP_R + 140)) return false;
+  for (const o of extra) if (overlap(R, o, m)) return false;
+  const st = 16;
+  for (let x = R.x0 - m; x <= R.x1 + m; x += st) for (let z = R.z0 - m; z <= R.z1 + m; z += st) {
+    if (CITY.outsideCounty(x, z) < 80) return false;
+    if (Math.abs(z - CITY.ashZ(x)) < CITY.ASH_RIVER.half + 70 || z < CITY.ashZ(x)) return false;   // the city stays on the county side of the Ash River
+    if (Math.abs(x - CITY.riverX(z)) < CITY.RIVER.half + 50) return false;
+    const q = CITY.roadQuery(x, z); if (q && q.d < q.road.half + q.road.shoulder + 12) return false;
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------------------------------------- the plan
+/**
+ * @param {number} seed
+ * @param {object} sites HERO_SITES as authored (rects, doors): plant, the 14 city buildings, h9 / cemetery / fort
+ * @returns the world plan (all world coordinates, metres)
+ */
+export function planWorld(seed, sites) {
+  const plan = { seed, gen: GEN_VERSION, name: CITY_NAME, roads: [], poles: [], place: {}, lots: [], notes: [] };
+  const plant = sites.plant, pdoor = plantDoorX(plant);
+
+  // ---- 1. power station (with the city it will feed) ---------------------------------------------------------------
+  const R1 = rngFor(seed, 'station');
+  const SIDES = { E: { ry: -Math.PI / 2, dir: [1, 0] }, W: { ry: Math.PI / 2, dir: [-1, 0] }, N: { ry: Math.PI, dir: [0, 1] }, S: { ry: 0, dir: [0, -1] } };
+  let found = null;
+  for (let tries = 0; tries < 600 && !found; tries++) {
+    const a = R1() * Math.PI * 2, d = 700 + R1() * 900, cx = Math.round(Math.cos(a) * d), cz = Math.round(215 + Math.sin(a) * d * 1.15);
+    const side = 'EWNS'[Math.floor(R1() * 4)], streetZ = R1() < 0.5 ? -ROW_Z : ROW_Z;
+    const S = stationAt(cx, cz, side, streetZ, plant, pdoor, SIDES);
+    const cityR = { x0: cx - CITY_HALF.x, x1: cx + CITY_HALF.x, z0: cz - CITY_HALF.z, z1: cz + CITY_HALF.z };
+    if (!landOk(S.rect, 20) || !landOk(cityR, 30)) continue;
+    found = { cx, cz, side, streetZ, S, cityR };
+  }
+  if (!found) { plan.notes.push('no open site for the station – fell back to Classic'); return null; }
+  const { cx, cz, side, streetZ, S: ST, cityR } = found;
+  plan.station = { id: 'plant', x: ST.x, z: ST.z, ry: ST.ry, side, gate: ST.gate, rect: ST.rect };
+  plan.city = { name: CITY_NAME, x: cx, z: cz, rect: cityR, side };
+  plan.place.plant = { x: ST.x, z: ST.z, ry: ST.ry };
+
+  // ---- 2. roads ----------------------------------------------------------------------------------------------------
+  const mk = (id, name, pts, o = {}) => ({ id: `nc_${id}`, name, half: STREET.half, shoulder: STREET.shoulder, gen: true, pts: pts.map(([x, z]) => [Math.round(x * 10) / 10, Math.round(z * 10) / 10]), ...o });
+  const HX = CITY_HALF.x - 11, ext = GAP + 2;
+  // east–west: Main Street (−75) and Second Street (+75); one of them runs on out to the station when it sits east / west
+  const ew = (z) => { let x0 = cx - HX, x1 = cx + HX; if ((side === 'E' || side === 'W') && z === cz + streetZ) { if (side === 'E') x1 = ST.gate[0]; else x0 = ST.gate[0]; } return [[x0, z], [x1, z]]; };
+  plan.roads.push(mk('main', 'Main Street', ew(cz - ROW_Z), { city: true }), mk('second', 'Second Street', ew(cz + ROW_Z), { city: true }));
+  // north–south: West End, Centre Street (runs on to the station when it sits north / south), East End
+  const ns = (x, id, name) => { let z0 = cz - ROW_Z, z1 = cz + ROW_Z; if ((side === 'N' || side === 'S') && x === cx) { if (side === 'N') z1 = ST.gate[1]; else z0 = ST.gate[1]; } return mk(id, name, [[x, z0], [x, z1]], { city: true }); };
+  plan.roads.push(ns(cx - HX, 'west', 'West End'), ns(cx, 'centre', 'Centre Street'), ns(cx + HX, 'east', 'East End'));
+  // the connector: from the city side that faces the county, to the nearest existing road
+  const R2 = rngFor(seed, 'roads');
+  const toCounty = [0 - cx, 215 - cz], L = Math.hypot(...toCounty);
+  const exits = { E: [cx + HX, cz - ROW_Z], W: [cx - HX, cz - ROW_Z], N: [cx, cz + ROW_Z], S: [cx, cz - ROW_Z] };   // never the station's side
+  const outDir = { E: [1, 0], W: [-1, 0], N: [0, 1], S: [0, -1] };
+  // try the exit sides in order of how well they face the county; keep the first whose road stays clear of the city and
+  // the station (else it bends round the nearest city corner)
+  const order = Object.keys(exits).filter((k) => k !== side).sort((a, b) => (outDir[b][0] * toCounty[0] + outDir[b][1] * toCounty[1]) / L - (outDir[a][0] * toCounty[0] + outDir[a][1] * toCounty[1]) / L);
+  const blocked = [{ ...cityR }, ST.rect].map((r) => ({ x0: r.x0 - 8, x1: r.x1 + 8, z0: r.z0 - 8, z1: r.z1 + 8 }));
+  const clearPath = (pts) => { for (let k = 1; k < pts.length; k++) { const [ax, az] = pts[k - 1], [bx, bz] = pts[k], n = Math.ceil(Math.hypot(bx - ax, bz - az) / 4); for (let i = 0; i <= n; i++) { const x = ax + (bx - ax) * i / n, z = az + (bz - az) * i / n; if (blocked.some((r) => inRect(r, x, z))) return false; } } return true; };
+  let conn = null;
+  const amp = 10 + R2() * 22, ph = R2() * 6.28;
+  const wiggle = (from, to) => {
+    const out = [], dx = to[0] - from[0], dz = to[1] - from[1], len = Math.hypot(dx, dz), n = Math.max(1, Math.round(len / 110)), nx = -dz / (len || 1), nz = dx / (len || 1);
+    for (let i = 1; i < n; i++) { const t = i / n, w = Math.sin(t * Math.PI) * amp * Math.sin(ph + t * 5); out.push([from[0] + dx * t + nx * w, from[1] + dz * t + nz * w]); }
+    return out;
+  };
+  for (const ks of order) {
+    const [ex, ez] = exits[ks], od = outDir[ks];
+    const start = [ex, ez], lead = [ex + od[0] * (CITY_HALF.x - HX + ext), ez + od[1] * (CITY_HALF.z - ROW_Z + ext)];
+    const target = nearestRoadPoint(lead[0], lead[1]); if (!target) continue;
+    let pts = [start, lead, ...wiggle(lead, [target.x, target.z]), [target.x, target.z]];
+    if (!clearPath(pts.slice(1))) {
+      // bend round the city corner nearest the target, 40 m out
+      const corners = [[cityR.x0 - 40, cityR.z0 - 40], [cityR.x1 + 40, cityR.z0 - 40], [cityR.x0 - 40, cityR.z1 + 40], [cityR.x1 + 40, cityR.z1 + 40]];
+      const cn = corners.sort((a, b) => Math.hypot(a[0] - target.x, a[1] - target.z) - Math.hypot(b[0] - target.x, b[1] - target.z))[0];
+      const elbow = Math.abs(od[0]) ? [lead[0], cn[1]] : [cn[0], lead[1]];
+      pts = [start, lead, elbow, cn, ...wiggle(cn, [target.x, target.z]), [target.x, target.z]];
+      if (!clearPath(pts.slice(1))) continue;
+    }
+    conn = pts; plan.connector = { from: start, to: [target.x, target.z], road: target.road.id, side: ks };
+    break;
+  }
+  if (!conn) { plan.notes.push('connector: no clear route'); return null; }
+  plan.roads.push(mk('link', `${CITY_NAME} Road`, conn));
+
+  // ---- 3. power grid: poles along the new roads, distance along the feeder from the station gate ------------------
+  const graph = roadGraph(plan.roads, ST.gate);
+  plan.feedD = (x, z) => feedDistance(graph, x, z);
+  const rects = [];   // filled in stage 4 (poles stay off building plots) – poles are placed after the plots below
+
+  // ---- 4. everything else ----------------------------------------------------------------------------------------
+  const R4 = rngFor(seed, 'plots');
+  const plots = [];
+  for (const [ri, row] of [[0, { s: -ROW_Z, ry: 0 }], [1, { s: -ROW_Z, ry: Math.PI }], [2, { s: ROW_Z, ry: 0 }], [3, { s: ROW_Z, ry: Math.PI }]]) {
+    PLOT_X.forEach((px, i) => plots.push({ n: ri * 6 + i, px, s: row.s, ry: row.ry, central: Math.abs(px) < 60 }));
+  }
+  // the three towers take central plots (the modern block), the rest is a seeded shuffle
+  const central = shuffle(plots.filter((p) => p.central), R4), outer = plots.filter((p) => !p.central);
+  const towerPlots = central.slice(0, TOWERS.length), rest = shuffle([...central.slice(TOWERS.length), ...outer], R4);
+  const items = shuffle([...CITY_IDS.map((id) => ({ kind: 'dh', id, r: sites[id].rect })), ...DR_ENTER.map((m) => ({ kind: 'dr', model: m, r: CITY.FOOT[m] }))], R4);
+  const putOn = (p, r) => {   // centre of a local rect so its front edge stands SETBACK from the street, centred on the plot
+    const front = r.z1, mid = (r.x0 + r.x1) / 2;
+    if (p.ry === 0) return { x: cx + p.px - mid, z: cz + p.s - SETBACK - front, ry: 0 };
+    return { x: cx + p.px + mid, z: cz + p.s + SETBACK + front, ry: Math.PI };
+  };
+  items.forEach((it, i) => {
+    const p = rest[i], at = putOn(p, it.r);
+    rects.push(worldRect(at.x, at.z, at.ry, it.r, 1));
+    if (it.kind === 'dh') plan.place[it.id] = { ...at, plot: p.n };
+    else plan.lots.push({ id: `nc_${p.n}`, model: it.model, name: DR_NAMES[it.model], x: at.x, z: at.z, ry: at.ry, enter: true, plot: p.n });
+  });
+  towerPlots.forEach((p, i) => { const m = TOWERS[i], at = putOn(p, CITY.FOOT[m]); rects.push(worldRect(at.x, at.z, at.ry, CITY.FOOT[m], 1)); plan.lots.push({ id: `nc_t${p.n}`, model: m, x: at.x, z: at.z, ry: at.ry, enter: false, plot: p.n, tint: i }); });
+
+  // poles (stage 3 output, placed now that the plots are known): every 36 m, 7 m off the centre line, off every plot
+  for (const r of plan.roads) {
+    const segs = r.pts; let carry = 18;
+    for (let k = 0; k < segs.length - 1; k++) {
+      const [ax, az] = segs[k], [bx, bz] = segs[k + 1], len = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / (len || 1), uz = (bz - az) / (len || 1);
+      for (let t = carry; t < len; t += 36) {
+        const x = ax + ux * t - uz * 7, z = az + uz * t + ux * 7;
+        if (rects.some((R) => inRect(R, x, z, 1.5)) || inRect(ST.rect, x, z, 2)) continue;
+        if (plan.poles.some((q) => Math.hypot(q.x - x, q.z - z) < 14)) continue;
+        plan.poles.push({ id: `nc-${plan.poles.length}`, x: Math.round(x * 10) / 10, z: Math.round(z * 10) / 10, ry: Math.atan2(ux, uz), d: Math.round(plan.feedD(x, z)) });
+      }
+      carry = Math.max(0, 36 - ((len - carry) % 36));
+    }
+  }
+
+  // outlying compounds: seeded spots, square to the world, clear of everything above and of each other
+  const R5 = rngFor(seed, 'outlying');
+  const taken = [cityR, ST.rect];
+  for (const id of OUTLYING) {
+    const s = sites[id]; if (!s) continue;
+    let spot = null;
+    for (let tries = 0; tries < 500 && !spot; tries++) {
+      const a = R5() * Math.PI * 2, d = 650 + R5() * 1400, x = Math.round(Math.cos(a) * d), z = Math.round(215 + Math.sin(a) * d * 1.2), ry = Math.floor(R5() * 4) * Math.PI / 2;
+      const r = worldRect(x, z, ry, s.rect);
+      if (!landOk(r, 25, taken.map((t) => ({ x0: t.x0 - 150, x1: t.x1 + 150, z0: t.z0 - 150, z1: t.z1 + 150 })))) continue;
+      spot = { x, z, ry, rect: r };
+    }
+    if (spot) { plan.place[id] = { x: spot.x, z: spot.z, ry: spot.ry }; taken.push(spot.rect); }
+    else plan.notes.push(`${id}: no open spot – kept its Classic place`);
+  }
+  // three Plague Hearts that stood in the old downtown move to the new city's outskirts (ids stay – saves map)
+  const R6 = rngFor(seed, 'hearts'); plan.hearts = [];
+  for (let tries = 0; tries < 900 && plan.hearts.length < 3; tries++) {
+    const side = Math.floor(R6() * 4), t = R6() * 2 - 1, out = 45 + R6() * 45;
+    const x = side < 2 ? cx + t * CITY_HALF.x : cx + (side === 2 ? 1 : -1) * (CITY_HALF.x + out), z = side < 2 ? cz + (side === 0 ? 1 : -1) * (CITY_HALF.z + out) : cz + t * CITY_HALF.z;
+    const r = { x0: x - 10, x1: x + 10, z0: z - 10, z1: z + 10 };
+    if (taken.some((T) => inRect(T, x, z, 30)) || plan.roads.some((rd) => rd.pts.some((p2, i) => i && segDist(rd.pts[i - 1], p2, x, z) < 20))) continue;
+    if (!landOk(r, 10) || plan.hearts.some((h) => Math.hypot(h.x - x, h.z - z) < 120)) continue;
+    plan.hearts.push({ x: Math.round(x), z: Math.round(z) });
+  }
+  // two of the parked cars that waited in the old downtown wait on Main and Second Street instead
+  plan.parking = { car2: { x: cx - 120, z: cz - ROW_Z + 6.4, yaw: 0, where: `Main Street, ${CITY_NAME}` }, sportcar2: { x: cx + 120, z: cz + ROW_Z - 6.4, yaw: Math.PI, where: `Second Street, ${CITY_NAME}` } };
+  plan.rects = rects;
+  return plan;
+}
+function segDist(a, b, x, z) { const dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / L2)); return Math.hypot(x - a[0] - dx * t, z - a[1] - dz * t); }
+
+/** where on the plant's front its gate (the shutter / main door) is: Dead Harvest door spec, or the front centre */
+function plantDoorX() { return 0; }   // the plant's forecourt opens at its front centre (Dead Harvest rect z1 = the forecourt edge)
+
+/** station centre for a city at (cx, cz): its gate faces the city across the GAP, on the street line */
+function stationAt(cx, cz, side, streetZ, plant, doorX, SIDES) {
+  const { ry, dir } = SIDES[side], r = plant.rect;
+  const gateW = side === 'E' || side === 'W' ? [cx + dir[0] * (CITY_HALF.x + GAP), cz + streetZ] : [cx, cz + dir[1] * (CITY_HALF.z + GAP)];
+  const [fx, fz] = rot(ry, doorX, r.z1);   // the front-centre point, turned
+  const x = gateW[0] - fx, z = gateW[1] - fz;
+  return { x, z, ry, gate: gateW, rect: worldRect(x, z, ry, r) };
+}
+
+/** nearest point on an existing (non-generated) road */
+function nearestRoadPoint(x, z) {
+  let best = null;
+  for (const r of CITY.ROADS) {
+    if (r.gen || !r.samples) continue;
+    for (let i = 0; i < r.samples.length; i += 4) { const [sx, sz] = r.samples[i], d = (sx - x) ** 2 + (sz - z) ** 2; if (!best || d < best.d) best = { d, x: sx, z: sz, road: r }; }
+  }
+  return best;
+}
+
+/** junction graph of the new roads: Dijkstra from the station gate; feedDistance(x, z) = metres along the line */
+function roadGraph(roads, gate) {
+  const segs = [];
+  for (const r of roads) { let s = 0; for (let k = 0; k < r.pts.length - 1; k++) { const [ax, az] = r.pts[k], [bx, bz] = r.pts[k + 1], len = Math.hypot(bx - ax, bz - az); segs.push({ r, ax, az, bx, bz, len, s0: s }); s += len; } }
+  const proj = (x, z) => { let best = null; for (const g of segs) { const dx = g.bx - g.ax, dz = g.bz - g.az, L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - g.ax) * dx + (z - g.az) * dz) / L2)), px = g.ax + dx * t, pz = g.az + dz * t, d = Math.hypot(x - px, z - pz); if (!best || d < best.d) best = { d, r: g.r, s: g.s0 + g.len * t, x: px, z: pz }; } return best; };
+  // nodes: every road end, plus where an end meets another road; each node sits on one or two roads
+  const nodes = [];
+  for (const r of roads) for (const e of [r.pts[0], r.pts[r.pts.length - 1]]) {
+    const on = []; for (const q of roads) { const p = projOn(segs, q, e[0], e[1]); if (p && p.d < 2) on.push({ r: q, s: p.s }); }
+    nodes.push({ x: e[0], z: e[1], on, D: Infinity });
+  }
+  const g0 = proj(gate[0], gate[1]); const src = { x: gate[0], z: gate[1], on: [{ r: g0.r, s: g0.s }], D: 0 }; nodes.push(src);
+  // Dijkstra over nodes connected along shared roads
+  const done = new Set();
+  while (true) {
+    let u = null; for (const n of nodes) if (!done.has(n) && n.D < Infinity && (!u || n.D < u.D)) u = n;
+    if (!u) break; done.add(u);
+    for (const v of nodes) { if (done.has(v)) continue; for (const a of u.on) for (const b of v.on) if (a.r === b.r) { const D = u.D + Math.abs(a.s - b.s); if (D < v.D) v.D = D; } }
+  }
+  return { segs, nodes, proj };
+}
+function projOn(segs, road, x, z) { let best = null; for (const g of segs) { if (g.r !== road) continue; const dx = g.bx - g.ax, dz = g.bz - g.az, L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - g.ax) * dx + (z - g.az) * dz) / L2)), d = Math.hypot(x - g.ax - dx * t, z - g.az - dz * t); if (!best || d < best.d) best = { d, s: g.s0 + g.len * t }; } return best; }
+function feedDistance(G, x, z) {
+  const p = G.proj(x, z); let best = Infinity;
+  for (const n of G.nodes) for (const a of n.on) if (a.r === p.r && n.D < Infinity) best = Math.min(best, n.D + Math.abs(a.s - p.s));
+  if (!Number.isFinite(best)) best = Math.hypot(x - G.nodes[G.nodes.length - 1].x, z - G.nodes[G.nodes.length - 1].z) * 1.25;
+  return best + p.d * 1.25;   // off the line: the service drop
+}
+function shuffle(a, R) { const b = [...a]; for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(R() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; }
+
+// ---------------------------------------------------------------------------------------------------------- the world
+let WORLD = null;
+/**
+ * Called once by HeroSites.js at load (it owns the sites the plan moves). Classic → null, nothing changes.
+ * Random → the plan, with its roads added to the county network and its Dead Roads buildings to the streamed lots.
+ */
+export function initWorld(sites) {
+  if (WORLD !== null || SEED === null) return WORLD;
+  const plan = planWorld(SEED, sites);
+  if (!plan) { console.warn('WorldGen: no plan for seed', SEED); return (WORLD = null); }
+  // v2.7: only the new city remains – the old downtown's streets, district lots (their streamed enterables and filler
+  // blocks), lore pins and parked cars go; its hand-placed buildings, props and street meshes are taken out after boot
+  // (main.js clearOldDowntown). The county towns, the rail yard, the strip, the safehouse and the Route 9 Garage stay.
+  plan.removed = { roads: CITY.removeRoads((r) => !r.gen && (r.city || r.lots || r.bulb)) };
+  const lots = CITY.districtLots(); for (let i = lots.length - 1; i >= 0; i--) if (lots[i].dist !== 'nc') lots.splice(i, 1);
+  const L = CITY.OUTER_LANDMARKS; for (let i = L.length - 1; i >= 0; i--) if (L[i].dist && L[i].dist !== 'nc') L.splice(i, 1);
+  for (let i = LORE_PINS.length - 1; i >= 0; i--) if (CITY.inOldDowntown(LORE_PINS[i].x, LORE_PINS[i].z, 4)) LORE_PINS.splice(i, 1);
+  Object.assign(CITY.STYLIZED_SPOTS, plan.parking);
+  CITY.addRoads(plan.roads);
+  CITY.addCityLots(plan.lots);
+  WORLD = plan;
+  return WORLD;
+}
+export function getWorld() { return WORLD; }
+export const CITY_BUILDING_IDS = CITY_IDS;

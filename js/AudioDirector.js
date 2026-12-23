@@ -246,6 +246,28 @@ export class AudioDirector {
     const bg = ctx.createGain(); this.#env(bg.gain, t, 0.005, 0.9, 1.0); b.connect(bg).connect(this.master); b.start(t); b.stop(t + 1.1);
   }
 
+  /** v2.7: a main breaker trips while you are inside – the mains hum dies with a clunk, then a slow, detuned low drone
+   *  swells in the dark and fades over ~6 s (quieter than the jump-scare stinger, and never more than one at a time) */
+  breakerTrip() {
+    if (!this.ready) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    if (t - (this._lastTrip ?? -99) < 8) return;
+    this._lastTrip = t;
+    const out = ctx.createGain(); out.gain.value = 0.9; out.connect(this.sfxBus);
+    // the hum dying: a 60 Hz buzz whose pitch and level sag to nothing in 0.6 s
+    const hum = ctx.createOscillator(); hum.type = 'sawtooth'; hum.frequency.setValueAtTime(120, t); hum.frequency.exponentialRampToValueAtTime(30, t + 0.6);
+    const hg = ctx.createGain(); this.#env(hg.gain, t, 0.005, 0.08, 0.6);
+    const hlp = ctx.createBiquadFilter(); hlp.type = 'lowpass'; hlp.frequency.value = 600;
+    hum.connect(hlp).connect(hg).connect(out); hum.start(t); hum.stop(t + 0.7);
+    // the clunk of the breaker
+    this.#noiseHit(out, t + 0.02, 0.5, 'lowpass', 700, 0.12);
+    // the drone: three detuned low saws through a slowly opening filter, swelling and fading in the dark
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.setValueAtTime(180, t + 0.6); lp.frequency.linearRampToValueAtTime(520, t + 3.5); lp.frequency.linearRampToValueAtTime(160, t + 6.5);
+    const dg = ctx.createGain(); dg.gain.setValueAtTime(0.0001, t + 0.6); dg.gain.exponentialRampToValueAtTime(0.22, t + 2.6); dg.gain.exponentialRampToValueAtTime(0.0001, t + 6.6);
+    lp.connect(dg).connect(out);
+    for (const f of [55, 58.3, 82.4]) { const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = f * rand(0.99, 1.01); o.connect(lp); o.start(t + 0.6); o.stop(t + 6.8); }
+  }
+
   click() { this.#tick(2600, 0.012, 0.25); this.#tick(1800, 0.02, 0.15, 0.05); }
   ui() { this.#tick(900, 0.05, 0.12); }
 
