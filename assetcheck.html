@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Dead Roads – asset check</title>
+<style>
+body{margin:0;padding:18px;background:#14120f;color:#e9e1d2;font:14px/1.45 "Segoe UI",system-ui,sans-serif}
+h1{font-size:18px;letter-spacing:.2em;text-transform:uppercase;margin:0 0 6px}p{color:#b9b0a0;margin:0 0 14px}
+#sum{font-weight:700;margin:10px 0 14px}.ok{color:#7fc27f}.bad{color:#e0745a}
+table{border-collapse:collapse;width:100%}td{padding:3px 6px;border-bottom:1px solid #2a2620;font-family:ui-monospace,Menlo,monospace;font-size:12px}
+</style></head><body>
+<h1>Dead Roads asset check</h1>
+<p>Asks this site for every Dead Harvest city file (v2.7+). Anything marked ✗ is missing from the GitHub <code>models/</code> folder – upload just those.</p>
+<div id="sum">Checking…</div>
+<table id="t"></table>
+<script>
+// v2.7.3: a same-origin HEAD request per file (no-store, so a cached copy can't hide a missing one). Not used by the game.
+const SITES = ['rusty_anchor', 'riverside_power', 'school', 'fire', 'redline', 'police', 'hospital', 'apartments', 'birch', 'hawthorne', 'maple', 'depot', 'northgate', 'cornerstore', 'willow'];
+const files = SITES.flatMap((k) => [`models/dh_${k}.json`, `models/dh_${k}_in.glb`, `models/dh_${k}.glb`]);
+const t = document.getElementById('t'), sum = document.getElementById('sum');
+(async () => {
+  const missing = [];
+  for (const f of files) {
+    let ok = false;
+    try { const r = await fetch(f, { method: 'HEAD', cache: 'no-store' }); ok = r.ok; } catch { ok = false; }
+    if (!ok) missing.push(f);
+    t.insertAdjacentHTML('beforeend', `<tr><td class="${ok ? 'ok' : 'bad'}">${ok ? '✓' : '✗'}</td><td>${f}</td></tr>`);
+  }
+  sum.className = missing.length ? 'bad' : 'ok';
+  sum.innerHTML = missing.length ? `${missing.length} missing – upload these:<br>${missing.join('<br>')}` : `All ${files.length} files are present ✓`;
+})();
+</script>
+</body></html>
