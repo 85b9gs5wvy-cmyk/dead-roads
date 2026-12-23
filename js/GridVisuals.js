@@ -62,7 +62,7 @@ export const lampPower = (view, x, z, t) => (fedAt(view, x, z) ? surgeDip(view.w
 export const nightOf = (lightLevel) => { const x = Math.min(1, Math.max(0, (1 - lightLevel - 0.25) / 0.5)); return x * x * (3 - 2 * x); };
 
 export class GridVisuals {
-  /** @param {object} o { scene, gridSys, env, interior, countryside, districts, towns, quality } */
+  /** @param {object} o { scene, gridSys, env, interior, countryside, districts, towns, quality, porch (v2.8 PorchLights) } */
   constructor(o) {
     Object.assign(this, o);
     this.windowSets = []; this.bulbs = null; this.poles = null; this.wired = new Map();
@@ -131,7 +131,9 @@ export class GridVisuals {
     if (this.bulbs) bl = setLitInstances(this.bulbs.twin, (i) => { const h = this.bulbs.heads[i], on = fedAt(v, h.x, h.z); this.bulbs.state[i] = on; return on ? BULB : null; });
     if (this.poles) { const live = new Set((v?.poles?.() ?? []).filter((p) => p.live).map((p) => p.id)); pl = setLitInstances(this.poles.twin, (i) => (live.has(this.poles.owner[i]) ? ARC : null)); }
     // scene-graph buildings (+ v2.5f hero plots): swap their Glass meshes; hero 'GridNeon' (signs, bulbs) goes dark unpowered
-    for (const b of [...(this.interior?.buildings ?? []), ...(this.heroes?.buildings?.() ?? [])]) {
+    const blds = [...(this.interior?.buildings ?? []), ...(this.heroes?.buildings?.() ?? [])];
+    if (this.wired.size > blds.length) { const keep = new Set(blds.map((b) => b?.root)); for (const r of this.wired.keys()) if (!keep.has(r)) this.wired.delete(r); }   // v2.7.4: forget freed hero models
+    for (const b of blds) {
       if (!b?.root) continue;
       let w = this.wired.get(b.root);
       if (!w) {
@@ -147,6 +149,7 @@ export class GridVisuals {
       for (const g of w.neon) g.mesh.material = this.#neon(g.orig)[st ? 'on' : 'off'];
     }
     this.stats = { ...this.stats, windowsLit: wl, bulbsLit: bl, polesLit: pl, buildingsLit: bd };
+    this.porch?.relight(v, this.cam);   // v2.8: porch lights follow the same rule, on the same tick
     this.dirty = false;
     this.#cullAll();
   }
@@ -175,7 +178,7 @@ export class GridVisuals {
     this._now = t;
     this.view = this.gridSys?.view?.() ?? null;
     this._t -= dt;
-    if (this.dirty || this._t <= 0) { this._t = GV.tick; this.#relight(); }
+    if (this.dirty || this.porch?.dirty || this._t <= 0) { this._t = GV.tick; this.#relight(); }
     const night = nightOf(this.env?.lightLevel ?? 0), dip = surgeDip(this.view?.warnIn, t);
     const W = 1.5 * night * dip, B = 3.0 * night * dip, P = (0.25 + 1.2 * night) * dip;
     this.mats.win.color.setRGB(W, W, W); this.mats.win.visible = W > 0.02 && this.stats.windowsLit > 0;
@@ -184,7 +187,8 @@ export class GridVisuals {
     for (const V of this.variants.values()) { V.mains.emissiveIntensity = 1.1 * night * dip; V.gen.emissiveIntensity = 1.1 * night; }
     for (const V of this.neons.values()) V.on.color.copy(V.base).multiplyScalar(dip);   // v2.5f: signs dip with the surge warning
     if (this.env) this.env.lampSurge = this.view?.warnIn != null;
-    this.stats.drawCalls = [...this.windowSets.map((s) => s.twin), this.bulbs?.twin, this.poles?.twin].filter((m) => m && m.visible && m.material.visible).length;
+    this.porch?.frame(dt, night, this.view?.warnIn, t);   // v2.8
+    this.stats.drawCalls = [...this.windowSets.map((s) => s.twin), this.bulbs?.twin, this.poles?.twin].filter((m) => m && m.visible && m.material.visible).length + (this.porch ? (this.porch.mesh.count > 0 ? 1 : 0) + (this.porch.halo.visible ? 1 : 0) : 0);
   }
 
   /** distance rule – call with the same (x, z, view) main.js gives Districts / CityProps */

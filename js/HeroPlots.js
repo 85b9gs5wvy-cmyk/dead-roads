@@ -12,11 +12,12 @@ import * as THREE from 'three';
 import { HERO_SITES, heroToWorld, heroToLocal, heroBox, WORLD } from './HeroSites.js';
 import { instanceProps, sawhorseParts, servicePoleParts } from './DHProps.js';
 import { cullInstanced } from './Culling.js';
+import { porchLocal } from './PorchLights.js';   // v2.8
 
 // v2.7 step 2: a city building's furnished inside (S.inside, a second GLB in the same frame) is fetched within `load` m and
 // drawn within `show` m – from further out the windows show nothing you could make out. Once fetched it stays cached, like
 // the shells (all 15 insides together are smaller than the old single-file buildings were).
-export const INSIDE = { load: 140, show: 90 };
+export const INSIDE = { load: 140, show: 90, unload: 260 };   // v2.7.4: an inside is freed again past 260 m
 // v2.7 step 5: the city buildings are ENTERABLE. Their Dead Harvest colliders (models/dh_<name>.json: walls floor by floor,
 // floor slabs with the stairwell left open, stair ramps, a walkable roof where there is one) are built as invisible boxes
 // within `on` m and taken away past `off` m (their solid hull box stands in while they are away). Doorways are open – the
@@ -24,6 +25,12 @@ export const INSIDE = { load: 140, show: 90 };
 // Harvest's meter spot (UtilitySystem 'switch' / 'fuses' → GridSystem puts it on the feeder like every other building).
 export const ENTER = { on: 120, off: 170 };
 const FH = 4;
+
+// front-door spots (plot frame) of the Dead Harvest houses – used for 'Boarded up / Locked' prompts where a building can't be entered
+const SEALED_DOORS = {
+  birch: [0, 7.86], hawthorne: [0, 8.85], maple: [0, 7.86], willow: [0, 5.86], cornerstore: [0, 5.86],
+  hospital: [0, 8.86], school: [0, 10.86], police: [0, 7.86], depot: [0, 8.86], apartments: [0, 7.86],
+};
 
 export class HeroPlotSystem {
   /** @param {object} o { scene, loader, controller, heightAt, quality } */
@@ -109,6 +116,7 @@ export class HeroPlotSystem {
           name: 'Glass', color: 0x263848, roughness: 0.15, metalness: 0.25,
           transparent: true, opacity: Math.max(mat.opacity ?? 0.38, 0.55), depthWrite: false, side: mat.side,
         });
+        rep.userData.heroTint = true;
         glassFix.set(mat, rep);
       }
       return rep;
@@ -148,7 +156,11 @@ export class HeroPlotSystem {
       this.#breaker(P, M);
       this.#loot(P, M);
       this.#doors(P, M);
-    } catch (e) { console.warn(`HeroPlots: ${url} failed – ${P.S.name} stays sealed`, e); }
+      this.#porch(P, M);
+    } catch (e) {
+      console.warn(`HeroPlots: ${url} failed – ${P.S.name} stays sealed`, e);
+      this.onSealed?.(this.#frontDoor(P));   // v2.7.4: no metadata (e.g. a missing .json) → a 'Boarded up / Locked' prompt, not a silent door
+    }
   }
   #walls(P, on) {
     const C = this.controller; if (!C) return;
@@ -216,10 +228,16 @@ export class HeroPlotSystem {
       const cm = new THREE.Mesh(new THREE.BoxGeometry(alongX ? W : 0.2, H, alongX ? 0.2 : W), new THREE.MeshBasicMaterial()); cm.visible = false; cm.position.set(c.x, y0 + H / 2, c.z); cg.add(cm);
       D.colG = cg; D.colOn = false;
       const mk = new THREE.Object3D(); mk.name = `HeroDoorUse_${P.S.id}_${n}_NoCol`; mk.position.set(c.x, y0 + 1.1, c.z); G.add(mk); D.marker = mk;
-      D.custom = { dy: 0, say: () => [`<kbd>E</kbd> — ${D.open ? 'close' : 'open'} the ${D.name}`, P.S.name], act: () => this.#toggleDoor(P, D) };
+      D.custom = { dy: 0, say: () => [`<kbd>E</kbd> — ${D.open ? 'close' : 'open'} the ${D.name}`, `${P.S.name}${this.powerTag?.(P.S.id) ?? ''}`], act: () => this.#toggleDoor(P, D) };   // v2.8: · Powered / · No power
       P.doors.push(D);
     });
     G.updateMatrixWorld(true);
+  }
+  /** v2.8: the porch light beside the front door (PorchLights) – on this building's own breaker, drawn only while its shell is */
+  #porch(P, M) {
+    const dr = M.door; if (!this.porch || !dr || !Number.isFinite(dr.po)) return;
+    const L = porchLocal([(dr.a + dr.b) / 2, dr.po], [0, 1], (dr.b - dr.a) / 2, dr.dh ?? 3), w = heroToWorld(P.S, L.lx, L.lz);
+    this.porch.set(`porch:${P.S.id}`, { x: w.x, y: P.y + L.ly, z: w.z, ry: P.S.ry, id: P.brkId ?? null, always: !P.brkId, hx: P.S.x, hz: P.S.z, shown: () => !!P.obj?.visible });
   }
   #doorCol(D, on) {
     const C = this.controller; if (!C || D.colOn === on) return;
@@ -240,6 +258,16 @@ export class HeroPlotSystem {
       D.t = goal > D.t ? Math.min(1, D.t + dt / 0.35) : Math.max(0, D.t - dt / 0.35);
       for (const L of D.leaves) { if (D.slide) L.pivot.position.y = (L.pivot.userData.y0 ??= L.pivot.position.y) + D.t * (L.H - 0.3); else L.pivot.rotation.y = L.sign * D.t * Math.PI / 2; }
     }
+  }
+  /** v2.8: the nearest of building `id`'s Dead Harvest lamp spots on the floor (x, y, z) is on → { key, x, y, z } (world) */
+  lampNear(id, x, y, z) {
+    const P = this.plots.find((q) => q.brkId === id), M = P?.meta; if (!M?.lamps?.length) return null;
+    const lv = y - P.y < -0.5 ? -1 : Math.max(0, Math.floor((y - P.y + 0.5) / FH)), { lx, lz } = heroToLocal(P.S, x, z);
+    let best = -1, bd = Infinity;
+    M.lamps.forEach(([ax, , az, l], i) => { if ((l ?? 0) !== lv) return; const d = (ax - lx) ** 2 + (az - lz) ** 2; if (d < bd) { bd = d; best = i; } });
+    if (best < 0) return null;
+    const [ax, ay, az, l] = M.lamps[best], w = heroToWorld(P.S, ax, az);
+    return { key: `${id}:${best}`, x: w.x, y: P.y + ((l ?? 0) < 0 ? -FH : (l ?? 0) * FH) + ay - 0.4, z: w.z };
   }
   /** v2.7: the breaker id of the city building (x, y, z) stands in, or null – InteriorSystem dims the light there */
   insideId(x, y, z) { for (const P of this.plots) if (P.brkId && this.isInside(P.brkId, x, y, z)) return P.brkId; return null; }
@@ -263,8 +291,18 @@ export class HeroPlotSystem {
       if (P.loot) { const v = d < INSIDE.show; if (P.loot[0].visible !== v) for (const b of P.loot) b.visible = v; }
       if (P.doorG) { const v = d < INSIDE.show; if (P.doorG.visible !== v) P.doorG.visible = v; if (v) this.#swing(P); }
       if (P.inObj) { const v = d < Math.min(far, INSIDE.show); if (P.inObj.visible !== v) P.inObj.visible = v; }
+      if (P.inObj && d > INSIDE.unload) this.#free(P, 'inObj', P.S.inside);           // v2.7.4: free the GPU data of insides …
+      if (P.obj && d > far + 400) this.#free(P, 'obj', P.S.model);                       // … and of shells well out of sight
     }
     for (const m of this.dress) cullInstanced(m, px, pz, Math.min(view, 220));
+  }
+
+  /** v2.7.4: take a loaded shell / inside out of the scene and let ModelLoader free its geometry and textures (it reloads
+   *  from the HTTP cache when you come back). Colliders, doors, loot and the breaker are separate and stay. */
+  #free(P, key, url) {
+    const o = P[key]; P[key] = null; this.group.remove(o);
+    o.traverse((m) => { for (const mat of Array.isArray(m.material) ? m.material : [m.material]) if (mat?.name === 'Glass' && mat.isMeshStandardMaterial && mat.userData?.heroTint) mat.dispose(); });
+    this.loader?.release?.(url);
   }
 
   /** for GridVisuals: the plots in the scene, as buildings with no breaker of their own (lit whenever mains reach them) */
@@ -278,17 +316,15 @@ export class HeroPlotSystem {
   }
   /** v2.6.2.1: exterior door spots on sealed DH buildings for InteriorSystem #sealedHint prompts */
   sealedDoors() {
-    const DOORS = {
-      birch: [0, 7.86], hawthorne: [0, 8.85], maple: [0, 7.86], willow: [0, 5.86], cornerstore: [0, 5.86],
-      hospital: [0, 8.86], school: [0, 10.86], police: [0, 7.86], depot: [0, 8.86], apartments: [0, 7.86],
-    };
     const out = [];
-    for (const P of this.plots) {
-      const d = DOORS[P.S.id]; if (!d || P.S.inside) continue;   // v2.7: the city buildings are enterable now – no 'sealed' prompt
-      const w = heroToWorld(P.S, d[0], d[1]);
-      out.push({ x: w.x, y: P.y, z: w.z, key: `hero:${P.S.id}`, label: P.S.name });
-    }
+    for (const P of this.plots) if (SEALED_DOORS[P.S.id] && !P.S.inside) out.push(this.#frontDoor(P));   // v2.7: the city buildings are enterable now – no 'sealed' prompt
     return out;
+  }
+  /** a building's front door spot (the table above, else the middle of its hull box's front face) as a sealed-door entry */
+  #frontDoor(P) {
+    const h = P.S.cols[0], d = SEALED_DOORS[P.S.id] ?? [h[0], h[1] + h[3] + 0.3];
+    const w = heroToWorld(P.S, d[0], d[1]);
+    return { x: w.x, y: P.y, z: w.z, key: `hero:${P.S.id}`, label: P.S.name };
   }
   /** map pins */
   pins() { return this.plots.map((P) => ({ x: P.S.x, z: P.S.z, name: P.S.name, sub: P.S.sub, kind: 'hero' })); }

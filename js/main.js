@@ -59,8 +59,10 @@ import { bandLabels } from './WorldBands.js';
 import { FarmYards } from './FarmYards.js';
 import { claimableBases, enforceHearts, MIN_CLAIMED } from './SafeZones.js';   // v2.5c
 import { GridVisuals } from './GridVisuals.js';
+import { PorchLights, porchLocal } from './PorchLights.js';   // v2.8
 import { HERO_SITES, heroRects, WORLD } from './HeroSites.js';   // v2.7: WORLD = the Random world plan (null in Classic)                   // v2.5f Step 4: Dead Harvest hero plots
 import { HeroPlotSystem } from './HeroPlots.js';
+import { CityScatter } from './CityScatter.js';   // v2.7.2: the new city's collapsed-city layer (Random worlds only)
 import { FactionSystem } from './FactionSystem.js';                        // v2.5g Step 5: Black Pine factions, nemeses, traitor camps
 import { CAMPS, campRects } from './FactionSites.js';                      // v2.5g
 import { RosterSystem } from './VehicleRoster.js';                         // v2.6 Step 6: more of the existing cars, out in the county
@@ -363,6 +365,12 @@ const interior = new InteriorSystem({ scene, controller, camera, audio, quality:
 // v2.1: every building that InteriorSystem takes in gets furnished – queued until the loot / utility systems exist
 let furnishing = null, utility = null; const _toFurnish = [];
 { const add0 = interior.add.bind(interior); interior.add = (id, root) => { const b = add0(id, root); if (furnishing) furnishing.furnish(id, root); else _toFurnish.push([id, root]); return b; }; }
+// v2.8: a porch light at every enterable building's front door – amber with power, dark without (PorchLights; GridVisuals
+// drives it on the grid tick). Streamed buildings add / drop theirs with the building; gates = outposts (claimed), towers.
+const porch = new PorchLights({ scene, quality: Q, gateOf: (key) => interior.gates?.[key] });
+{ const add1 = interior.add.bind(interior), rm1 = interior.remove.bind(interior);
+  interior.add = (id, root) => { const b = add1(id, root); if (b) porch.set(id, interior.porchAnchor(b, porchLocal)); return b; };
+  interior.remove = (id) => { porch.remove(id); return rm1(id); }; }
 interior.setViewDistance(renderDist);
 interior.setIndoorView(INDOOR_VIEW);
 interior.setShadowNear(SHADOW_SPLIT ? SHADOW_NEAR : 0);
@@ -405,7 +413,7 @@ let fort = null, bosses = null;   // v1.6
 let perimeter = null;            // v2.5c Step 2
 let streamer = null;              // v1.7: landmark GPU streaming
 let contracts = null;   // v2.4
-let country = null, outer = null, quests = null, roads = null, towns = null, far = null, pois = null, districts = null;
+let country = null, outer = null, quests = null, roads = null, towns = null, far = null, pois = null, districts = null, cityScatter = null;   // v2.7.2 cityScatter
 let farmYards = null;   // v2.5
 let grassField = null;  // v2.5c
 let gridVis = null;     // v2.5e
@@ -602,6 +610,7 @@ async function placeModels() {
   for (const L of CITY.districtLots()) { const c = CITY.lotCorners(L); exclusions.push({ x0: Math.min(...c.map((q) => q[0])) - 0.3, x1: Math.max(...c.map((q) => q[0])) + 0.3, z0: Math.min(...c.map((q) => q[1])) - 0.3, z1: Math.max(...c.map((q) => q[1])) + 0.3 }); }
   setStatus('Laying out the open world…', 0.89);
   pois = await new POIs({ scene, loader: models, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m) }).build();   // v2.1
+  if (WORLD) { setStatus('Wrecking the new city…', 0.891); cityScatter = await new CityScatter({ scene, loader: models, heightAt: groundHeight, controller, quality: Q, plan: WORLD }).build(); }   // v2.7.2
   farmYards = new FarmYards({ scene, loader: models, heightAt: groundHeight, addCollider: (m, tag) => controller.addColliders(m, tag), shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();   // v2.5: paddocks, hay yards, gardens, the mill's grain yard
   far = new FarTerrain({ scene, material: env.groundMat, controller, quality: Q, shadows: Q.shadow >= 2048 && !IS_MOBILE });
   country = await new Countryside({ scene, env, quality: Q, heightAt: groundHeight, townY: townY(), addCollider: (m) => controller.addColliders(m), loader: models, shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();
@@ -626,7 +635,7 @@ function clearOldDowntown(lists, cruisers) {
   const gone = new Set(), drop = (o) => { if (!o) return; scene.remove(o); gone.add(o); };
   for (const b of [...interior.buildings]) {
     const p = b.root.position; if (keep.has(b.id) || !inOld(p.x, p.z) || nearKeep(p.x, p.z)) continue;
-    drop(b.root); controller.removeColliders(b.id); interior.buildings.splice(interior.buildings.indexOf(b), 1);
+    drop(b.root); interior.remove(b.id);   // v2.8: remove() – its doors went too (they stayed in interior.doors: ghost "open door" prompts on empty lots), colliders, porch light
   }
   for (const arr of Object.values(lists)) for (let i = arr.length - 1; i >= 0; i--) {
     const o = arr[i]?.obj ?? arr[i]; const p = o?.position; if (!p || !inOld(p.x, p.z) || nearKeep(p.x, p.z)) continue;
@@ -638,6 +647,7 @@ function clearOldDowntown(lists, cruisers) {
     let o; while ((o = scene.getObjectByName(n))) { o.parent?.remove(o); gone.add(o); }
   }
   scene.traverse((o) => { if (/^LampLen/.test(o.name)) o.visible = false; });
+  env.dropLamps?.(() => true);   // v2.8: those street lamps are gone – their light pool / buzz must not pick the empty spots
   controller.colliders = controller.colliders.filter((c) => c.tag || !inOld(c.cx, c.cz) || nearKeep(c.cx, c.cz));
   // the map stops drawing the old grid (its avenues / streets / alleys only fed the street meshes and the map)
   CITY.AVENUES.length = 0; CITY.STREETS.length = 0; CITY.ALLEYS.length = 0;
@@ -1127,6 +1137,7 @@ async function boot() {
     controller.velocity.set(0, 0, 0); controller.yaw = yaw; controller.pitch = 0;
     controller._eyeY = controller.position.y + controller.eyeHeight;
     hud.prompt(null);   // v2.6.2.1: no pre-teleport prompt lingers
+    if (gridVis) gridVis.dirty = true;   // v2.8: porch lights / windows re-picked for the new spot on the next frame
     hud.toast(`Teleported: ${name}`);
   };
   const cheatSt = {}, mapSt = {}, tradeSt = {};
@@ -1201,6 +1212,9 @@ async function boot() {
   // v1.7 neighbourhood labels
   mapPois.push({ name: CITY.WEST_SUBURB.name, kind: 'area', x: -88, z: 30 }, { name: CITY.EAST_SUBURB.name, kind: 'area', x: 88, z: -100 });
   for (const b of bandLabels()) mapPois.push({ name: b.name, kind: 'area', tier: 'band', x: b.x, z: b.z });   // v2.5: world-view band names
+  // v2.8: a Random world – no pins or area names left over in the cleared old downtown (the gas station, the districts,
+  // the suburbs); home, outposts, sheds, roadblocks and the world-view band names stay
+  if (WORLD) { const keepK = new Set(['home', 'outpost', 'shed', 'roadblock']); for (let i = mapPois.length - 1; i >= 0; i--) { const q = mapPois[i]; if (!keepK.has(q.kind) && q.tier !== 'band' && CITY.inOldDowntown(q.x, q.z, 2)) mapPois.splice(i, 1); } }
   map = new MapSystem({ base, oldCity: !WORLD,   // v2.7: a Random world's map has no old downtown   // v2.2a: home icon follows BaseManager
     scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: [outpost, ...ruralOutposts].filter(Boolean), pois: mapPois, heightAt: groundHeight, touch: TOUCH, city: CITY,
     enterables: interior.mapShapes(),
@@ -1358,9 +1372,12 @@ async function boot() {
   saves.grid = gridSys;
   saves.seed = WORLD ? { seed: WORLD.seed, gen: WORLD.gen } : null;   // v2.7: a Random world's seed goes into every save (WorldSeed reads it back on Continue)
   // v2.5f Step 4: the Dead Harvest hero plots (The Rusty Anchor on Route 9, Riverside Power Station on Highway 12)
-  heroes = new HeroPlotSystem({ scene, loader: models, controller, utility, scavenge, audio, heightAt: groundHeight, quality: { ...Q, mobile: IS_MOBILE } }).build();   // v2.7: utility – each city building's breaker + fuse box
+  heroes = new HeroPlotSystem({ scene, loader: models, controller, utility, scavenge, audio, heightAt: groundHeight, quality: { ...Q, mobile: IS_MOBILE }, onSealed: (sd) => interior.addSealedDoors([sd]), porch }).build();   // v2.7: utility – each city building's breaker + fuse box
   gridSys.insideOf = (id) => { const p = controller.position; return heroes.isInside(id, p.x, p.y, p.z) || interior.inside?.id === id; };   // v2.7: breaker cue
-  interior.extraIndoor = (p) => { const id = heroes.insideId(p.x, p.y, p.z); return id ? (gridSys.grid.building(id)?.live ? 0.6 : 1) : 0; };   // v2.7: Dead Harvest interiors dim like ours – a bit less while their lights are on
+  const dhPowered = (id) => !!porch.stateOf(`porch:${id.slice(5)}`);   // v2.8: 'hero:<site>' → its porch (= its windows) is lit
+  interior.extraIndoor = (p) => { const id = heroes.insideId(p.x, p.y, p.z); return id ? (dhPowered(id) ? 0.6 : 1) : 0; };   // v2.8: only while it really has power (was: breaker closed)
+  interior.extraLight = (p) => { const id = heroes.insideId(p.x, p.y, p.z); return id && dhPowered(id) ? heroes.lampNear(id, p.x, p.y, p.z) : null; };   // v2.8: its ceiling lamps work
+  heroes.powerTag = (site) => (porch.stateOf(`porch:${site}`) ? ' · Powered' : porch.stateOf(`porch:${site}`) === null ? ' · No power' : '');   // v2.7: Dead Harvest interiors dim like ours – a bit less while their lights are on
   map.pois.push(...heroes.pins());
   if (WORLD) map.pois.push({ name: WORLD.name, kind: 'area', x: WORLD.city.x, z: WORLD.city.z });   // v2.7: the new city
   interior.addSealedDoors(heroes.sealedDoors());
@@ -1387,7 +1404,10 @@ async function boot() {
   saves.events = worldEvents;
   worldEvents.addEventListener('changed', () => saves?.saveNow('event'));
   factions.addEventListener('changed', () => saves?.saveNow('factions'));
-  gridVis = new GridVisuals({ scene, gridSys, env, interior, heroes, countryside: country, districts, towns, quality: Q }).build();
+  gridVis = new GridVisuals({ scene, gridSys, env, interior, heroes, countryside: country, districts, towns, quality: Q, porch }).build();
+  // v2.8: houses with power light inside (InteriorSystem.HOUSE_LAMP, the shared lamp); wired buildings' door prompts say so
+  interior.poweredOf = (id) => !!porch.stateOf(id);
+  interior.powerTag = (id) => (porch.wired(id, gridVis.view) ? (porch.stateOf(id) ? ' · Powered' : ' · No power') : '');
   window.__GRIDVIS = gridVis;
   // v2.2a: a save made in the old 1st Street safehouse yard (the house has moved out of town) wakes you at home instead
   saves.isValidPos = (x, z, y = 0) => CITY.isValidStandPoint(x, z) && interior.standOk(x, z, y) && !CITY.inZone(CITY.LOTS.safehouse, x, z, 1);
@@ -1699,6 +1719,7 @@ function updateCulling(dt, force = false) {
   roads?.cull(_cam.x, _cam.z, view);     // v2.0
   towns?.cull(_cam.x, _cam.z, view);
   pois?.cull(_cam.x, _cam.z, view);       // v2.1
+  cityScatter?.cull(_cam.x, _cam.z, view);   // v2.7.2
   farmYards?.cull(_cam.x, _cam.z, view);  // v2.5
   gridSys?.cull(_cam.x, _cam.z, view);    // v2.5b: the substation
   districts?.cull(_cam.x, _cam.z, view);  // v2.1 Stage D
@@ -1793,7 +1814,7 @@ function loop() {
     saves?.update(dt);
     let nearest = 99;
     for (const z of zombies.zombies) if (z.state !== 'Dead') nearest = Math.min(nearest, Math.hypot(z.pos.x - controller.position.x, z.pos.z - controller.position.z));
-    flashlight.update(dt, THREE.MathUtils.clamp(1 - (nearest - 1.5) / 6, 0, 1), dayNight.night, Math.max(dayNight.night, interior.indoor));
+    flashlight.update(dt, THREE.MathUtils.clamp(1 - (nearest - 1.5) / 6, 0, 1), dayNight.night, Math.max(dayNight.night, interior.indoor), interior.indoor);   // v2.7.3: indoor → gentler beam
     hud.info.flashlight = flashlight.on; hud.info.clock = dayNight.clock; hud.info.day = dayNight.day; hud.info.phase = dayNight.phase;
     audio.night = dayNight.night;
     { const cz = camera.position.z; audio.country = THREE.MathUtils.clamp((cz - 236) / 50, 0, 1) * (CITY.inTown(camera.position.x, cz, 10) ? 0.55 : 1); }   // v1.8 countryside bed

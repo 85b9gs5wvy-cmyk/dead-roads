@@ -687,7 +687,7 @@ export class Environment {
       assignT -= dt;
       if (lights.length && (assignT <= 0 || this._lampForce)) {
         assignT = 0.25; this._lampForce = false;
-        const near = live.map((st) => ({ st, d: Math.hypot(st.sp.head.x - cam.x, st.sp.head.z - cam.z) })).filter((o) => o.d < 35).sort((a, b) => a.d - b.d).slice(0, lights.length);
+        const near = live.map((st) => ({ st, d: Math.hypot(st.sp.head.x - cam.x, st.sp.head.z - cam.z) })).filter((o) => o.d < 35 && !o.st.dead).sort((a, b) => a.d - b.d).slice(0, lights.length);
         const keep = new Set(near.map((o) => o.st));
         for (const l of lights) if (l.st && !keep.has(l.st)) l.st = null;
         for (const o of near) if (!lights.some((l) => l.st === o.st)) { const free = lights.find((l) => !l.st); if (free) { free.st = o.st; free.cur = 0; free.L.position.set(o.st.sp.head.x, o.st.hy - 0.35, o.st.sp.head.z); free.L.color.copy(o.st.white ? LED : SODIUM); } }
@@ -714,6 +714,8 @@ export class Environment {
       const d = acc; acc = 0; step(d, t, camera);
     });
     /** cheat / time skip: update the lamps and the light pool right now */
+    /** v2.8: switch street lamps off for good (their poles were taken out – a Random world's cleared downtown) */
+    this.dropLamps = (pred) => { let n = 0; for (const st of states) if (!st.dead && pred(st.sp.x, st.sp.z)) { st.dead = true; st.k = 0; n++; } for (const l of lights) if (l.st?.dead) { l.st = null; l.L.intensity = 0; l.cur = 0; } return n; };
     this.refreshStreetlights = (camera) => { this._lampForce = true; step(1, last, camera); for (const l of lights) l.cur = l.L.intensity; };
   }
 

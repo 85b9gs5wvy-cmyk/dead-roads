@@ -77,7 +77,8 @@ export class FlashlightSystem {
   }
 
   /** @param threat 0..1 – how close the nearest zombie is (drives flicker); @param night 0..1 */
-  update(dt, threat = 0, night = 1, dark = night) {
+  /** @param indoor v2.7.3: 0 outdoors … 1 inside (InteriorSystem.indoor) – the beam is gentler indoors, unchanged outside */
+  update(dt, threat = 0, night = 1, dark = night, indoor = 0) {
     const cam = this.camera, c = this.controller;
     cam.getWorldDirection(this._f);
     this._r.set(1, 0, 0).applyQuaternion(cam.quaternion);
@@ -125,12 +126,16 @@ export class FlashlightSystem {
       this._nearWant = Number.isFinite(dmin) ? THREE.MathUtils.clamp((dmin / 2.4) ** 1.7, 0.16, 1) : 1;
     }
     this._nearK += ((this._nearWant ?? 1) - this._nearK) * Math.min(1, dt * 10);
-    const target = this.on ? this.power * this.flickerLevel * this._wallK * this._nearK : 0;
+    // v2.7.3: indoors walls and furniture sit 1–4 m away – the full outdoor torch washed rooms out to white. Inside it is
+    // 45 % weaker and reaches 35 % less far (outdoors indoor = 0: exactly as before)
+    const inK = THREE.MathUtils.clamp(indoor, 0, 1), inDim = 1 - 0.45 * inK;
+    this.spot.distance = this.range * (1 - 0.35 * inK);
+    const target = this.on ? this.power * this.flickerLevel * this._wallK * this._nearK * inDim : 0;
     // viewmodel cap: in the dark with the torch on, the gun can never blow out to white / trip the bloom threshold
     const vm = this.on ? 0.45 + 6 * (1 - THREE.MathUtils.clamp(dark, 0, 1)) ** 2 : 50;
     this.vmCap.value += (vm - this.vmCap.value) * Math.min(1, dt * 8);
     this.spot.intensity += (target - this.spot.intensity) * (this.on ? 0.6 : 0.5);
-    this.beamMat.uniforms.uOpacity.value = this.on ? 0.05 * this.flickerLevel * (0.25 + 0.75 * night) : 0;
+    this.beamMat.uniforms.uOpacity.value = this.on ? 0.05 * this.flickerLevel * (0.25 + 0.75 * night) * (1 - 0.5 * inK) : 0;
     this.beam.visible = this.on;
   }
 

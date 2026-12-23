@@ -165,6 +165,11 @@ export function planWorld(seed, sites) {
   });
   towerPlots.forEach((p, i) => { const m = TOWERS[i], at = putOn(p, CITY.FOOT[m]); rects.push(worldRect(at.x, at.z, at.ry, CITY.FOOT[m], 1)); plan.lots.push({ id: `nc_t${p.n}`, model: m, x: at.x, z: at.z, ry: at.ry, enter: false, plot: p.n, tint: i }); });
 
+  // densify (v2.7.2): fill the gaps along each street with more buildings – a few enterable homes and shops, the rest solid
+  // storefronts and houses (Districts.js filler) – fronted on the street like the plots, on the same pad, off every road
+  plan.infill = infillLots(cx, cz, rects, rngFor(seed, 'infill'), ST.rect);
+  for (const L of plan.infill) { plan.lots.push(L); rects.push(L.rect); }
+
   // poles (stage 3 output, placed now that the plots are known): every 36 m, 7 m off the centre line, off every plot
   for (const r of plan.roads) {
     const segs = r.pts; let carry = 18;
@@ -208,7 +213,118 @@ export function planWorld(seed, sites) {
   // two of the parked cars that waited in the old downtown wait on Main and Second Street instead
   plan.parking = { car2: { x: cx - 120, z: cz - ROW_Z + 6.4, yaw: 0, where: `Main Street, ${CITY_NAME}` }, sportcar2: { x: cx + 120, z: cz + ROW_Z - 6.4, yaw: Math.PI, where: `Second Street, ${CITY_NAME}` } };
   plan.rects = rects;
+  // every building's door path: from the middle of its front edge straight out to its street (kept clear of solid scatter)
+  const doorPaths = [];
+  for (const [id, at] of Object.entries(plan.place)) { if (!sites[id] || ['h9', 'cemetery', 'fort'].includes(id)) continue; const [fx, fz] = rot(at.ry, 0, sites[id].rect.z1), [dx, dz] = rot(at.ry, 0, SETBACK + 2); doorPaths.push([[at.x + fx, at.z + fz], [at.x + fx + dx, at.z + fz + dz]]); }
+  for (const L of plan.lots) { const F = CITY.FOOT[L.model], [fx, fz] = rot(L.ry, (F.x0 + F.x1) / 2, F.z1), [dx, dz] = rot(L.ry, 0, SETBACK + 2); doorPaths.push([[L.x + fx, L.z + fz], [L.x + fx + dx, L.z + fz + dz]]); }
+  plan.doorPaths = doorPaths;
+  plan.scatter = planScatter(plan, cx, cz, ST, rngFor(seed, 'scatter'));   // v2.7.2: the collapsed-city layer (CityScatter.js)
   return plan;
+}
+
+// ---------------------------------------------------------------------------------------------------------- v2.7.2 density
+const ROWS = [{ s: -ROW_Z, ry: 0 }, { s: -ROW_Z, ry: Math.PI }, { s: ROW_Z, ry: 0 }, { s: ROW_Z, ry: Math.PI }];
+const INFILL = { centre: ['storefront', 'storefront', 'corner_store', 'diner_cafe', 'storefront', 'hardware_store'], outer: ['suburban_house', 'house_2story', 'suburban_house', 'apartment_2story'] };
+const INFILL_ENTER = new Set(['corner_store', 'diner_cafe', 'hardware_store', 'apartment_2story']);   // + every 3rd house
+/** gaps ≥ 17 m along a row's frontage, between the plot buildings and clear of the cross streets, get buildings */
+function infillLots(cx, cz, rects, R, stRect) {
+  const out = []; let n = 0, houses = 0;
+  const HX = CITY_HALF.x - 11, cross = [cx - HX, cx, cx + HX];
+  ROWS.forEach((row) => {
+    const front = (r) => (row.ry === 0 ? r.z1 > cz + row.s - SETBACK - 30 && r.z0 < cz + row.s : r.z0 < cz + row.s + SETBACK + 30 && r.z1 > cz + row.s);
+    const taken = rects.filter(front).map((r) => [r.x0 - 3, r.x1 + 3]).concat(cross.map((x) => [x - 11, x + 11])).sort((a, b) => a[0] - b[0]);
+    let x = cx - HX;
+    const gaps = [];
+    for (const [a, b] of taken) { if (a - x >= 17) gaps.push([x, a]); x = Math.max(x, b); }
+    if (cx + HX - x >= 17) gaps.push([x, cx + HX]);
+    for (const [g0, g1] of gaps) {
+      let at = g0 + 1;
+      while (true) {
+        const central = Math.abs((at + g1) / 2 - cx) < 80, pool = central ? INFILL.centre : INFILL.outer;
+        const model = pool[Math.floor(R() * pool.length)], F = CITY.FOOT[model], w = F.x1 - F.x0;
+        if (at + w + 1 > g1) break;
+        const px = at + w / 2 - (F.x0 + F.x1) / 2 * (row.ry === 0 ? 1 : -1);
+        const z = row.ry === 0 ? cz + row.s - SETBACK - F.z1 : cz + row.s + SETBACK + F.z1;
+        const r = worldRect(px, z, row.ry, F, 1);
+        if (!overlap(r, stRect, 2) && !rects.some((q) => overlap(q, r, 1)) && !out.some((q) => overlap(q.rect, r, 1))) {
+          const house = /house/.test(model), enter = out.filter((q) => q.enter).length < 6 && (INFILL_ENTER.has(model) || (house && houses++ % 3 === 0));   // ≤ 6 more interiors to stream
+          out.push({ id: `nc_i${n++}`, model, name: enter ? INFILL_NAMES[model] : undefined, x: px, z, ry: row.ry, enter, tint: Math.floor(R() * 4), rect: r });
+        }
+        at += w + 2 + R() * 3;
+      }
+    }
+  });
+  return out;
+}
+const INFILL_NAMES = { corner_store: 'Harlow Corner Grocer', diner_cafe: 'Night Owl Cafe', hardware_store: 'Westside Tool & Supply', apartment_2story: 'Linden Court Flats', suburban_house: 'A Harlow house', house_2story: 'A Harlow house' };
+
+/**
+ * The collapsed-city scatter: a pure, seeded list of { k: kind, x, z, ry, s (scale), t (tilt), v (variant) }.
+ * Driving-lane rule: nothing but flat stains on a road's inner 3.2 m either side of its centre line; parked / crashed cars
+ * sit with their inner edge ≥ 3.2 m out (half on the shoulder or the kerb). Everything else stays off the asphalt and
+ * shoulder, out of every building footprint, the station pad, and the 5 m in front of each building's door.
+ */
+function planScatter(plan, cx, cz, ST, R) {
+  const out = [], streets = plan.roads.filter((r) => r.city || r.id === 'nc_link');
+  const C = plan.city.rect, RH = STREET.half, RS = STREET.half + STREET.shoulder;
+  const roadD = (x, z) => { let d = Infinity; for (const r of plan.roads) for (let i = 1; i < r.pts.length; i++) d = Math.min(d, segDist(r.pts[i - 1], r.pts[i], x, z)); return d; };
+  const blocked = (x, z, rad) => plan.rects.some((r) => inRect(r, x, z, rad + 0.6)) || inRect(ST.rect, x, z, rad + 3);
+  const atDoor = (x, z) => plan.doorPaths.some(([a, b]) => segDist(a, b, x, z) < 3.2);   // a 6.4 m wide clear path to every door
+  const inCity = (x, z, m = 24) => inRect(C, x, z, m);
+  const offRoad = (x, z, rad) => roadD(x, z) > RS + rad + 0.3;
+  const put = (k, x, z, o = {}) => out.push({ k, x: Math.round(x * 100) / 100, z: Math.round(z * 100) / 100, ry: Math.round((o.ry ?? R() * 6.283) * 1000) / 1000, s: Math.round((o.s ?? 1) * 100) / 100, t: Math.round((o.t ?? 0) * 1000) / 1000, v: o.v ?? 0 });
+  // 1. vehicles along every street edge: parked, nosed in, a few shoved onto the kerb; never inside the 3.2 m half-lane
+  const CARS = ['rusted_car', 'pickup_truck', 'stylized_sedan1', 'stylized_car2', 'stylized_microbus4', 'police_car'];
+  for (const r of streets) for (let i = 1; i < r.pts.length; i++) {
+    const [ax, az] = r.pts[i - 1], [bx, bz] = r.pts[i], L = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / L, uz = (bz - az) / L;
+    for (let t = 16; t < L - 16; t += 9 + R() * 12) for (const side of [-1, 1]) {
+      if (R() > (r.city ? 0.4 : 0.16)) continue;
+      const kerb = R() < 0.22, off = kerb ? RS + 0.9 : RH + 0.55 + R() * 0.3, x = ax + ux * t - uz * off * side, z = az + uz * t + ux * off * side;
+      if (plan.roads.some((q) => q !== r && q.pts.some((p2, j) => j && segDist(q.pts[j - 1], p2, x, z) < RS + 6))) continue;   // keep junctions clear
+      if (blocked(x, z, 2.2)) continue;
+      const yaw = Math.atan2(ux, uz) + (R() < 0.5 ? 0 : Math.PI) + (kerb ? (R() - 0.5) * 1.1 : (R() - 0.5) * 0.3);
+      put('car', x, z, { ry: yaw, v: Math.floor(R() * CARS.length) + (R() < 0.3 ? 100 : 0) });   // v ≥ 100: burned-out shell
+    }
+  }
+  // 2. the open ground inside the city: sample a 3 m grid; the further from buildings and roads, the denser and wilder
+  const open = [];
+  for (let x = C.x0 - 16; x <= C.x1 + 16; x += 4) for (let z = C.z0 - 16; z <= C.z1 + 16; z += 4) {
+    const jx = x + (R() - 0.5) * 3.4, jz = z + (R() - 0.5) * 3.4, rd = roadD(jx, jz);
+    if (rd < RS + 0.5 || blocked(jx, jz, 0.4)) continue;
+    const bd = Math.min(...plan.rects.map((r) => Math.hypot(Math.max(r.x0 - jx, 0, jx - r.x1), Math.max(r.z0 - jz, 0, jz - r.z1))));
+    open.push({ x: jx, z: jz, rd, bd, room: Math.min(rd - RS, bd) });
+  }
+  for (const p of open) {
+    const q = R(), wild = Math.min(1, p.room / 14), edge = !inCity(p.x, p.z, 0);
+    if (p.rd < RS + 1.6) { if (q < 0.5) put('weed', p.x, p.z, { s: 0.6 + R() * 0.6 }); continue; }               // kerb-crack weeds
+    if (p.bd < 1.4) { if (q < 0.35) put(R() < 0.6 ? 'weed' : 'rubble', p.x, p.z, { s: 0.7 + R() * 0.6 }); continue; }   // around foundations
+    if (q < 0.04 + 0.12 * wild && p.room > 3) put(R() < 0.22 ? 'deadtree' : 'tree', p.x, p.z, { s: 0.75 + R() * 0.6, t: R() < 0.15 ? 0.12 + R() * 0.25 : 0 });
+    else if (q < 0.16 + 0.16 * wild) put('bush', p.x, p.z, { s: 0.6 + R() * 0.9 });
+    else if (q < 0.58 || edge) put('grass', p.x, p.z, { s: 0.7 + R() * 0.8 });
+    else if (q < 0.66 && p.room > 2) put(['barrel', 'tire', 'crate', 'trash', 'trash', 'cart', 'luggage', 'tire'][Math.floor(R() * 8)], p.x, p.z, { s: 0.85 + R() * 0.3, t: R() < 0.3 ? 1.57 : 0 });
+  }
+  // 3. the biggest gaps: a fallen tree, a cluster of dumped cars or a camp (bedrolls, a tarp, a cooler, a fire pit)
+  const big = open.filter((p) => p.room > 9).sort((a, b) => b.room - a.room);
+  const used = [];
+  for (const p of big) {
+    if (used.some((u) => Math.hypot(u.x - p.x, u.z - p.z) < 26) || used.length >= 14) continue;
+    used.push(p); const pick = used.length % 3;
+    if (pick === 0) { put('campfire', p.x, p.z); for (let i = 0; i < 3; i++) { const a = R() * 6.28, d = 2.2 + R() * 1.2; put(['bedroll', 'bedroll', 'cooler'][i], p.x + Math.cos(a) * d, p.z + Math.sin(a) * d, { ry: a }); } put('tarp', p.x + 3.5, p.z + 1, { ry: R() * 6.28 }); }
+    else if (pick === 1) { for (let i = 0; i < 2 + Math.floor(R() * 2); i++) { const a = R() * 6.28, d = 3 + R() * 4; const x = p.x + Math.cos(a) * d, z = p.z + Math.sin(a) * d; if (!blocked(x, z, 2.4) && offRoad(x, z, 2.4)) put('car', x, z, { v: Math.floor(R() * CARS.length) + (R() < 0.5 ? 100 : 0) }); } }
+    else put('fallen', p.x, p.z, { s: 0.9 + R() * 0.4 });
+  }
+  // 4. street life: barricades and furniture on lawns, luggage and carts on the sidewalks, a few blood stains on the road
+  for (const r of streets) for (let i = 1; i < r.pts.length; i++) {
+    const [ax, az] = r.pts[i - 1], [bx, bz] = r.pts[i], L = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / L, uz = (bz - az) / L;
+    for (let t = 8; t < L - 8; t += 6 + R() * 10) {
+      const side = R() < 0.5 ? -1 : 1, q = R();
+      if (q < 0.10) { const off = (R() - 0.5) * 2 * (RH - 0.8); put('blood', ax + ux * t - uz * off, az + uz * t + ux * off, { s: 0.8 + R() * 1.2 }); continue; }
+      const off = RS + 1.0 + R() * 2.5, x = ax + ux * t - uz * off * side, z = az + uz * t + ux * off * side;
+      if (blocked(x, z, 0.8) || roadD(x, z) < RS + 0.6) continue;
+      put(q < 0.25 ? 'barricade' : q < 0.4 ? 'luggage' : q < 0.5 ? 'cart' : q < 0.6 ? 'sofa' : q < 0.7 ? 'chair' : q < 0.8 ? 'dumpster' : 'trash', x, z, { ry: Math.atan2(ux, uz) + (R() - 0.5) * 1.2, t: R() < 0.25 ? 1.2 : 0 });
+    }
+  }
+  return out.filter((o) => o.k === 'grass' || o.k === 'weed' || o.k === 'blood' || !atDoor(o.x, o.z));
 }
 function segDist(a, b, x, z) { const dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / L2)); return Math.hypot(x - a[0] - dx * t, z - a[1] - dz * t); }
 

@@ -30,6 +30,10 @@ function DOORBOX(box, w, h) {
   return new THREE.Box3(new THREE.Vector3(Math.min(0, box.min.x), Math.max(0, box.min.y), zc - zh), new THREE.Vector3(box.max.x, box.max.y, zc + zh));
 }
 
+/** v2.8: the ceiling lamp a building WITHOUT its own light spec gets while it has power (porch lit) – the same single
+ *  shared PointLight as every other interior, so it costs nothing extra */
+export const HOUSE_LAMP = { color: 0xffb070, intensity: 5, distance: 10, decay: 1.5, kind: 'warm' };
+
 export const INTERIOR_SPECS = {
   safehouse: {
     name: 'Safehouse', home: true,
@@ -823,6 +827,23 @@ export class InteriorSystem extends EventTarget {
     return best;
   }
 
+  /** v2.8: where this building's porch light goes (world { x, y, z, ry }) – beside its front door (porchLocal), or for a
+   *  building without a door (the barn's open bay) centred over its first opening, 3.4 m up */
+  porchAnchor(b, porchLocal) {
+    if (!b?.root || !porchLocal) return null;
+    b.root.updateMatrixWorld(true);
+    const d = b.door, P = d ? null : b.spec.portals?.[0];
+    let L;
+    if (d) {
+      const hy = d.hinge.getWorldPosition(new THREE.Vector3()).y - b.root.getWorldPosition(new THREE.Vector3()).y;   // floor of the doorway (porch steps)
+      L = porchLocal([d.c.x, d.c.z], [d.n.x, d.n.z], d.half, hy + (d.col.box.max.y || 2.1));
+    } else if (P) L = { lx: P.c[0] + P.n[0] * 0.1, ly: Math.min((b.spec.roof?.y ?? 4.4) - 1, 3.4), lz: P.c[1] + P.n[1] * 0.1, ny: Math.atan2(P.n[0], P.n[1]) };
+    else return null;
+    const w = b.root.localToWorld(new THREE.Vector3(L.lx, L.ly, L.lz)), f = b.root.localToWorld(new THREE.Vector3(L.lx + Math.sin(L.ny), L.ly, L.lz + Math.cos(L.ny)));
+    const r = b.root.getWorldPosition(new THREE.Vector3());
+    return { x: w.x, y: w.y, z: w.z, ry: Math.atan2(f.x - w.x, f.z - w.z), id: b.id, hx: r.x, hz: r.z, shown: () => !!b.root.parent && b.root.visible };
+  }
+
   /** v2.6.2.1: register exterior door positions for sealed DH hero buildings */
   addSealedDoors(list = []) { if (Array.isArray(list)) this.sealedDoors.push(...list); }
 
@@ -848,11 +869,12 @@ export class InteriorSystem extends EventTarget {
     this._sealT = 0.2;
     this.camera.getWorldDirection(_w); const l = Math.hypot(_w.x, _w.z) || 1;
     const x = p.x + (_w.x / l) * 1.1, z = p.z + (_w.z / l) * 1.1;
-    let key = sealedDoor ? sealedDoor.key : null;
-    if (!key && CITY.insideBuilding(x, z, 0.2)) key = `s${Math.round(x / 8)},${Math.round(z / 8)}`;
+    let key = sealedDoor ? sealedDoor.key : null, slot = false;
+    if (!key && CITY.insideBuilding(x, z, 0.2)) { key = `s${Math.round(x / 8)},${Math.round(z / 8)}`; slot = true; }
     else if (!key) { const L = this._lots ??= CITY.districtLots(); const hit = L.find((q) => CITY.inLot(q, x, z, 0.2)); if (hit && !hit.enter) key = `l${hit.x | 0},${hit.z | 0}`; }
-    // never about a building you CAN enter (its door may be round the far side, or not streamed in yet)
-    if (key && (this.buildings.some((b) => Math.hypot(b.root.position.x - x, b.root.position.z - z) < 22) || Object.values(CITY.ENTERABLE ?? {}).some((E) => Math.hypot(E.x - x, E.z - z) < 22))) key = null;
+    // never about a building you CAN enter (its door may be round the far side, or not streamed in yet). v2.7.4: only for the
+    // old street slots – a lot hit is one known boarded-up building, and the 22 m rule silenced most of dense Harlow
+    if (key && slot && (this.buildings.some((b) => Math.hypot(b.root.position.x - x, b.root.position.z - z) < 22) || Object.values(CITY.ENTERABLE ?? {}).some((E) => Math.hypot(E.x - x, E.z - z) < 22))) key = null;
     if (!key || this.insideWhich(new THREE.Vector3(x, p.y, z)) || this.doors.some((d) => Math.hypot(d.world.x - p.x, d.world.z - p.z) < 6)) { this._sealKey = null; this._sealAcc = 0; return; }
     if (key !== this._sealKey) { this._sealKey = key; this._sealAcc = 0; return; }
     this._sealAcc += 0.2;
@@ -861,6 +883,14 @@ export class InteriorSystem extends EventTarget {
       this._sealTold.set(key, performance.now()); this._sealAny = performance.now();
       this.hud.toast('Boarded up from inside — no way in here. Buildings you can enter have a door you can open (pinned on the map).');
     }
+  }
+
+  /** v2.7.4: take down the door prompt this system put up – only if the HUD still shows it (another system may own it now) */
+  #dropDoorPrompt() {
+    if (!this._doorPrompt) return;
+    const shown = this.hud.el?.promptMain?.innerHTML;
+    if (shown === undefined || shown === this._doorPrompt) this.hud.prompt(null);
+    this._doorPrompt = null;
   }
 
   // ======================================================================== frame
@@ -889,6 +919,7 @@ export class InteriorSystem extends EventTarget {
     if (!paused && !driving && this.controller.enabled && !this.game.dead) {
       const e = this.controller.keys.has('KeyE'), pressed = e && !this._ePrev; this._ePrev = e;
       const d = this.#lookDoor();
+      if (!d) this.#dropDoorPrompt();   // v2.7.4: looking away clears the door prompt (it stuck, and on touch left a dead Use button)
       if (d) {
         const open = d.target > 0, cond = d.hp < d.maxHp ? ` · door ${Math.round((100 * d.hp) / d.maxHp)}%` : '';
         const fix = d.b.spec.home ? this.reinforceInfo?.(d) : null;   // v1.6: { text } – Shift+E reinforces / repairs
@@ -896,11 +927,13 @@ export class InteriorSystem extends EventTarget {
         const armor = d.armor ? ` · reinforced ${['', 'I', 'II', 'III'][d.armor]}` : '';
         if (d.jamT > 0) {   // v2.5c: barred feedback – a press (or a tap on touch, where Use shows) explains why nothing moves
           this.hud.prompt(`${d.label} door — smashed open`, `Jammed: you can shut it again in ${Math.ceil(d.jamT)} s`, null);   // v2.6.2.1: not interactive – no touch Use button
+          this._doorPrompt = this.hud.el?.promptMain?.innerHTML ?? true;   // remembered so only OUR prompt is cleared
           if (pressed) this.hud.toast(`The ${d.label.toLowerCase()} door is off its hinges — ${Math.ceil(d.jamT)} s before it will shut`);
         }
         else if (fix && pressed && shift) { this.onReinforce?.(d); }
         else {
-          this.hud.prompt(`<kbd>E</kbd> — ${open ? 'close' : 'open'} door`, `${d.label}${armor}${cond}${fix ? ` · <kbd>Shift</kbd>+<kbd>E</kbd> ${fix.text}` : ''}`, fix ? 'reinforce' : 'interact');
+          this.hud.prompt(`<kbd>E</kbd> — ${open ? 'close' : 'open'} door`, `${d.label}${armor}${cond}${this.powerTag?.(d.b.id) ?? ''}${fix ? ` · <kbd>Shift</kbd>+<kbd>E</kbd> ${fix.text}` : ''}`, fix ? 'reinforce' : 'interact');   // v2.8: · Powered / · No power (wired buildings)
+          this._doorPrompt = this.hud.el?.promptMain?.innerHTML ?? true;   // remembered so only OUR prompt is cleared
           if (pressed) {
             if (open) {
               const busy = this.#doorwayBusy(d);
@@ -926,6 +959,7 @@ export class InteriorSystem extends EventTarget {
         if (this.hud.promptKind === 'sealed') this.hud.prompt(null);
       }
     } else {
+      this.#dropDoorPrompt();
       if (this._sealedPrompt) {
         this._sealedPrompt = false;
         if (this.hud.promptKind === 'sealed') this.hud.prompt(null);
@@ -937,7 +971,7 @@ export class InteriorSystem extends EventTarget {
     const b = driving ? null : this.insideWhich(p);
     if (b !== this.inside) {
       this.inside = b;
-      if (b && (!b.spec.light || (b.spec.light.gate && !this.gates?.[b.id]?.())) && !this._hinted.has(b.id)) {
+      if (b && !this.#lightOf(b) && !this._hinted.has(b.id)) {   // v2.8: a powered house has its lamp on
         this._hinted.add(b.id);
         if (!this.flashlightOn?.()) this.hud.toast(`It's pitch black in here — ${this.touch ? 'tap the torch button' : 'press F for the flashlight'}`);
       }
@@ -976,21 +1010,48 @@ export class InteriorSystem extends EventTarget {
         if (c.interior && !c.interior.visible) c.interior.visible = true;
         anchor = pl >= roof ? null : (c.anchors?.[pl] ?? c.anchor);
       } else if (c.interior && c.interior.visible !== near) c.interior.visible = near;
-      c._anchor = anchor;
-      const lit = c.spec.light && anchor && (!c.spec.light.gate || !!this.gates?.[c.id]?.());
+      const Ls = this.#lightOf(c);
+      if (Ls && !c.spec.light && !anchor) anchor = this.#lampAt(c, c === b ? this.#levelOf(c, p) : 0);   // v2.8: a powered house's ceiling lamp, on your floor
+      c._anchor = anchor; c._light = Ls;
+      const lit = Ls && anchor;
       if (near && lit && (c === b ? -1 : d) < lightD) { lightD = c === b ? -1 : d; lightB = c; }
     }
+    if (!lightB && this.extraLight) {   // v2.8: inside a powered Dead Harvest building – the shared lamp at its nearest lamp spot
+      const x = this.extraLight(p);
+      if (x) {
+        const X = this._xb ??= { id: 'dh', spec: { light: HOUSE_LAMP }, _light: HOUSE_LAMP, panels: [], _anchor: new THREE.Object3D() };
+        if (x.key !== this._xKey) { this._xKey = x.key; X._anchor.position.set(x.x, x.y, x.z); X._anchor.updateMatrixWorld(true); this._lightA = null; }
+        lightB = X;
+      } else this._xKey = null;
+    }
     this.#updateLight(lightB, dt);
+  }
+  /** v2.8: the light a building shows now – its own spec (gated ones only while the gate is true), or HOUSE_LAMP while it has
+   *  power (poweredOf → PorchLights state, i.e. the windows' rule); null = dark, use the torch */
+  #lightOf(c) {
+    const s = c.spec.light;
+    if (s) return !s.gate || this.gates?.[c.id]?.() ? s : null;
+    return this.poweredOf?.(c.id) ? HOUSE_LAMP : null;
+  }
+  /** a ceiling spot for HOUSE_LAMP: the middle of floor L, 2.2 m up (building frame) – made once per floor */
+  #lampAt(c, L = 0) {
+    const A = c.lampAts ??= [];
+    if (!A[L]) {
+      const r = c.spec.inner, o = new THREE.Object3D(); o.name = `HouseLamp_L${L}_NoCol`;
+      o.position.set((r.x0 + r.x1) / 2, (c.floors?.[L] ?? c.floors?.[0] ?? 0) + 2.2, (r.z0 + r.z1) / 2); c.root.add(o); o.updateMatrixWorld(true);
+      A[L] = o;
+    }
+    return A[L];
   }
 
   #updateLight(b, dt) {
     const L = this.light;
     if (!b) { if (L.visible) L.visible = false; return; }
-    const s = b.spec.light;
+    const s = b._light ?? b.spec.light;   // v2.8: HOUSE_LAMP for a powered house
     const anchor = b._anchor ?? b.anchor;
-    if (!L.visible || this._lightB !== b || this._lightA !== anchor) {
+    if (!L.visible || this._lightB !== b || this._lightA !== anchor || this._lightS !== s) {
       L.visible = true; L.color.setHex(s.color); L.distance = s.distance; L.decay = s.decay;
-      anchor.getWorldPosition(L.position); this._lightB = b; this._lightA = anchor; this._fl = { t: 0, off: 0, level: 1 };
+      anchor.getWorldPosition(L.position); this._lightB = b; this._lightA = anchor; this._lightS = s; this._fl = { t: 0, off: 0, level: 1 };
     }
     const f = this._fl; f.t += dt;
     let level = 1;

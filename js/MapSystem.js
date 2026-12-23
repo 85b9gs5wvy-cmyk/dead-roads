@@ -290,7 +290,8 @@ export class MapSystem {
     if (this.oldCity !== false) for (const z of C.ZONES ?? [C.DISTRICT]) R(z, '#3a3832');   // v2.7: not in a Random world                          // lots & yards (v1.4: district + downtown)
     if (this.oldCity !== false) for (const k of Object.values(C.LOTS)) R(k, '#433f35');
     const A = C.AVENUE, AV = C.AVENUES ?? [A];
-    for (const r of C.sidewalkRects()) R(r, '#7d786d');                                // sidewalks
+    const old = this.oldCity !== false;   // v2.8: a Random world's map draws none of the cleared downtown (sidewalks, crossings, blocks, wrecks, barricades, names)
+    if (old) for (const r of C.sidewalkRects()) R(r, '#7d786d');                       // sidewalks
     for (const a of C.ALLEYS) R(a, '#4c4943');                                         // alleys
     for (const a of AV) R(a, '#56534d');                                               // roads
     for (const st of C.STREETS) R({ x0: st.x0, x1: st.x1, z0: st.z - st.half, z1: st.z + st.half }, '#56534d');
@@ -300,13 +301,13 @@ export class MapSystem {
     g.setLineDash([this.scale * 3, this.scale * 3]);
     for (const st of C.STREETS) line(st.x0, st.z, st.x1, st.z);
     g.setLineDash([]);
-    for (const c of C.crosswalks()) {                                                  // zebra crossings
+    if (old) for (const c of C.crosswalks()) {                                         // zebra crossings
       g.fillStyle = 'rgba(230,225,210,.6)';
       if (c.across === 'x') for (let x = c.x0 + 0.4; x < c.x1 - 0.4; x += 1.1) R({ x0: x, x1: x + 0.55, z0: c.z0 + 0.3, z1: c.z1 - 0.3 }, 'rgba(230,225,210,.55)');
       else for (let z = c.z0 + 0.4; z < c.z1 - 0.4; z += 1.1) R({ x0: c.x0 + 0.3, x1: c.x1 - 0.3, z0: z, z1: z + 0.55 }, 'rgba(230,225,210,.55)');
     }
-    for (const b of C.buildingSlots()) R(C.slotRect(b), '#241f1b', 'rgba(150,120,95,.55)');   // buildings
-    if (C.parkedCarSpots) for (const c of C.parkedCarSpots()) {                        // v1.4: wrecks on the downtown streets
+    if (old) for (const b of C.buildingSlots()) R(C.slotRect(b), '#241f1b', 'rgba(150,120,95,.55)');   // buildings
+    if (old && C.parkedCarSpots) for (const c of C.parkedCarSpots()) {                        // v1.4: wrecks on the downtown streets
       const [x, y] = this.toMap(c.x, c.z); g.save(); g.translate(x, y); g.rotate(-c.ry + this.turn);
       g.fillStyle = 'rgba(120,96,78,.8)'; g.fillRect(-2.5 * this.scale, -1 * this.scale, 5 * this.scale, 2 * this.scale); g.restore();
     }
@@ -321,15 +322,15 @@ export class MapSystem {
       if (e.door) { const [dx, dy] = this.toMap(e.door.x, e.door.z); g.fillStyle = '#f2e6c8'; g.fillRect(dx - 2.2 * s, dy - 2.2 * s, 4.4 * s, 4.4 * s); }
     }
     g.fillStyle = 'rgba(230,140,40,.9)';                                               // barricades
-    for (const b of C.barricadeSpots()) { const [x, y] = this.toMap(b.x, b.z); g.save(); g.translate(x, y); g.rotate(-b.ry + this.turn); g.fillRect(-1.5 * this.scale, -0.35 * this.scale, 3 * this.scale, 0.7 * this.scale); g.restore(); }
+    if (old) for (const b of C.barricadeSpots()) { const [x, y] = this.toMap(b.x, b.z); g.save(); g.translate(x, y); g.rotate(-b.ry + this.turn); g.fillRect(-1.5 * this.scale, -0.35 * this.scale, 3 * this.scale, 0.7 * this.scale); g.restore(); }
     // street names
     g.font = `600 ${Math.round(8.5 * s)}px "Segoe UI", sans-serif`; g.fillStyle = 'rgba(233,225,210,.55)';
-    text('MAIN AVENUE', A.x1 - 1.2, -60, 'z');
+    if (old) text('MAIN AVENUE', A.x1 - 1.2, -60, 'z');
     for (const a of AV) if (a !== A) text(a.name.toUpperCase(), a.x1 - 1.6, a.suburb ? (a.z0 + a.z1) / 2 - 16 : 160, 'z');   // v1.7: suburb lanes labelled mid-way
-    text('MAIN AVENUE', A.x1 - 1.2, 182, 'z');
+    if (old) text('MAIN AVENUE', A.x1 - 1.2, 182, 'z');
     for (const st of C.STREETS) text(st.name.toUpperCase(), st.x0 >= 40 || st.x1 <= -40 ? (st.x0 + st.x1) / 2 - 14 : st.x1 > 50 ? 33 : st.x1 - 26, st.z + 1.4, 'x');
     g.font = `600 ${Math.round(7 * s)}px "Segoe UI", sans-serif`; g.fillStyle = 'rgba(233,225,210,.35)';
-    text('WEST ALLEY', -28.9, -100, 'z'); text('EAST ALLEY', 27.1, -100, 'z');
+    if (old) { text('WEST ALLEY', -28.9, -100, 'z'); text('EAST ALLEY', 27.1, -100, 'z'); }
     if (C.DOWNTOWN && this.oldCity !== false) { g.fillStyle = 'rgba(233,225,210,.3)'; g.font = `700 ${Math.round(11 * s)}px "Segoe UI", sans-serif`; text('DOWNTOWN', -46, 96, 'x'); }
     // north arrow + scale
     g.fillStyle = 'rgba(233,225,210,.6)'; g.font = `600 ${Math.round(10 * s)}px "Segoe UI", sans-serif`;
@@ -521,7 +522,21 @@ export class MapSystem {
         if (twin) { twin.n++; twin.txt = `${twin.base} \u00D7${twin.n}`; continue; }
         merged.push({ ...L, base: L.txt, n: 1 });
       }
-      for (const L of merged) {
+      // v2.7.3 (Random worlds): different names crowded on one spot – a heart, a depot and a boss, a safehouse and its
+      // board – read as one joined label ("Gas Station · Depot", "+2" past two) at the stronger anchor instead of a pile
+      if (this.oldCity === false) {
+        for (let i = 0; i < merged.length; i++) {
+          const A = merged[i]; if (!A || A.joined) continue;
+          for (let j = i + 1; j < merged.length; j++) {
+            const B = merged[j]; if (!B || Math.abs(A.prio - B.prio) > 3 || Math.hypot(A.x - B.x, A.y - B.y) > 36 * s) continue;
+            A.names = [...(A.names ?? [A.txt]), B.txt]; (A.parts ??= []).push(B); merged[j] = null;
+          }
+          if (A.names) { A.txt = A.names.length > 2 ? `${A.names[0]} · ${A.names[1]} +${A.names.length - 2}` : A.names.join(' · '); A.joined = true; }
+        }
+        for (let i = merged.length - 1; i >= 0; i--) if (!merged[i]) merged.splice(i, 1);
+      }
+      for (let li = 0; li < merged.length; li++) {
+        const L = merged[li];
         if (L.prio <= 4 && minor <= 0) continue;
         const w = g.measureText(L.txt).width, h = fs, gap = 3 * s, r = L.r;
         const spots = { below: [L.x, L.y + r + gap + h * 0.85], above: [L.x, L.y - r - gap], right: [L.x + r + gap + w / 2, L.y + h * 0.35], left: [L.x - r - gap - w / 2, L.y + h * 0.35] };
@@ -530,6 +545,13 @@ export class MapSystem {
         const cands = order.map((k) => spots[k]);
         // v2.5: important names (contacts, jobs, bosses, hearts) may also step one or two lines further out, with a leader
         if (L.prio >= 6) for (const k of [1, 2]) cands.push([L.x, spots.below[1] + k * h * 1.05], [L.x, spots.above[1] - k * h * 1.05]);
+        // v2.7.3 (Random worlds): every name may also try the four diagonals and up to three lines out before it gives up
+        if (this.oldCity === false) {
+          const dx = r + gap + w / 2;
+          cands.push([L.x + dx, spots.below[1]], [L.x - dx, spots.below[1]], [L.x + dx, spots.above[1]], [L.x - dx, spots.above[1]]);
+          if (L.prio < 6) for (const k of [1, 2]) cands.push([L.x, spots.below[1] + k * h * 1.05], [L.x, spots.above[1] - k * h * 1.05]);
+          cands.push([L.x, spots.below[1] + 3 * h * 1.05], [L.x, spots.above[1] - 3 * h * 1.05]);
+        }
         let at = null;
         for (const [tx, ty] of cands) {
           const b = box(tx, ty, w, h);
@@ -547,7 +569,7 @@ export class MapSystem {
           // still nothing (a pile of hearts and bosses at a far zoom): stack it at the first free slot under the anchor
           if (!at) { let ty = Math.max(h, sy); while (ty < H && hit(box(tx, ty, w, h), placed)) ty += h * 1.05; if (ty < H) at = [tx, ty, box(tx, ty, w, h)]; }
         }
-        if (!at) continue;
+        if (!at) { if (L.joined) { L.joined = false; L.txt = L.names[0]; merged.splice(li + 1, 0, ...L.parts); li--; } continue; }   // v2.7.4: a joined name with no room splits back into its names (each placed on its own) rather than vanishing
         if (Math.abs(at[1] - (L.y + h * 0.35)) > (r + h * 1.4 + gap) && Math.abs(at[0] - L.x) < w / 2 + 1) {   // stepped away – a thin leader back to the icon
           g.save(); g.strokeStyle = 'rgba(233,225,210,.35)'; g.lineWidth = 1 * s; g.beginPath(); g.moveTo(L.x, L.y + Math.sign(at[1] - L.y) * r); g.lineTo(L.x, at[1] - (at[1] > L.y ? h * 0.9 : -h * 0.2)); g.stroke(); g.restore();
         }

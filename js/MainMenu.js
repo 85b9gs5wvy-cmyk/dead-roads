@@ -48,7 +48,11 @@ const QUALITY_INFO = {
   high: 'Full 1024 px PBR detail & reflections · 2048 px soft shadows · full draw distance · ambient occlusion & bloom.',
 };
 
+// v2.7.3: the version on the title screen (bump with the ?v= cache key in index.html)
+export const GAME_VERSION = 'v2.8.0';
+
 const CSS = `
+#mainmenu .ver { margin: -6px 0 14px; font: 600 11px "Segoe UI", system-ui, sans-serif; letter-spacing: .3em; color: rgba(233,225,210,.45); }
 #mainmenu { position: fixed; inset: 0; z-index: 40; overflow: hidden; color: #e9e1d2; font-family: "Segoe UI", system-ui, -apple-system, Roboto, sans-serif;
   background: radial-gradient(ellipse at 50% 120%, #3a2a1e 0%, #15110e 45%, #070605 100%); display: grid; place-items: center; }
 #mainmenu .fog { position: absolute; inset: -20%; pointer-events: none; opacity: .5;
@@ -126,6 +130,7 @@ function build() {
       <div class="wrap">
         <h1>Dead Roads</h1>
         <div class="tag">Route 9 · after the fall</div>
+        <div class="ver">${GAME_VERSION}</div>
         <div class="btns">
           ${peek ? `<button class="big" data-act="continue">Continue<small>${peek.name ?? 'Survivor'} · Day ${peek.day} · ${peek.alive} alive · saved ${ago(peek.savedAt)}${peek.seed !== null && peek.seed !== undefined ? ` · Random world #${peek.seed}` : ''}</small></button>` : ''}
           <button class="big ${peek ? 'warn' : ''}" data-act="new">New Game<small>${peek ? 'Starts a fresh community — your current save will be overwritten' : 'Three survivors, one safehouse, a long night ahead'}</small></button>
