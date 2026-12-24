@@ -228,7 +228,7 @@ export class HeroPlotSystem {
       const cm = new THREE.Mesh(new THREE.BoxGeometry(alongX ? W : 0.2, H, alongX ? 0.2 : W), new THREE.MeshBasicMaterial()); cm.visible = false; cm.position.set(c.x, y0 + H / 2, c.z); cg.add(cm);
       D.colG = cg; D.colOn = false;
       const mk = new THREE.Object3D(); mk.name = `HeroDoorUse_${P.S.id}_${n}_NoCol`; mk.position.set(c.x, y0 + 1.1, c.z); G.add(mk); D.marker = mk;
-      D.custom = { dy: 0, say: () => [`<kbd>E</kbd> — ${D.open ? 'close' : 'open'} the ${D.name}`, `${P.S.name}${this.powerTag?.(P.S.id) ?? ''}`], act: () => this.#toggleDoor(P, D) };   // v2.8: · Powered / · No power
+      D.custom = { dy: 0, door: true, say: () => [`<kbd>E</kbd> — ${D.open ? 'close' : 'open'} the ${D.name}`, `${P.S.name}${this.powerTag?.(P.S.id) ?? ''}`], act: () => this.#toggleDoor(P, D) };   // v2.8: · Powered / · No power
       P.doors.push(D);
     });
     G.updateMatrixWorld(true);
@@ -250,7 +250,9 @@ export class HeroPlotSystem {
     const w = D.marker.getWorldPosition(new THREE.Vector3()), me = this.controller?.position;
     this.audio?.doorCreak?.(D.open, me ? Math.hypot(me.x - w.x, me.z - w.z) : 0);
   }
-  /** ease every door toward open / shut (0.35 s), on the cull tick */
+  /** v2.9.8: every frame (main.js) – only plots whose doors are drawn and still moving */
+  swingDoors() { for (const P of this.plots) if (P.doorG?.visible && P.doors?.some((D) => D.t !== (D.open ? 1 : 0))) this.#swing(P); else if (P.doorG) P._swingT = undefined; }
+  /** ease every door toward open / shut (0.35 s) */
   #swing(P) {
     const now = performance.now(), dt = Math.min(0.1, (now - (P._swingT ?? now)) / 1000); P._swingT = now;
     for (const D of P.doors) {
@@ -303,7 +305,7 @@ export class HeroPlotSystem {
       if (P.cols && !P.colsOn && d < ENTER.on) this.#walls(P, true);   // v2.7 step 5: walk in …
       else if (P.colsOn && d > ENTER.off) this.#walls(P, false);       // … and the hull box back once you are well away
       if (P.loot) { const v = d < INSIDE.show; if (P.loot[0].visible !== v) for (const b of P.loot) b.visible = v; }
-      if (P.doorG) { const v = d < INSIDE.show; if (P.doorG.visible !== v) P.doorG.visible = v; if (v) this.#swing(P); }
+      if (P.doorG) { const v = d < INSIDE.show; if (P.doorG.visible !== v) P.doorG.visible = v; }   // v2.9.8: the swing runs per frame (swingDoors)
       if (P.inObj) { const v = d < Math.min(far, INSIDE.show); if (P.inObj.visible !== v) P.inObj.visible = v; }
       if (P.inObj && d > INSIDE.unload) this.#free(P, 'inObj', P.S.inside);           // v2.7.4: free the GPU data of insides …
       if (P.obj && d > far + 400) this.#free(P, 'obj', P.S.model);                       // … and of shells well out of sight

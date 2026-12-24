@@ -99,7 +99,10 @@ export class UtilitySystem {
       if (it.use === 'cellar' && this.st(it.id).open) continue;            // an open cellar is a crate now
       const c = it.obj.getWorldPosition(new THREE.Vector3()); c.y += it.custom?.dy ?? (it.use === 'generator' || it.use === 'cellar' ? 0.4 : 0.1);
       const d = c.distanceTo(p); if (d > (it.use === 'cellar' ? 2.6 : 2.1)) continue;
-      const dot = c.sub(p).normalize().dot(f); if (dot < 0.72) continue;
+      // v2.9.8: nose to a door the marker (at 1.1 m) is steeply below the eye – judge a door by its horizontal bearing
+      // within 1.2 m, so the prompt stays up right against it
+      const hd = Math.hypot(c.x - p.x, c.z - p.z), flat = it.custom?.door && hd < 1.2, fl = Math.hypot(f.x, f.z) || 1;
+      const dot = flat ? (hd < 0.3 ? 1 : ((c.x - p.x) * f.x + (c.z - p.z) * f.z) / (hd * fl)) : c.sub(p).normalize().dot(f); if (dot < (flat ? 0.45 : 0.72)) continue;
       const score = dot - d * 0.1; if (score > bs) { bs = score; best = it; }
     }
     return best;

@@ -16,6 +16,37 @@ import { JOBS } from './Survivors.js';   // v2.9.2 (B3): base jobs – where eac
 
 export const SURVIVOR_URL = './models/survivor.glb';
 
+/** v2.9.8: basic outdoor pathing round the home building. box = its footprint { x0, x1, z0, z1 } (world, axis-aligned).
+ *  If the straight line a → b crosses the box (grown by 0.8 m), returns the next corner to walk to (the box grown by 1.6 m),
+ *  going round the shorter side; else null (walk straight). A goal inside the grown box (a porch post) → null. Pure. */
+export function routeAround(box, ax, az, bx, bz) {
+  if (!box) return null;
+  const g = (m) => ({ x0: box.x0 - m, x1: box.x1 + m, z0: box.z0 - m, z1: box.z1 + m }), A = g(0.8), C = g(1.6);
+  const inside = (r, x, z) => x > r.x0 && x < r.x1 && z > r.z0 && z < r.z1;
+  if (inside(A, bx, bz) || inside(A, ax, az)) return null;
+  const hits = (r, x0, z0, x1, z1) => {   // Liang–Barsky: does the segment enter the rect?
+    let t0 = 0, t1 = 1; const dx = x1 - x0, dz = z1 - z0;
+    for (const [p, q] of [[-dx, x0 - r.x0], [dx, r.x1 - x0], [-dz, z0 - r.z0], [dz, r.z1 - z0]]) {
+      if (p === 0) { if (q < 0) return false; continue; }
+      const t = q / p; if (p < 0) { if (t > t1) return false; if (t > t0) t0 = t; } else { if (t < t0) return false; if (t < t1) t1 = t; }
+    }
+    return t0 < t1;
+  };
+  if (!hits(A, ax, az, bx, bz)) return null;
+  const K = [[C.x0, C.z0], [C.x1, C.z0], [C.x1, C.z1], [C.x0, C.z1]], d = (p, x, z) => Math.hypot(p[0] - x, p[1] - z);
+  let best = null;
+  for (const dir of [1, -1]) {   // walk the corners one way round, then the other: the shorter visible route wins
+    let i = K.reduce((bi, p, k) => (!hits(A, ax, az, p[0], p[1]) && (bi < 0 || d(p, ax, az) < d(K[bi], ax, az)) ? k : bi), -1);
+    if (i < 0) return null;
+    const first = K[i]; let len = d(first, ax, az), cur = first;
+    for (let n = 0; n < 4 && hits(A, cur[0], cur[1], bx, bz); n++) { const nx = K[(i + dir + 4) % 4]; len += d(nx, cur[0], cur[1]); cur = nx; i = (i + dir + 4) % 4; }
+    len += d(cur, bx, bz);
+    if (!best || len < best.len) best = { len, x: first[0], z: first[1] };
+  }
+  // already standing at that corner: take the next one toward the goal
+  return best && Math.hypot(best.x - ax, best.z - az) > 0.4 ? { x: best.x, z: best.z } : null;
+}
+
 // per-survivor clothing so people are recognisable at a glance (colours multiply the neutral textures)
 const LOOKS = {
   marcus: { jacket: 0x9a6236, cap: 0x45512f, hair: 0x2b2017, skin: 0xc79a80, capOn: true },
@@ -195,6 +226,7 @@ export class FollowerSystem extends EventTarget {
     this.mag = 12;
     this._ePrev = false; this._ray = new THREE.Raycaster();
     this.posts = POSTS.map(([x, y, z]) => (this.house ? this.house.localToWorld(new THREE.Vector3(x, y, z)) : new THREE.Vector3(x, y, z)));
+    this.foot = this.#footOf(this.house);   // v2.9.8: walk round the home, not through it
     this.flash = new THREE.PointLight(0xffc27a, 0, 9, 2); this.scene.add(this.flash);
     this.#buildPanel();
     // second rucksack hook for ScavengeSystem
@@ -319,8 +351,16 @@ export class FollowerSystem extends EventTarget {
   /** v2.9.7: the community moved home – guard posts and job stations follow it. home = { center, ry, r } (r = the
    *  building's half-size); null = back at the safehouse (its hand-placed posts). Elsewhere posts ring the building
    *  r + 3 m out and each job works its own spot r + 1.5 m out, so nobody walks back to the old safehouse. */
+  #footOf(obj) {
+    if (!obj) return null;
+    const b = new THREE.Box3().setFromObject(obj); if (!Number.isFinite(b.min.x) || b.max.x - b.min.x < 1) return null;
+    return { x0: b.min.x, x1: b.max.x, z0: b.min.z, z1: b.max.z };
+  }
+  /** v2.9.8: next point to walk to – round the home building when it is in the way */
+  #via(a, to) { const w = routeAround(this.foot, a.pos.x, a.pos.z, to.x, to.z); return w ? (this._via ??= new THREE.Vector3()).set(w.x, to.y ?? a.pos.y, w.z) : to; }
   setHome(home) {
     this.home = home ?? null;
+    this.foot = home?.box ?? (home ? null : this.#footOf(this.house));
     if (!this.home) { this.posts = POSTS.map(([x, y, z]) => (this.house ? this.house.localToWorld(new THREE.Vector3(x, y, z)) : new THREE.Vector3(x, y, z))); return; }
     const { center: c, ry = 0, r = 8 } = this.home, y = (x, z) => this.heightAt?.(x, z) ?? c.y;
     this.posts = [0, 1, 2, 3, 4, 5, 6].map((i) => { const a = ry + (i / 7) * Math.PI * 2 + 0.2, x = c.x + Math.sin(a) * (r + 3), z = c.z + Math.cos(a) * (r + 3); return new THREE.Vector3(x, y(x, z), z); });
@@ -468,7 +508,7 @@ export class FollowerSystem extends EventTarget {
     if (this.#fight(a, dt, { range: 6, accuracy: 0.45, guard: true })) return;
     const d = Math.hypot(st.x - a.pos.x, st.z - a.pos.z);
     if (d > 60) { a.placeAt(_v.copy(st).setY(st.y + 0.3)); return; }
-    if (d > 0.5) { a.moveToward(st, d > 6 ? 3.6 : 1.4, dt); a.locomote('Idle'); this.#unstick(a, st, d, dt); }
+    if (d > 0.5) { a.moveToward(this.#via(a, st), d > 6 ? 3.6 : 1.4, dt); a.locomote('Idle'); this.#unstick(a, st, d, dt); }
     else { a.speed = 0; a.face(this.base.center, dt, 2); a.locomote('Idle'); a.place(); }
   }
 
@@ -514,7 +554,7 @@ export class FollowerSystem extends EventTarget {
     const d = Math.hypot(post.x - a.pos.x, post.z - a.pos.z);
     if (d > 0.5) {
       if (d > 60) { this.#toPost(a, s, true); return; }
-      a.moveToward(post, d > 6 ? 3.6 : 1.4, dt); a.locomote('Guard'); this.#unstick(a, post, d, dt);
+      a.moveToward(this.#via(a, post), d > 6 ? 3.6 : 1.4, dt); a.locomote('Guard'); this.#unstick(a, post, d, dt);
     } else {
       a.speed = 0;
       a.face(_v.set(post.x * 2 - this.base.center.x, 0, post.z * 2 - this.base.center.z), dt, 2);

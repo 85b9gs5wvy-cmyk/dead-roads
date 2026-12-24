@@ -336,7 +336,11 @@ function planScatter(plan, cx, cz, ST, R) {
     const [ax, az] = r.pts[i - 1], [bx, bz] = r.pts[i], L = Math.hypot(bx - ax, bz - az), ux = (bx - ax) / L, uz = (bz - az) / L;
     for (let t = 8; t < L - 8; t += 9 + R() * 14) {   // v2.9.7: sparser (was 6–16 m)
       const side = R() < 0.5 ? -1 : 1, q = R();
-      if (q < 0.10) { const off = (R() - 0.5) * 2 * (RH - 0.8); put('blood', ax + ux * t - uz * off, az + uz * t + ux * off, { s: 0.8 + R() * 1.2 }); continue; }
+      if (q < 0.10) {   // v2.9.8: never on a junction (a flat dark-red disc there read as a bug), and a little smaller
+        const off = (R() - 0.5) * 2 * (RH - 0.8), x = ax + ux * t - uz * off, z = az + uz * t + ux * off, sc = 0.7 + R() * 0.8;
+        if (!plan.roads.some((q2) => q2 !== r && q2.pts.some((p2, j) => j && segDist(q2.pts[j - 1], p2, x, z) < RS + 10))) put('blood', x, z, { s: sc });
+        continue;
+      }
       const off = RS + 1.0 + R() * 2.5, x = ax + ux * t - uz * off * side, z = az + uz * t + ux * off * side;
       if (blocked(x, z, 0.8) || roadD(x, z) < RS + 0.6) continue;
       const k = q < 0.25 ? 'barricade' : q < 0.4 ? 'luggage' : q < 0.5 ? 'cart' : q < 0.6 ? 'sofa' : q < 0.7 ? 'chair' : q < 0.8 ? 'dumpster' : 'trash';

@@ -809,8 +809,10 @@ export class InteriorSystem extends EventTarget {
     for (const d of this.doors) if (Math.hypot(d.world.x - p.x, d.world.z - p.z) < 4) { meshes.push(...d.meshes); near.push(d); }
     if (!near.length) return null;
     this.camera.getWorldPosition(_v); this.camera.getWorldDirection(_w);
-    this._ray.set(_v, _w); this._ray.far = 3.0;
-    const hit = meshes.length ? this._ray.intersectObjects(meshes, false)[0] : null, hd = hit?.object.userData.door;
+    // v2.9.8: start the ray 0.45 m behind the eye – nose to the door the camera sits on (or in) the leaf and a ray from
+    // the eye misses its front face, so the prompt vanished right where you stand to open it
+    _v.addScaledVector(_w, -0.45); this._ray.set(_v, _w); this._ray.far = 3.45;
+    const hit = meshes.length ? this._ray.intersectObjects(meshes, false).find((h) => h.distance > 0.2) : null, hd = hit?.object.userData.door;
     if (hd && this.doors.includes(hd)) return hd;
     // v2.5c touch bounds: the leaf is a 7–19 cm slab, and an OPEN door is edge-on to you – a thumb-aimed crosshair
     // missed it. Fall back to the doorway itself: within 1.9 m of its centre and within ~55° of where you look.
@@ -820,7 +822,7 @@ export class InteriorSystem extends EventTarget {
       const dx = d.world.x - p.x, dz = d.world.z - p.z, dist = Math.hypot(dx, dz);
       if (dist > 1.9 || Math.abs((d.world.y ?? p.y) - p.y) > 1.6) continue;
       const cos = dist < 0.35 ? 1 : (dx * fx + dz * fz) / (dist * fl);
-      if (cos < 0.57) continue;
+      if (cos < (dist < 0.9 ? 0.3 : 0.57)) continue;   // v2.9.8: right at the door its centre is off to the side
       const score = dist * (2 - cos);
       if (score < bs) { bs = score; best = d; }
     }

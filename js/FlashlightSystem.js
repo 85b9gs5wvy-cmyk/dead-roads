@@ -95,9 +95,11 @@ export class FlashlightSystem {
       const d = this.probe(cam.getWorldPosition(this._tmp), this._f, far);
       this.clear = d ?? Math.max(2, far);
     }
-    const want = THREE.MathUtils.clamp(this.clear - 0.12, 0.5, -this.emit.z);
+    // v2.9.8: indoors the emitter may pull right back (to 0.1 m) – at 0.5 m from a door it sat ON the door plane before,
+    // so the door got almost no light ("beam drops to black")
+    const inDoor = indoor > 0.05, want = inDoor ? THREE.MathUtils.clamp(this.clear - 0.35, 0.1, -this.emit.z) : THREE.MathUtils.clamp(this.clear - 0.12, 0.5, -this.emit.z);
     this._fwd += (want - this._fwd) * Math.min(1, dt * 14);
-    this._wallK = THREE.MathUtils.clamp((this.clear - 0.3) / 0.4, 0.25, 1);   // nose to a wall: dim rather than leak
+    this._wallK = inDoor ? 1 : THREE.MathUtils.clamp((this.clear - 0.3) / 0.4, 0.25, 1);   // nose to a wall: dim rather than leak (outdoors; indoors: _wallNear below)
     cam.getWorldPosition(this.pos).addScaledVector(this._r, this.emit.x).addScaledVector(this._u, this.emit.y).addScaledVector(this._f, this._fwd);
     this.spot.position.copy(this.pos);
     this.spot.target.position.copy(this.pos).addScaledVector(this.dir, 10);
@@ -135,7 +137,9 @@ export class FlashlightSystem {
     const inK = THREE.MathUtils.clamp(indoor, 0, 1), inDim = 1 - 0.6 * inK;
     this.spot.distance = this.range * (1 - 0.35 * inK);
     this.spot.penumbra = 0.55 + 0.35 * inK; this.spot.angle = this.angle + 0.08 * inK;
-    const wallNear = 1 + (THREE.MathUtils.clamp((this.clear / 2.6) ** 1.7, 0.15, 1) - 1) * inK;
+    // v2.9.8: measured from the EMITTER to the surface (not the camera): the surface gets what it would at 1.2 m – the
+    // same readable level from 1.2 m in to touching distance (light ∝ 1 / d^1.7), no white disc and no black-out
+    const e = Math.max(0.05, this.clear - this._fwd), wallNear = 1 + (THREE.MathUtils.clamp((e / 1.2) ** 1.7, 0.06, 1) - 1) * inK;
     this._wallNear = (this._wallNear ?? 1) + (wallNear - (this._wallNear ?? 1)) * Math.min(1, dt * 10);
     const target = this.on ? this.power * this.flickerLevel * this._wallK * this._nearK * inDim * this._wallNear : 0;
     // viewmodel cap: in the dark with the torch on, the gun can never blow out to white / trip the bloom threshold

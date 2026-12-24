@@ -760,10 +760,14 @@ export class HUD {
         <button class="p3-btn" data-pick="away">Turn ${first} away</button>
       </div></div>`;
     this.recruitEl.classList.add('show');
-    this.recruitEl.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); pick(b.dataset.pick); }));
+    if (!this.recruitEl._swallow) { this.recruitEl._swallow = true; for (const ev of ['pointerdown', 'pointerup', 'touchstart', 'touchend', 'mousedown', 'mouseup']) this.recruitEl.addEventListener(ev, (e) => e.stopPropagation()); }   // v2.9.8
+    this.recruitEl.querySelectorAll('[data-pick]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); pick(b.dataset.pick); }));
   }
-  hideRecruitCard() { this.recruitEl?.classList.remove('show'); }
+  hideRecruitCard() { if (this.recruitOpen) this._recruitShut = performance.now(); this.recruitEl?.classList.remove('show'); }
   get recruitOpen() { return !!this.recruitEl?.classList.contains('show'); }
+  /** v2.9.8: the card is up, or closed under 0.8 s ago – the tap that closed it (and the lock / visibility events a phone
+   *  fires right after) must not open the Pause screen */
+  get recruitBusy() { return this.recruitOpen || performance.now() - (this._recruitShut ?? -1e9) < 800; }
 
   // ---- v2.5c Step 2: yard & plot upgrades, ammo crafting, the outpost panel ------------------------------------------------
   #tierCard(name, tierName, t, btn, now, next, warn) {

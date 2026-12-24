@@ -44,7 +44,7 @@ import { loadSettings, clampRenderDistance, isTouchDevice, isMobileDevice } from
 import { collectMeshes, LandmarkStreamer } from './Culling.js';
 import { TEX_KEYS } from './ModelLoader.js';
 import { FortificationSystem } from './FortificationSystem.js';   // v1.6
-import { BossSystem } from './BossSystem.js';                     // v1.6
+import { BossSystem, relocateRoute } from './BossSystem.js';                     // v1.6
 import { Countryside } from './Countryside.js';
 import { GrassField } from './GrassField.js';
 import { PerimeterSystem, PERIM } from './PerimeterSystem.js';                 // v2.5c Step 2: yard walls / gate / barricades
@@ -73,6 +73,7 @@ import { CAMPS, campRects } from './FactionSites.js';                      // v2
 import { RosterSystem } from './VehicleRoster.js';                         // v2.6 Step 6: more of the existing cars, out in the county
 import { WorldEvents } from './WorldEvents.js';                            // v2.6 Step 6: roadblocks, flares, hordes, supply drops
 import { SideQuestSystem } from './SideQuestSystem.js';                    // v2.5f Step 4: Dead Harvest weapon side quests                     // v2.5e Step 3: windows / lamps / Route 9 poles follow the grid
+import { DR_SQ_DEFS } from './SideQuestRules.js';   // v2.9.8: Random worlds move the two downtown side jobs
 import { GridSystem } from './GridSystem.js';                       // v2.5b: Dead Harvest power grid (js/PowerGrid.js) wired to the county                         // v2.5: farm / mill sub-areas (instanced, distance-culled)                       // v2.5: open-world bands (Old Town Core … Outer Quarantine Rim)                         // v2.5: discovery / lore pin layer
 import { Towns } from './Towns.js';                               // v2.0             // v1.7
 
@@ -408,6 +409,14 @@ ZOMBIE_SPAWNS.push(...[[-12, 700], [30, 726], [-44, 722], [8, 760]].slice(0, Q.e
 // v2.1 Stage D: the new districts (on their streets)
 // v2.2 balance: one roamer per neighbourhood (two in the busier ones), spread out – the buildings bring their own sleepers
 ZOMBIE_SPAWNS.push(...[[-140, 140], [150, 140], [110, -72], [-150, -132], [-140, 300], [-100, -252], [-176, 210], [120, 210], [-225, -110], [140, -196]].slice(0, Q.extraZombies ? 10 : 6));
+// v2.9.8: a Random world's cleared old downtown is empty ground – its roamer spawns go. Half of them walk the new city's
+// streets instead (one every ~45 m of street, spread out); the other half are simply gone (fewer bodies, phones gain)
+if (WORLD) {
+  const old = ZOMBIE_SPAWNS.filter(([x, z]) => CITY.inOldDowntown(x, z, 6)), keep = ZOMBIE_SPAWNS.filter(([x, z]) => !CITY.inOldDowntown(x, z, 6)), pts = [];
+  for (const r of WORLD.roads.filter((q) => q.city)) for (let i = 1; i < r.pts.length; i++) { const [ax, az] = r.pts[i - 1], [bx, bz] = r.pts[i], L = Math.hypot(bx - ax, bz - az); for (let t = 20; t < L - 20; t += 45) pts.push([Math.round(ax + (bx - ax) * t / L), Math.round(az + (bz - az) * t / L)]); }
+  const n = Math.min(Math.ceil(old.length / 2), pts.length), moved = Array.from({ length: n }, (_, i) => pts[Math.floor(i * pts.length / Math.max(1, n))]);
+  ZOMBIE_SPAWNS.length = 0; ZOMBIE_SPAWNS.push(...keep, ...moved);
+}
 ZOMBIE_SPAWNS.push(...[[4, 290], [-60, 330], [86, 318], [30, 420], [-70, 420], [2, 560], [-40, 600], [60, 620]].slice(0, Q.extraZombies ? 8 : 5));
 const TOWER_IDS = ['officeTower', 'apartmentTower'];
 let vehicle = null, outpost = null, saves = null, mobile = null;
@@ -1264,11 +1273,11 @@ async function boot() {
   for (const b of bandLabels()) mapPois.push({ name: b.name, kind: 'area', tier: 'band', x: b.x, z: b.z });   // v2.5: world-view band names
   // v2.8: a Random world – no pins or area names left over in the cleared old downtown (the gas station, the districts,
   // the suburbs); home, outposts, sheds, roadblocks and the world-view band names stay
-  if (WORLD) { const keepK = new Set(['home', 'outpost', 'shed', 'roadblock']); for (let i = mapPois.length - 1; i >= 0; i--) { const q = mapPois[i]; if (!keepK.has(q.kind) && q.tier !== 'band' && CITY.inOldDowntown(q.x, q.z, 2)) mapPois.splice(i, 1); } }
+  if (WORLD) { const keepK = new Set(['home', 'outpost', 'shed', 'roadblock']); for (let i = mapPois.length - 1; i >= 0; i--) { const q = mapPois[i]; if ((q.tier === 'band' ? CITY.inOldDowntown(q.x, q.z, 30) : !keepK.has(q.kind) && CITY.inOldDowntown(q.x, q.z, 2))) mapPois.splice(i, 1); else if (q.kind === 'outpost' && q.name === 'Depot' && CITY.inOldDowntown(q.x, q.z, 2)) q.name = 'Route 9 Garage'; } }   // v2.9.8: “Old Town Core” label gone; the garage outpost still stands, so its pin stays – under its own name
   map = new MapSystem({ base, oldCity: !WORLD,   // v2.7: a Random world's map has no old downtown   // v2.2a: home icon follows BaseManager
     scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: [outpost, ...ruralOutposts].filter(Boolean), pois: mapPois, heightAt: groundHeight, touch: TOUCH, city: CITY,
     enterables: interior.mapShapes(),
-    canOpen: () => !!community && controller.enabled && !hud.menuOpen && !kiaOpen && !cheats?.isOpen && !radio?.isTrading && !contracts?.isOpen && !game.dead,
+    canOpen: () => !!community && controller.enabled && !hud.menuOpen && !kiaOpen && !cheats?.isOpen && !radio?.isTrading && !contracts?.isOpen && !game.dead && !hud.recruitBusy,
     onOpen: () => { overlayOpen(mapSt); hud.prompt(null); },
     onClose: () => overlayClose(mapSt),
   });
@@ -1320,6 +1329,7 @@ async function boot() {
   // ---- v1.6: the Juggernauts --------------------------------------------------------------
   setStatus('Loading world… something heavy is walking downtown', 0.996);
   bosses = new BossSystem({ scene, loader: models, zombies, game, hud, audio, controller, camera, weapon, heightAt: groundHeight });
+  if (WORLD) relocateBosses();   // v2.9.8
   await bosses.init(2);
   map.bosses = bosses;
   map.setLorePins(LORE_PINS);   // v2.5: County Grid Sector 7 and later – the Lore toggle shows once there are pins
@@ -1335,7 +1345,7 @@ async function boot() {
   const pauseSt = {};
   settings = new SettingsMenu({
     audio, controller, weapon, mobile, touch: TOUCH, quality: qName, dayNight,   // v2.6: the day / night speed slider
-    canOpen: () => !!community && !kiaOpen && !game.dead && !hud.menuOpen && !cheats?.isOpen && !map?.isOpen && !radio?.isTrading && !contracts?.isOpen && !hearts?.isVictoryOpen,
+    canOpen: () => !!community && !kiaOpen && !game.dead && !hud.menuOpen && !cheats?.isOpen && !map?.isOpen && !radio?.isTrading && !contracts?.isOpen && !hearts?.isVictoryOpen && !hud.recruitBusy,   // v2.9.8: never over (or right after) the recruit card
     canSave: () => !game.dead && !kiaOpen,
     onOpen: () => { pauseSt.paused = !paused; paused = true; hud.prompt(null); hud.progress(0); if (TOUCH) controller.releaseLock(); else if (controller.enabled) controller.releaseLock(); },
     onClose: () => {
@@ -1370,7 +1380,7 @@ async function boot() {
     // matching building (Sgt. Boone never spawned; Gas Station jobs pointed at an empty lot). Anchor = the front edge.
     if (WORLD) {
       const front = (id) => { const S = HERO_SITES[id]; if (!S?.rect) return null; const w = heroToWorld(S, 0, S.rect.z1 + 0.5); return { x: w.x, z: w.z, ry: S.ry, name: S.name }; };
-      for (const [old, now] of [['precinct', 'police'], ['pharmacy', 'hospital'], ['aptA', 'apartments']]) if (!anchors[old]) { const a = front(now); if (a) anchors[old] = a; }
+      for (const [old, now] of [['precinct', 'police'], ['pharmacy', 'hospital'], ['aptA', 'apartments']]) if (!anchors[old] || CITY.inOldDowntown(anchors[old].x, anchors[old].z, 2)) { const a = front(now); if (a) anchors[old] = a; }   // v2.9.8: also when still pointing into the cleared ground
       const C = WORLD.city ?? { x: 0, z: 0 }, gas = CITY.OUTER_LANDMARKS.filter((l) => l.kind === 'gas').sort((a, b) => Math.hypot(a.x - C.x, a.z - C.z) - Math.hypot(b.x - C.x, b.z - C.z))[0];
       if (gas && CITY.inOldDowntown(GAS.x, GAS.z, 2)) anchors.gas = { x: gas.x, z: gas.z, ry: gas.ry, name: gas.name };
     }
@@ -1441,6 +1451,17 @@ async function boot() {
 
     saves.genVersion = GEN_VERSION;
     // v2.5f Step 4: the seven Dead Harvest weapon side quests, on every Quest Board ("Side jobs")
+    // v2.9.8: Random worlds – the two side jobs set in the cleared downtown (County Pharmacy, Meridian Medical Plaza) move
+    // to the new city's St. Mercy Hospital front (one job at a time, so they can share it); with no hospital they are hidden
+    if (WORLD) {
+      const H = HERO_SITES.hospital, at = (lx, dz) => { const w = heroToWorld(H, lx, H.rect.z1 + dz); return { x: Math.round(w.x * 10) / 10, z: Math.round(w.z * 10) / 10 }; };
+      for (let i = DR_SQ_DEFS.length - 1; i >= 0; i--) {
+        const q = DR_SQ_DEFS[i], p0 = q.spot ?? q.clue; if (!p0 || !CITY.inOldDowntown(p0.x, p0.z, 2)) continue;
+        if (!H?.rect) { DR_SQ_DEFS.splice(i, 1); continue; }
+        if (q.type === 'search') Object.assign(q, { clue: at(-6, 2.5), gun: at(-2.5, 1.2), landmark: `${H.name} ambulance bay`, where: WORLD.name });
+        else Object.assign(q, { spot: at(4, 4), gun: at(7.5, 1.2), landmark: `${H.name} front lot`, where: WORLD.name, hook: q.hook.replace('Meridian Medical Plaza', H.name) });
+      }
+    }
     sideQuests = new SideQuestSystem({ scene, zombies, weapon, game, hud, map, controller, heightAt: groundHeight, audio, contracts });
     contracts.sideQuests = sideQuests; saves.sideQuests = sideQuests;
     { const k0 = zombies.onKill; zombies.onKill = (z) => { k0?.(z); sideQuests.onKill(z); }; }
@@ -1834,8 +1855,23 @@ function pointFollowersHome(id = base.homeId) {
   if (id === 'safehouse') { followers.setHome(null); return; }
   const bid = HOME_BASES[id]?.building ?? id, b = interior.buildings.find((q) => q.id === bid)?.root;
   let r = Math.min(20, Math.max(6, (base.radius ?? 16) * 0.45)), ry = 0;
-  if (b) { const sz = new THREE.Box3().setFromObject(b).getSize(new THREE.Vector3()); if (Number.isFinite(sz.x) && sz.x > 0) r = Math.min(24, Math.max(sz.x, sz.z) / 2); ry = b.rotation?.y ?? 0; }
-  followers.setHome({ center: base.center.clone(), ry, r });
+  let box = null;
+  if (b) { const B3 = new THREE.Box3().setFromObject(b), sz = B3.getSize(new THREE.Vector3()); if (Number.isFinite(sz.x) && sz.x > 0) { r = Math.min(24, Math.max(sz.x, sz.z) / 2); box = { x0: B3.min.x, x1: B3.max.x, z0: B3.min.z, z1: B3.max.z }; } ry = b.rotation?.y ?? 0; }
+  followers.setHome({ center: base.center.clone(), ry, r, box });   // v2.9.8: box – workers walk round it
+}
+
+/** v2.9.8: Random worlds – the downtown Juggernaut walks the new city's main street instead of the cleared field, and the
+ *  far-south one circles the new outskirts heart that replaced the far-south heart (its room heart is indoors now) */
+function relocateBosses() {
+  const streets = WORLD.roads.filter((r) => r.city).map((r) => ({ r, L: r.pts.reduce((a, p, i) => a + (i ? Math.hypot(p[0] - r.pts[i - 1][0], p[1] - r.pts[i - 1][1]) : 0), 0) })).sort((a, b) => b.L - a.L);
+  const main = streets[0]?.r;
+  if (main) {
+    const along = (f) => { let want = f * streets[0].L; for (let i = 1; i < main.pts.length; i++) { const [ax, az] = main.pts[i - 1], [bx, bz] = main.pts[i], L = Math.hypot(bx - ax, bz - az); if (want <= L) return [ax + (bx - ax) * want / L, az + (bz - az) * want / L]; want -= L; } return main.pts[main.pts.length - 1]; };
+    const patrol = [0.15, 0.35, 0.55, 0.75, 0.55, 0.35].map(along);
+    relocateRoute('avenue', { spawn: patrol[1], patrol, where: `${WORLD.name}'s main street` });
+  }
+  const h = WORLD.hearts?.[0];
+  if (h) relocateRoute('heart', { spawn: [h.x + 6, h.z], patrol: [[h.x - 5, h.z + 6], [h.x + 6, h.z + 6], [h.x + 6, h.z - 7], [h.x - 5, h.z - 7]], where: `the ${WORLD.name} outskirts Plague Heart` });
 }
 
 /** v2.9.6: the cheat menu steps aside for the recruit card */
@@ -2032,6 +2068,8 @@ function loop() {
     community.update(dt, { atBase: base.atBase, levels: base.levels });
     if (!driving) base.update(dt, { paused }); else { controller.speedMul = 1; }
     interior.update(dt, { paused, driving });
+    heroes?.swingDoors?.();   // v2.9.8: Dead Harvest doors swing every frame (they stepped on the cull tick)
+    if (followers && base.homeId !== 'safehouse' && !followers.foot && ((followers._homeT = (followers._homeT ?? 0) + dt) > 4)) { followers._homeT = 0; pointFollowersHome(); }   // v2.9.8: the new home streamed in – now walk round it
     elevators?.update(dt, { paused, driving });
     if (outpost?.claimed && interior.inside?.id === 'outpost' && !game.dead && game.health < game.maxHealth) {
       game.health = Math.min(game.maxHealth, game.health + dt * 0.8);

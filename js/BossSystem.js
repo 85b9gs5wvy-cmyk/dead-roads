@@ -17,6 +17,9 @@ const ROUTES = {
   oak:    { name: 'Juggernaut', where: 'Oakridge', spawn: [-300, 150], always: true,   // v2.0: walks the town, the log yard and back
     patrol: [[-300, 168], [-300, 132], [-340, 140], [-363, 120], [-363, 160], [-330, 176]] },
 };
+/** v2.9.8: a Random world moves a route (the downtown avenue and the far-south heart are gone): { spawn, patrol, where } */
+export function relocateRoute(id, r) { if (ROUTES[id] && r?.spawn && r.patrol?.length) Object.assign(ROUTES[id], r); return ROUTES[id] ?? null; }
+export const routeOf = (id) => ROUTES[id] ?? null;
 const LOOT = { ammo: 24, meds: 3, materials: 10 };
 
 const CSS = `
