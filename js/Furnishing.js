@@ -32,9 +32,11 @@ export class Furnishing {
   constructor(o) { Object.assign(this, o); this.done = new Map(); }
 
   async furnish(id, root) {
-    const key = furnishKey(id); if (!key || !root) return;
+    // v2.9.9: extraFor(id) (main.js) adds fixtures a layout lacks – Harlow's buildings get their own knife switch (breaker),
+    // appended after the layout so the existing `${id}:furn${i}` loot keys never shift
+    const key = furnishKey(id), extra = this.extraFor?.(id) ?? []; if ((!key && !extra.length) || !root) return;
     const gen = (this.done.get(id) ?? 0) + 1; this.done.set(id, gen);   // a newer furnish (re-stream) supersedes an older one
-    const list = FURNISH[key];
+    const list = [...(key ? FURNISH[key] : []), ...extra];
     for (const [i, r] of list.entries()) {
       let inst; try { inst = await this.loader.load(`./models/${r.m}.glb`); } catch { continue; }
       if (this.done.get(id) !== gen || !root.parent) return;          // unloaded meanwhile

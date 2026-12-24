@@ -25,7 +25,8 @@ import { BaseManager, FACILITIES, CRAFTS, HOME_BASES, STARTING_SAFEHOUSE_POS, st
 import { VehicleSystem, VehicleFleet, CRUISER, CFG as TRUCK_CFG, makeHitTargets } from './VehicleSystem.js';
 import { STYLIZED, adapt as adaptStylized } from './StylizedVehicles.js';   // v2.1
 import { skinVehicle } from './VehicleSkins.js';   // v2.3 stage 3: shared paint / parts / chrome textures
-import { Furnishing, UtilitySystem, FURNISH_ALIAS } from './Furnishing.js';      // v2.1 Stage B
+import { Furnishing, UtilitySystem, FURNISH_ALIAS, furnishKey as furnishKeyOf } from './Furnishing.js';      // v2.1 Stage B
+import { FURNISH } from './FurnishData.js';   // v2.9.9: does a layout already have its own knife switch?
 import { FarTerrain } from './FarTerrain.js';                     // v2.1 Stage C
 import { POIs } from './POIs.js';
 import { Districts } from './Districts.js';                       // v2.1 Stage D
@@ -44,7 +45,22 @@ import { loadSettings, clampRenderDistance, isTouchDevice, isMobileDevice } from
 import { collectMeshes, LandmarkStreamer } from './Culling.js';
 import { TEX_KEYS } from './ModelLoader.js';
 import { FortificationSystem } from './FortificationSystem.js';   // v1.6
-import { BossSystem, relocateRoute } from './BossSystem.js';                     // v1.6
+import { BossSystem, relocateRoute } from './BossSystem.js';
+import { HerdSystem } from './HerdSystem.js';   // v3.0.1: herds that cross the map                     // v1.6
+import { Chatter, CHAT } from './Chatter.js';   // v3.0.6: the people with you talk
+import { FeelFX, markFor, relAngle } from './FeelFX.js';   // v3.0.7: hit markers, hurt arcs (lean / flinch live in the controller)
+import { fatigueFx } from './TripCosts.js';   // v3.0.5: trip costs (fatigue here; vehicles / guns / locks in their systems)
+// v3.0.5: past 45 fatigue your eyes get heavy – every 6–12 s the screen dips dark for a moment (a slow blink)
+let _blinkEl = null, _blinkT = 8, _blinkA = 0;
+let chatter = null, _killT = [], _storyNear = null;   // v3.0.6
+let feel = null;   // v3.0.7
+function tiredBlink(level, dt) {
+  if (level <= 0 && !_blinkA) return;
+  if (!_blinkEl) { _blinkEl = document.createElement('div'); _blinkEl.id = 'tired-blink'; _blinkEl.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:6;background:radial-gradient(ellipse at center, rgba(0,0,0,.35) 0%, #000 75%);opacity:0'; document.body.appendChild(_blinkEl); }
+  if (_blinkA > 0) _blinkA = Math.max(0, _blinkA - dt);
+  else if (level > 0 && (_blinkT -= dt) <= 0) { _blinkT = 6 + Math.random() * 6 * (1.4 - 0.6 * level); _blinkA = 0.55; }
+  _blinkEl.style.opacity = _blinkA > 0 ? (Math.sin((1 - _blinkA / 0.55) * Math.PI) * (0.45 + 0.4 * level)).toFixed(3) : '0';
+}
 import { Countryside } from './Countryside.js';
 import { GrassField } from './GrassField.js';
 import { PerimeterSystem, PERIM } from './PerimeterSystem.js';                 // v2.5c Step 2: yard walls / gate / barricades
@@ -341,7 +357,7 @@ for (const h of HEARTS) addFlatPad(h.x, h.z, 4, 8, h.z > 600 ? townY() : CITY.in
 addFlatPad(-49, 497, 24, 35);   // v1.7: Ridge Farm yard (farmhouse, barn, silo)
 // v2.7: a Random world's new city stands on ONE level pad (its buildings and the power station level to the same height)
 const CITY_Y = WORLD ? levelHere(WORLD.city.x, WORLD.city.z) : 0;
-if (WORLD) addFlatPad(WORLD.city.x, WORLD.city.z, Math.hypot(WORLD.city.rect.x1 - WORLD.city.x, WORLD.city.rect.z1 - WORLD.city.z) + 6, Math.hypot(WORLD.city.rect.x1 - WORLD.city.x, WORLD.city.rect.z1 - WORLD.city.z) + 86, CITY_Y);
+if (WORLD && !WORLD.downtown) addFlatPad(WORLD.city.x, WORLD.city.z, Math.hypot(WORLD.city.rect.x1 - WORLD.city.x, WORLD.city.rect.z1 - WORLD.city.z) + 6, Math.hypot(WORLD.city.rect.x1 - WORLD.city.x, WORLD.city.rect.z1 - WORLD.city.z) + 86, CITY_Y);
 for (const S of Object.values(HERO_SITES)) addFlatPad(S.x, S.z, S.pad.r0, S.pad.r1, S.city ? CITY_Y : levelHere(S.x, S.z));   // v2.5f: Dead Harvest hero plots
 for (const C of CAMPS) addFlatPad(C.x, C.z, 20, 30, levelHere(C.x, C.z));   // v2.5g: Black Pine faction camps
 
@@ -438,6 +454,7 @@ let heroes = null, sideQuests = null;   // v2.5f
 let duty = null;   // v2.9.3 (B4): survivors stationed at outposts
 let genRoomHome = null;
 let risk = null;   // v2.9.5 (B6): injuries, infection, runs, heat
+let herds = null;   // v3.0.1
 const moraleFlags = { crisis: false, thriving: false };
 // v2.9.7: the Community menu's Log tab – radio lines and dawn reports from this session, newest first (not saved)
 const eventLog = [];
@@ -630,7 +647,7 @@ async function placeModels() {
   roads = new Roads({ scene, env, addCollider: (m) => controller.addColliders(m), shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();   // v2.0
   towns = await new Towns({ scene, loader: models, quality: Q, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m), shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();
   setStatus('Raising the new districts…', 0.888);   // v2.1 Stage D: the 3x central city
-  districts = await new Districts({ scene, loader: models, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m), shadows: Q.shadow >= 2048 && !IS_MOBILE, shadowSplit: SHADOW_SPLIT, shadowNear: SHADOW_NEAR }).build();
+  districts = await new Districts({ scene, loader: models, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m, 'district'), shadows: Q.shadow >= 2048 && !IS_MOBILE, shadowSplit: SHADOW_SPLIT, shadowNear: SHADOW_NEAR }).build();
   for (const L of CITY.districtLots()) { const c = CITY.lotCorners(L); exclusions.push({ x0: Math.min(...c.map((q) => q[0])) - 0.3, x1: Math.max(...c.map((q) => q[0])) + 0.3, z0: Math.min(...c.map((q) => q[1])) - 0.3, z1: Math.max(...c.map((q) => q[1])) + 0.3 }); }
   setStatus('Laying out the open world…', 0.89);
   pois = await new POIs({ scene, loader: models, heightAt: groundHeight, addCollider: (m) => controller.addColliders(m) }).build();   // v2.1
@@ -657,8 +674,9 @@ function clearOldDowntown(lists, cruisers) {
   const inOld = (x, z) => CITY.inOldDowntown(x, z, 2), keep = new Set(['outpost', 'safehouse']);
   const nearKeep = (x, z) => Math.hypot(x - OUTPOST.x, z - OUTPOST.z) < 28 || Math.hypot(x - HOUSE.x, z - HOUSE.z) < 40;
   const gone = new Set(), drop = (o) => { if (!o) return; scene.remove(o); gone.add(o); };
+  const isNew = (id) => /^nc_/.test(id) || !!HERO_SITES[id];   // v2.9.9: the new city may stand on this ground now
   for (const b of [...interior.buildings]) {
-    const p = b.root.position; if (keep.has(b.id) || !inOld(p.x, p.z) || nearKeep(p.x, p.z)) continue;
+    const p = b.root.position; if (keep.has(b.id) || isNew(b.id) || !inOld(p.x, p.z) || nearKeep(p.x, p.z)) continue;
     drop(b.root); interior.remove(b.id);   // v2.8: remove() – its doors went too (they stayed in interior.doors: ghost "open door" prompts on empty lots), colliders, porch light
   }
   for (const arr of Object.values(lists)) for (let i = arr.length - 1; i >= 0; i--) {
@@ -704,6 +722,7 @@ async function boot() {
   hud = new HUD(game, controller);
   particles = new Particles(scene, { heightAt: groundHeight });
   zombies = new ZombieManager({ scene, loader: models, game, controller, heightAt: groundHeight, blockers: [...blockers, ...env.colliderRoots] });
+  if (WORLD) for (const o of WORLD.scatter) if (o.k === 'blood') zombies.addFeedSpot(o.x, o.z, false);   // v3.0.0: old bodies on the street draw feeders
   zombies.cullDist = Math.min(Q.cullDist ?? 150, renderDist);   // v1.5.7: never past the render distance
   // v2.2 density budget: fewer zombies may be up around you at once on phones / low settings (respawns wait their turn)
   Object.assign(zombies.density, IS_MOBILE || !Q.extraZombies ? { nearCap: 14, stackMax: 3 } : { nearCap: 22, stackMax: 4 });
@@ -793,7 +812,17 @@ async function boot() {
     await zombies.addSleepers(sleepers);
   }
   zombies.isLit = (p) => flashlight.isLit(p);
-  zombies.onKill = () => community.addKill();
+  zombies.onKill = () => { community.addKill(); _killT.push(performance.now() / 1000); };   // v3.0.6: recent kills (a fight won → chatter)
+  // v3.0.2: a bloater bursts – gore, a splat and a sickly green cloud you don't want to stand in (one cheap sphere each)
+  { const cloudGeo = new THREE.SphereGeometry(1, 14, 10), cloudMat = new THREE.MeshBasicMaterial({ color: 0x8fae3a, transparent: true, opacity: 0.3, depthWrite: false, fog: true });
+    zombies.onBurst = (c) => {
+      const p = new THREE.Vector3(c.x, c.y + 1, c.z);
+      particles?.bloodBurst(p, new THREE.Vector3(0, 1, 0), 60); particles?.splat(c.x, c.z, 2.2);
+      const m = new THREE.Mesh(cloudGeo, cloudMat.clone()); m.name = 'BurstCloud_NoCol'; m.position.set(c.x, c.y + 0.9, c.z); m.scale.set(0.5, 0.35, 0.5); scene.add(m); c.mesh = m;
+      const bd = Math.hypot(controller.position.x - c.x, controller.position.z - c.z); audio?.burst?.(Math.min(1, bd / 40)); if (bd < 12) hud.toast('The bloater bursts — get out of the cloud!');
+    };
+    zombies.onCloudGone = (c) => { if (c.mesh) { scene.remove(c.mesh); c.mesh.material.dispose(); c.mesh = null; } };
+  }
   zombies.onJumpScare = (z, kind) => {
     audio.stinger(); hud.scare(); weapon.addShake(1.15);
     camera.fov -= 9; camera.updateProjectionMatrix();
@@ -805,6 +834,22 @@ async function boot() {
     if (ambush) setTimeout(() => { const d = new THREE.Vector3(); camera.getWorldDirection(d); zombies.ambush(controller.position, d); }, 350);
   };
   scavenge.onLoot = (kind) => { if (kind === 'rucksack') audio.rucksack(true); };
+  scavenge.onPry = () => { audio.clang?.(); weapon.addShake?.(0.08); };   // v3.0.5: prying a padlock
+  weapon.onJam = () => chatter?.sayNow('jam');   // v3.0.6: your follower shouts when your gun jams
+  // v3.0.7: hit markers – every damage call goes through here; only the player's own shots / swings get a marker
+  feel = new FeelFX();
+  { const d0 = zombies.damage.bind(zombies);
+    zombies.damage = (z, amount, point, dir, head = false, byNpc = null, kind = 'bullet') => {
+      const was = z?.state, r = d0(z, amount, point, dir, head, byNpc, kind);
+      const m = markFor({ kind, byNpc, head, killed: was !== 'Dead' && z?.state === 'Dead' });
+      if (m) { feel.hit(m); if (m === 'kill') audio.killConfirm?.(); }
+      return r;
+    }; }
+  game.addEventListener('damaged', (e) => {   // v3.0.7: an arc toward whatever hurt you, and a flinch away from it
+    const f = e.detail?.from, k = Math.min(1, (e.detail?.amount ?? 10) / 25);
+    if (f && Number.isFinite(f.x)) { feel.hurt(f); controller.flinch?.(Math.sin(relAngle(f, controller.position, controller.yaw)), k); }
+    else controller.flinch?.(0, k);
+  });
   weapon.onSwing = () => audio.swing();
   weapon.onHitZombie = (z, head, kind) => { if (kind === 'melee') audio.meleeImpact(); audio.hitFlesh(head); };
   weapon.onHitWorld = () => audio.clang();
@@ -814,6 +859,7 @@ async function boot() {
     const dutyLines = duty?.onDawn(e.detail) ?? [];   // v2.9.3: outpost produce first (it counts toward upkeep), then any raid
     let up = null; const u0 = (ev) => { up = ev.detail; }; base.addEventListener('upkeep', u0);
     const lines = base.onNewDay(e.detail); lines.push(...dutyLines);
+    { const n = weapon.cleanAll?.(base.levels?.workshop ?? 0); if (n) lines.push(`The Workshop cleaned ${n === 1 ? 'your gun' : `${n} guns`} overnight`); }   // v3.0.5
     base.removeEventListener('upkeep', u0);
     // v2.9 Phase B1: the community's reasons for morale today (food, crowding, quirks …), then a departure at rock bottom
     if (quests) {
@@ -965,7 +1011,7 @@ async function boot() {
   for (const op of saves.outposts) { op.onMenu = (o) => openOutpost(o); op.addEventListener('upgraded', () => saves.saveNow('outpost')); }
   base.addEventListener('yard', () => { applyYard(); saves.saveNow('yard'); siege.addNoise(12, 'construction'); });
   hud.weapon = weapon; hud.siege = siege;
-  weather.addEventListener('change', (e) => { if (e.detail === 'storm') hud.toast('A storm is rolling in…'); });
+  weather.addEventListener('change', (e) => { if (e.detail === 'storm') hud.toast('A storm is rolling in…'); else if (e.detail === 'fog') hud.toast('Fog is coming in. They\'ll be close before you see them.'); });   // v3.0.3
   base.addEventListener('upgraded', () => siege.addNoise(18, 'construction'));
   siege.addEventListener('ended', () => saves.saveNow('siege'));
   vehicle?.addEventListener?.('trunk', () => saves?.saveNow('trunk'));   // v1.8: trunk contents are saved the moment they change
@@ -1004,6 +1050,11 @@ async function boot() {
   const walkerFilter = (it) => !it.dist || [...it.id].reduce((a, c) => a + c.charCodeAt(0), 0) % 3 === 0;
   outer = new LandmarkLoader({ scene, loader: models, interior, controller, scavenge, zombies, heightAt: groundHeight, world: weapon.world, extraZombies: Q.extraZombies,
     labels: { food: 'the pantry', meds: 'the medicine cabinet', materials: 'the tools', mixed: 'the drawers', fuel: 'the fuel cans' }, sleeperFilter, walkerFilter });
+  // v2.9.9: Harlow's swap-in buildings – at most 3 full models at once on Low / phones (5 elsewhere); while one is in, its
+  // instanced shell is hidden (Districts.hideSwap) so the building is never drawn twice
+  outer.swapCap = Q.post === false && (Q.grass ?? Infinity) <= 1800 ? 2 : IS_MOBILE || Q.post === false ? 3 : 5;   // Ultra Low 2 · Low / phones 3 · else 5
+  outer.onLoaded = (id) => { if (districts?.swap?.has(id)) districts.hideSwap(id, true); };
+  outer.onUnloaded = (id) => { if (districts?.swap?.has(id)) districts.hideSwap(id, false); };
   INTERIOR_SPECS.store2 ??= { ...INTERIOR_SPECS.store, name: 'Pine Creek General' };   // v1.7: the same corner_store.glb
   INTERIOR_SPECS.mb_diner ??= { ...INTERIOR_SPECS.diner, name: 'Dockside Diner' };          // v2.0 Millbrook reuses models
   INTERIOR_SPECS.mb_store ??= { ...INTERIOR_SPECS.store, name: 'Millbrook Grocer' };
@@ -1207,8 +1258,10 @@ async function boot() {
       bSkip: () => { dayNight.skip(6); hud.toast('Time → +6 h (builds, runs, infection clocks move on)'); },
       bRaid: () => { const r = duty?.testRaid(); hud.toast(r ?? 'No staffed outpost to raid — station someone first'); },
       bSample: () => { risk?.onHeartDestroyed(); },
-      bFinish: () => { if (base.build) base._finishBuild(); else hud.toast('Nothing is being built'); },   // v2.9.7: done at once, even with the menu open (the game clock is paused)
+      bFinish: () => { if (base.build) base._finishBuild(); else hud.toast('Nothing is being built'); },
+      cHerd: () => { const h = herds?.callNear(controller.position); hud.toast(h ? `A herd of ${h.alive} is 150 m away, coming your way` : 'No herd left'); },   // v3.0.1   // v2.9.7: done at once, even with the menu open (the game clock is paused)
       refuel: () => { if (vehicle) { for (const v of vehicle.list ?? [vehicle]) v.fuel = 100; hud.toast('Every vehicle refuelled'); } },
+      fixGuns: () => { weapon.wear = {}; weapon.jammed = null; weapon.clearT = 0; hud.toast('Every gun cleaned — 100%'); },   // v3.0.5
       killNearby: () => hud.toast(`Killed ${zombies.killNearby(controller.position, 40)} zombies`),
       siege: () => { if (!siege.warn('noise')) hud.toast('A siege is already under way'); },
       quest: () => { const r = quests?.offerByRadio(); hud.toast(r ? 'Radio: a survivor needs a favour' : quests?.active ? 'A personal quest is already active' : 'Nobody is resting at base to ask'); },
@@ -1257,7 +1310,7 @@ async function boot() {
     mapPois.push({ name: sh.name, kind: TOWER_IDS.includes(sh.id) ? 'tower' : sh.id === 'precinct' ? 'precinct' : SUBURB_IDS.includes(sh.id) ? 'house' : 'enter', x: cx, z: cz });
   }
   // v1.7 countryside: the farm (streamed – markers stay), the lookout, the fields, the woods
-  for (const L of CITY.OUTER_LANDMARKS) mapPois.push({ name: L.name, kind: L.dist && /suburban|house_2/.test(L.model) ? 'house' : 'enter', x: L.x + Math.sin(L.ry) * 4, z: L.z + Math.cos(L.ry) * 4 });
+  for (const L of CITY.OUTER_LANDMARKS) mapPois.push({ gen: L.dist === 'nc' || undefined, name: L.name, kind: L.dist && /suburban|house_2/.test(L.model) ? 'house' : 'enter', x: L.x + Math.sin(L.ry) * 4, z: L.z + Math.cos(L.ry) * 4 });
   // v2.1 Stage D: district names; v2.1: the countryside points of interest (rural sheds are bases once claimed)
   for (const D of CITY.CITY_DISTRICTS) mapPois.push({ name: D.name, kind: 'area', x: (D.x0 + D.x1) / 2, z: D.id === 'park' ? 30 : (D.z0 + D.z1) / 2 });
   mapPois.push({ name: CITY.QUAY.name, kind: 'area', x: 206, z: -226 });
@@ -1273,7 +1326,7 @@ async function boot() {
   for (const b of bandLabels()) mapPois.push({ name: b.name, kind: 'area', tier: 'band', x: b.x, z: b.z });   // v2.5: world-view band names
   // v2.8: a Random world – no pins or area names left over in the cleared old downtown (the gas station, the districts,
   // the suburbs); home, outposts, sheds, roadblocks and the world-view band names stay
-  if (WORLD) { const keepK = new Set(['home', 'outpost', 'shed', 'roadblock']); for (let i = mapPois.length - 1; i >= 0; i--) { const q = mapPois[i]; if ((q.tier === 'band' ? CITY.inOldDowntown(q.x, q.z, 30) : !keepK.has(q.kind) && CITY.inOldDowntown(q.x, q.z, 2))) mapPois.splice(i, 1); else if (q.kind === 'outpost' && q.name === 'Depot' && CITY.inOldDowntown(q.x, q.z, 2)) q.name = 'Route 9 Garage'; } }   // v2.9.8: “Old Town Core” label gone; the garage outpost still stands, so its pin stays – under its own name
+  if (WORLD) { const keepK = new Set(['home', 'outpost', 'shed', 'roadblock']); for (let i = mapPois.length - 1; i >= 0; i--) { const q = mapPois[i]; if (q.gen) continue; if ((q.tier === 'band' ? CITY.inOldDowntown(q.x, q.z, 30) : !keepK.has(q.kind) && CITY.inOldDowntown(q.x, q.z, 2))) mapPois.splice(i, 1); else if (q.kind === 'outpost' && q.name === 'Depot' && CITY.inOldDowntown(q.x, q.z, 2)) q.name = 'Route 9 Garage'; } }   // v2.9.8: “Old Town Core” label gone; the garage outpost still stands, so its pin stays – under its own name
   map = new MapSystem({ base, oldCity: !WORLD,   // v2.7: a Random world's map has no old downtown   // v2.2a: home icon follows BaseManager
     scene, camera, controller, hud, zombies, scavenge, vehicle, followers, outposts: [outpost, ...ruralOutposts].filter(Boolean), pois: mapPois, heightAt: groundHeight, touch: TOUCH, city: CITY,
     enterables: interior.mapShapes(),
@@ -1331,6 +1384,14 @@ async function boot() {
   bosses = new BossSystem({ scene, loader: models, zombies, game, hud, audio, controller, camera, weapon, heightAt: groundHeight });
   if (WORLD) relocateBosses();   // v2.9.8
   await bosses.init(2);
+  // v3.0.1: herds – a few big groups wandering the county; real zombies only while you are close (HerdSystem)
+  try {
+    const tier = Q.post === false && (Q.grass ?? Infinity) <= 1800 ? 'ultra' : IS_MOBILE || Q.post === false ? 'low' : 'high';
+    herds = await new HerdSystem({ zombies, controller, heightAt: groundHeight, bounds: { x0: CITY.COUNTY.x0 + 30, x1: CITY.COUNTY.x1 - 30, z0: CITY.COUNTY.z0 + 30, z1: CITY.COUNTY.z1 - 30 }, tier,
+      home: () => base.center, night: () => 1 - (env.lightLevel ?? 1),
+      onSpotted: (h) => { const c = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((h.dir * 180 / Math.PI + 360) % 360) / 45) % 8]; hud.toast(`A herd — about ${h.alive} of them — moving ${c}. It's on your map.`); audio?.stinger?.(); } }).build();
+    map.herds = herds;
+  } catch (err) { console.warn('herds unavailable', err); }
   map.bosses = bosses;
   map.setLorePins(LORE_PINS);   // v2.5: County Grid Sector 7 and later – the Lore toggle shows once there are pins
   bosses.addEventListener('changed', () => saves.saveNow('boss'));
@@ -1496,6 +1557,17 @@ async function boot() {
   utility = new UtilitySystem({ camera, controller, game, hud, audio, zombies, scavenge, quests });
   furnishing = new Furnishing({ loader: models, controller, scavenge, utility });
   utility.onForced = (pos) => risk?.addHeat(12, pos);   // v2.9.5: a smashed padlock heats the area
+  // v2.9.9: every enterable Harlow building (Random worlds) is on its own breaker: a knife switch on its back wall, left
+  // corner (clear of the stairs, which sit on the right in the two-storey templates). UtilitySystem registers it, GridSystem
+  // makes it a building on the feeder, and the door prompt / porch / lamps follow it (Powered · No power)
+  if (WORLD) {
+    const nc = new Set(CITY.OUTER_LANDMARKS.filter((L) => L.dist === 'nc' && L.spec).map((L) => L.id));
+    furnishing.extraFor = (id) => {
+      if (!nc.has(id)) return [];
+      const sp = INTERIOR_SPECS[id], k = furnishKeyOf(id); if (!sp?.inner || (k && FURNISH[k]?.some((r) => r.use === 'switch'))) return [];
+      return [{ m: 'knife_switch', x: sp.inner.x0 + 1.4, y: (sp.floors?.[0] ?? 0) + 1.25, z: sp.inner.z0 + 0.1, ry: Math.PI, s: 1.5, col: [0.225, 0.375, 0.238], cx: 0, cz: -0.119, up: 1, use: 'switch', nocol: 1 }];
+    };
+  }
   for (const [id, root] of _toFurnish.splice(0)) furnishing.furnish(id, root);
   if (outer) { const u0 = outer.onUnloaded; outer.onUnloaded = (id) => { u0?.(id); furnishing.unfurnish(id); }; }
   utility.onChange = () => saves?.saveNow('utility');
@@ -1539,7 +1611,9 @@ async function boot() {
   if (radio) radio.eventsHook = worldEvents;
   saves.events = worldEvents;
   worldEvents.addEventListener('changed', () => saves?.saveNow('event'));
-  worldEvents.onRescue = (kind) => { if (kind === 'flare') flareRecruit(); };   // v2.9.1 (B2)
+  worldEvents.onRescue = (kind) => { if (kind === 'flare' || kind === 'stranger') flareRecruit(); };   // v2.9.1 (B2) · v3.0.6: a stranger you helped may ask to come along
+  worldEvents.onHelped = () => quests?.adjustMorale?.(2, 'you helped a stranger on the road');   // v3.0.6
+  worldEvents.onStrangerKilled = (bait) => { if (!bait) quests?.adjustMorale?.(-4, 'you killed a stranger who meant no harm'); };
   factions.addEventListener('changed', () => saves?.saveNow('factions'));
   gridVis = new GridVisuals({ scene, gridSys, env, interior, heroes, countryside: country, districts, towns, quality: Q, porch }).build();
   // v2.8: houses with power light inside (InteriorSystem.HOUSE_LAMP, the shared lamp); wired buildings' door prompts say so
@@ -2041,6 +2115,7 @@ function loop() {
   weapon?.update(dt);
   if (zombies) zombies.playerCrouched = controller.crouched && !driving;   // v1.6 stealth
   if (!paused) {
+    if (zombies) { zombies.night = 1 - (env.lightLevel ?? 1); zombies.sightMul = weather?.sightMul ?? 1; }   // v3.0.0: they hear further in the dark · v3.0.3: rain / fog cut their sight
     zombies?.update(dt * ts, controller.position);
     if (!driving) scavenge?.update(dt);
     utility?.update(dt, { paused, driving });   // v2.1: generators, switches, monitors, phones, cellars
@@ -2065,6 +2140,23 @@ function loop() {
   if (community && !paused) {
     community.env.night = dayNight.night; community.env.morale = quests?.morale ?? 50;   // v2.9: quirks + morale bands
     scavenge.searchMul = community.mods().search ?? 1;                                     // v2.9: Wits
+    feel?.update(dt, controller.position, controller.yaw);   // v3.0.7
+    { const fx = fatigueFx(game.cheats?.infStamina ? 0 : community.active?.fatigue ?? 0); weapon.swayMul = fx.sway; weapon.reloadMul = fx.reload; tiredBlink(fx.blink, dt); }   // v3.0.5: tired hands, heavy eyes
+    if (followers) {   // v3.0.6: chatter – the follower (close by), or someone at base when you come home
+      chatter ??= new Chatter({ hud });
+      const p = controller.position, fs = followers.followerSurvivor, fa = followers.followerActor;
+      const fNear = fs && fa && !fa.dead && Math.hypot(fa.pos.x - p.x, fa.pos.z - p.z) < CHAT.near ? fs : null;
+      const st = WORLD?.story?.pieces?.find((q) => Math.hypot(q.x - p.x, q.z - p.z) < 22)?.kind ?? null;
+      const home = community.living.filter((s) => s.status === 'base');
+      const now = performance.now() / 1000; _killT = _killT.filter((t) => now - t < 25);
+      if (_killT.length >= 4 && !zombies.nearestThreat(p, 30)) { _killT = []; chatter.sayNow('won'); }
+      chatter.update(dt, {
+        follower: fNear, followerHp: fs ? (fs.health ?? 100) / Math.max(1, community.maxHealth(fs)) : 1, you: community.active?.name, hp: game.health / Math.max(1, game.maxHealth),
+        night: (dayNight.night ?? 0) > 0.5, weather: weather?.state ?? 'clear', herdNear: !!herds?.herds?.some((h) => h.live && Math.hypot(h.x - p.x, h.z - p.z) < 70),
+        driving: !!driving, carHealth: vehicle?.health ?? 100, fuel: vehicle?.fuel ?? 100, fatigue: community.active?.fatigue ?? 0, story: st,
+        atBase: !!base.atBase, greeter: home.length ? home[Math.floor(now) % home.length] : null, moving: Math.hypot(controller.velocity.x, controller.velocity.z) > 0.5, paused,
+      });
+    }
     community.update(dt, { atBase: base.atBase, levels: base.levels });
     if (!driving) base.update(dt, { paused }); else { controller.speedMul = 1; }
     interior.update(dt, { paused, driving });
@@ -2098,6 +2190,9 @@ function loop() {
     fort?.update(dt, { paused, driving, view: renderDist, focus: _cam });   // v1.6
     if (!paused) perimeter?.update(dt);   // v2.5c: the yard gate
     bosses?.update(dt, { paused, driving });
+    if (!paused) herds?.update(dt, controller.position);   // v3.0.1
+    { let lv = 0, at = null; for (const h of herds?.herds ?? []) if (h.live && h.alive > 0) { const d = Math.hypot(controller.position.x - h.x, controller.position.z - h.z), k = Math.max(0, 1 - d / 140) * Math.min(1, h.alive / 8); if (k > lv) { lv = k; at = { x: h.x, y: controller.position.y, z: h.z }; } } audio?.herd?.(lv, at); }   // v3.0.3: the herd's groan
+    for (const c of zombies?.clouds ?? []) if (c.mesh) { const k = c.r * Math.min(1, 0.5 + c.age / 1.2); c.mesh.scale.set(k, k * 0.55, k); c.mesh.material.opacity = 0.3 * Math.min(1, c.t / 2); }   // v3.0.2 clouds
     updateStealth(driving);
     saves?.update(dt);
     let nearest = 99;

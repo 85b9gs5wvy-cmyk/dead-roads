@@ -1075,6 +1075,11 @@ export class HUD {
       if (this.el.dur.firstChild.nodeValue !== 'Crowbar ') this.el.dur.firstChild.nodeValue = 'Crowbar ';
       this.el.durB.textContent = d <= 0 ? 'bent' : `${d}%`; this.el.dur.classList.toggle('bad', d < 25);
     }
+    if (w?.isGun && w.cond) {   // v3.0.5: a jam, or how worn the gun in hand is
+      const gc = w.cond(), jam = w.jammed && w.jammed === w.gunId;
+      if (jam) { this.el.durB.textContent = w.clearT > 0 ? 'clearing jam' : 'JAMMED · R'; this.el.dur.classList.add('bad'); }
+      else if (gc < 80) this.el.durB.textContent += ` · ${gc >= 60 ? 'worn' : gc >= 30 ? 'poor' : 'failing'} ${Math.round(gc)}%`;
+    }
     document.body.classList.toggle('p5-ads', (w?.aimBlend ?? 0) > 0.5);
     const ss = this.siege?.status;
     this.el.siege.classList.toggle('show', !!ss);

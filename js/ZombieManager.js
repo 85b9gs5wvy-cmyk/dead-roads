@@ -6,8 +6,9 @@
 import * as THREE from 'three';
 import { RGUN, gunAcc, gunPref, gunGap } from './CoverAI.js';
 import { rampHeight } from './FirstPersonController.js';   // v1.3: staircases
+import { SENSE, FEED, hearDistance, driftHome, searchSpots, feedSpotFor, makeFeedClip, BURST, KNOCK, knocksDown, inCloud, makeCrawlClip, makeDownClip } from './ZombieSense.js';   // v3.0.0 C2 · v3.0.2 types + knockdowns
 
-export const STATE = { IDLE: 'Idle', INVESTIGATE: 'Investigate', CHASE: 'Chase', ATTACK: 'Attack', DEAD: 'Dead', SLEEP: 'Sleep', SCREAM: 'Scream' };
+export const STATE = { IDLE: 'Idle', INVESTIGATE: 'Investigate', CHASE: 'Chase', ATTACK: 'Attack', DEAD: 'Dead', SLEEP: 'Sleep', SCREAM: 'Scream', FEED: 'Feed' };   // v3.0.0: Feed
 
 // Phase 3: slumped "sleeper" pose (sat against a car / railing, chin on chest), authored as a
 // runtime AnimationClip so the zombie .glb doesn't need re-exporting.  Euler XYZ, degrees.
@@ -43,12 +44,26 @@ const CFG = {
   sleeperWakeDist: 3.2, sleeperLightTime: 0.35, sleeperNoiseDist: 6,
   stepHeight: 0.45,
 };
+/** v3.0.2: which roamer is which – about one in ten a bloater, one in twelve a crawler, the rest walkers (fixed by index) */
+export function roamerType(i) { const h = ((i * 2654435761) >>> 0) % 100; return h < 10 ? 'bloater' : h < 18 ? 'crawler' : 'walker'; }
 const SHAMBLE_REF = 0.75, RUN_REF = 3.4; // clip speeds the animations were authored for
 
 // Phase 4: special variants reuse zombie_shambler.glb (no extra download) with their own stats,
 // posture, tint and glowing eyes.
 const VARIANTS = {
   walker: {},
+  // v3.0.2: the Bloater – swollen, slow, tough-ish; it bursts when it dies (a toxic cloud: shoot it from range)
+  bloater: {
+    health: 85, wanderSpeed: 0.4, investigateSpeed: 0.55, rushSpeed: 1.6, chaseSpeed: 1.9, lungeSpeed: 2.6, lungeCooldown: 5,
+    attackDamage: 18, attackCooldown: 1.0, sightRange: 18, respawnAfter: 80, knock: 0.45, burst: true,
+    scale: [1.38, 1.02, 1.38], skin: [0.52, 0.6, 0.36], shirt: [0.36, 0.38, 0.22], eye: 0xb8ff3a,
+  },
+  // v3.0.2: the Crawler – legs gone, dragging itself; low in the grass, slow, grabs your ankles
+  crawler: {
+    health: 45, wanderSpeed: 0.3, investigateSpeed: 0.45, rushSpeed: 0.9, chaseSpeed: 1.3, lungeSpeed: 3.0, lungeMin: 1.0, lungeMax: 2.4,
+    lungeCooldown: 3.5, attackRange: 1.15, attackHitRange: 1.4, attackDamage: 9, attackCooldown: 0.9, sightRange: 14, closeSense: 2.5,
+    respawnAfter: 70, knock: 0.6, crawl: true, skin: [0.6, 0.53, 0.48],
+  },
   sprinter: {   // The Feral: low-slung, faster than a sprinting player, screeches when it locks on
     health: 70, chaseSpeed: 7.0, lungeSpeed: 9.5, lungeMin: 2.4, lungeMax: 5.5, lungeCooldown: 1.6, lungeTime: 0.4,
     attackDamage: 11, attackCooldown: 0.2, sightRange: 32, fovCos: Math.cos(THREE.MathUtils.degToRad(80)), loseSightAfter: 6,
@@ -95,6 +110,7 @@ const ZOMBIE_SPHERE = new THREE.Sphere(new THREE.Vector3(0, 0.9, 0), 2.1);
 const ZOMBIE_BOX = new THREE.Box3(new THREE.Vector3(-1.2, -0.3, -2.0), new THREE.Vector3(1.2, 2.5, 2.0));
 const POSTURE_JOINTS = ['Hips', 'Spine', 'Chest', 'Neck', 'Head', 'Jaw', 'UpperArm_L', 'UpperArm_R', 'Forearm_L', 'Forearm_R'];
 
+const _hs = new THREE.Vector3(), _ht = new THREE.Vector3();   // v3.0.0 hearing line test
 const _v = new THREE.Vector3(), _w = new THREE.Vector3(), _l = new THREE.Vector3(), _m3 = new THREE.Matrix3();
 const _npcEye = new THREE.Vector3();
 
@@ -157,14 +173,14 @@ export class ZombieManager {
     this.url = url;
     this.spawnPoints = points.map((p) => new THREE.Vector3(p[0], 0, p[1]));
     if (this.mobileCap > 0) {
-      for (const p of this.spawnPoints) this.#create(null, p, null);
+      this.spawnPoints.forEach((p, i) => { const z = this.#create(null, p, null, roamerType(i)); if (z) z.roam = true; });   // v3.0.0: roamers drift in loose packs · v3.0.2: a few bloaters / crawlers
       await this.#fillVisuals(this.controller.position);
       this._hitDirty = true;
       return;
     }
     const loads = this.spawnPoints.map(() => this.loader.load(url));
     const insts = await Promise.all(loads);
-    insts.forEach((inst, i) => this.#create(inst, this.spawnPoints[i], null));
+    insts.forEach((inst, i) => { const z = this.#create(inst, this.spawnPoints[i], null, roamerType(i)); if (z) z.roam = true; });
     this._hitDirty = true;
   }
 
@@ -263,6 +279,16 @@ export class ZombieManager {
     if (z.sleeper && z.mixer) {
       this._slump ??= makeSlumpClip();
       z.actions.Sleep = z.actions.Sleep ?? z.mixer.clipAction(this._slump);
+    }
+    if (z.mixer && !z.cfg?.boss && !z.cfg?.human) { this._feed ??= makeFeedClip(); z.actions.Feed = z.actions.Feed ?? z.mixer.clipAction(this._feed); }   // v3.0.0: kneel and feed
+    if (z.mixer && !z.cfg?.boss) { this._down ??= makeDownClip(); z.actions.Down = z.actions.Down ?? z.mixer.clipAction(this._down); }   // v3.0.2: knocked down
+    if (z.mixer && z.cfg?.crawl) {   // v3.0.2: a crawler crawls whatever it does; its hit meshes get a bounding sphere that covers it lying down
+      this._crawl ??= makeCrawlClip(); z.actions.Crawl = z.actions.Crawl ?? z.mixer.clipAction(this._crawl);
+      for (const m of z.meshes ?? []) {
+        if (m.userData._crawlBS) continue; m.userData._crawlBS = true;
+        if (m.isSkinnedMesh && m.computeBoundingSphere) { m.computeBoundingSphere(); if (m.boundingSphere) m.boundingSphere.radius += 1.6; }   // skinned: its own sphere (bind pose = standing)
+        else if (m.geometry?.computeBoundingSphere) { m.geometry.computeBoundingSphere(); if (m.geometry.boundingSphere) m.geometry.boundingSphere.radius += 1.6; }
+      }
     }
     if (z.type !== 'walker') this.#applyVariant(z);
     if (!z.cfg?.armor && root.userData._armorMeshes) for (const m of root.userData._armorMeshes) m.visible = false;
@@ -561,6 +587,7 @@ export class ZombieManager {
     for (const z of this.zombies) {
       if (z.state === STATE.DEAD || (z.pooled && !z.root.visible)) continue;
       if (awakeOnly && z.state === STATE.SLEEP) continue;
+      if (z.calm) continue;   // v3.0.6: a calm human (a peaceful camp, a stranger by the road) is no threat – followers and turrets hold fire
       const d = Math.hypot(z.pos.x - p.x, z.pos.z - p.z);
       if (d < bd) { bd = d; best = z; }
     }
@@ -590,7 +617,7 @@ export class ZombieManager {
     let best = null;
     for (const z of this.zombies) {
       if (z.state === STATE.DEAD) continue;
-      const chest = _v.set(z.pos.x, z.pos.y + 1.25 * z.variant * (z.cfg.size ?? 1), z.pos.z);
+      const chest = _v.set(z.pos.x, z.pos.y + (z.cfg.crawl || z.downT > 0 ? 0.3 : 1.25 * z.variant * (z.cfg.size ?? 1)), z.pos.z);   // v3.0.2: low ones
       const d = _w.subVectors(chest, origin); const dist = d.length();
       if (dist > range + (z.cfg.radius ?? CFG.radius)) continue;
       const cos = d.dot(dir) / (dist || 1);
@@ -642,6 +669,8 @@ export class ZombieManager {
     if (z.cfg.boss) {        // v1.6: only a big hit staggers the boss
       const big = head || kind === 'buckshot' || kind === 'vehicle' || amount > 60;
       if (big && z.flinch <= 0 && z.lungeT <= 0) { z.flinch = 0.3; this.#play(z, 'Hit', 0.08, true); }
+    } else if (knocksDown(amount, z.cfg.health, kind, z.cfg) && z.actions.Down) {   // v3.0.2: a big hit puts it on the ground for a moment
+      z.downT = KNOCK.time[0] + Math.random() * (KNOCK.time[1] - KNOCK.time[0]); z.flinch = 0; z.speed = 0; this.#play(z, 'Down', 0.08);
     } else {
       z.flinch = res === 'armor' ? 0.12 : 0.42;
       this.#play(z, 'Hit', 0.05, true);
@@ -752,6 +781,8 @@ export class ZombieManager {
 
   // ------------------------------------------------------------------- update
   update(dt, playerPos) {
+    this.clock = (this.clock ?? 0) + dt;   // v3.0.0: drift epochs, fresh bodies
+    this.#clouds(dt, playerPos);   // v3.0.2 bloater clouds
     if (this.mobileCap > 0) this.#fillVisuals(playerPos);
     const eye = _l.set(playerPos.x, playerPos.y + 1.6, playerPos.z).clone();
     const dt0 = dt, nr2 = this.density.nearR ** 2; let near = 0; this._frame++;
@@ -829,6 +860,8 @@ export class ZombieManager {
   // ------------------------------------------------------------------- FSM
   #setState(z, s) {
     if (z.state === s) return;
+    if (z.state === STATE.FEED) this.#endFeed(z);   // v3.0.0: leaving a meal frees its place
+    if (s === STATE.DEAD && z.cfg?.human) this.addFeedSpot(z.pos.x, z.pos.z);   // a dead raider draws the dead
     z.state = s; z.timer = 0;
     if (s === STATE.ATTACK) { z.attackT = 0; z.hitDone = false; }
     this.#syncAnim(z, 0.25);
@@ -842,6 +875,7 @@ export class ZombieManager {
     if (z.type === 'screamer') return this.#thinkScreamer(z, dt, player);
     if (z.type === 'sprinter' && z.canSee && z.state !== STATE.CHASE && z.state !== STATE.ATTACK) this.onLockOn?.(z);
     z.timer += dt;
+    if (z.downT > 0) { z.downT -= dt; z.speed = 0; if (z.downT <= 0) this.#syncAnim(z, 0.4); return; }   // v3.0.2: getting back up
     this.#thinkCommon(z, dt, player);
   }
 
@@ -850,6 +884,12 @@ export class ZombieManager {
     switch (z.state) {
       case STATE.IDLE: {
         if (sees) { this.#setState(z, STATE.CHASE); break; }
+        // v3.0.0: a body nearby – sometimes they go and feed (and stop watching the street)
+        if (!z.patrol?.length && !z.cfg.boss && !z.cfg.human && !z.pooled && z.actions.Feed && this.feedSpots?.length && (z.feedCheck = (z.feedCheck ?? Math.random() * FEED.checkEvery) - dt) <= 0) {
+          z.feedCheck = FEED.checkEvery;
+          const fs = Math.random() < FEED.chance ? feedSpotFor(z.pos, this.feedSpots, this.clock) : null;
+          if (fs) { fs.n = (fs.n ?? 0) + 1; z.feed = fs; z.feeding = false; z.feedT = FEED.time[0] + Math.random() * (FEED.time[1] - FEED.time[0]); z.target = new THREE.Vector3(fs.x + (Math.random() - 0.5) * 1.4, z.pos.y, fs.z + (Math.random() - 0.5) * 1.4); this.#setState(z, STATE.FEED); break; }
+        }
         // wander: alternate standing and shambling to random points near home
         if (z.patrol?.length && (!z.target || z.timer > 25 || this.#arrived(z, z.target, 1.5))) {   // v1.6: boss patrol route
           if (z.target && z.timer >= 0 && this.#arrived(z, z.target, 1.5)) { z.target = null; z.timer = -3 - Math.random() * 3; }   // look around a moment
@@ -857,6 +897,7 @@ export class ZombieManager {
         } else if (!z.target || z.timer > 9 || this.#arrived(z, z.target, 0.6)) {
           if (z.target && Math.random() < 0.4) { z.target = null; z.timer = -2 - Math.random() * 3; }  // pause
           else if (z.timer >= 0) {
+            if (z.roam && this.drift !== false) { z.spawn0 ??= z.home.clone(); const h = driftHome(z.home, z.spawn0, this.clock); z.home.x = h.x; z.home.z = h.z; }   // v3.0.0: the pack drifts
             const a = Math.random() * Math.PI * 2, r = 2 + Math.random() * 7;
             z.target = new THREE.Vector3(z.home.x + Math.cos(a) * r, z.home.y, z.home.z + Math.sin(a) * r);
             z.timer = 0;
@@ -868,17 +909,33 @@ export class ZombieManager {
       }
       case STATE.INVESTIGATE: {
         if (sees) { this.#setState(z, STATE.CHASE); break; }
-        if (this.#arrived(z, z.target, 1.0)) {
+        if (this.#arrived(z, z.target, 1.0) || (z.search && z.timer > 10)) {   // (a search spot it can't reach: give up on it)
           z.speed = 0; z.rush = false;
           z.yaw += Math.sin(z.timer * 1.3) * dt * 0.8;         // look around
           z.searchT = (z.searchT ?? 0) + dt;
-          if (z.searchT > 4 + Math.random()) { z.searchT = 0; z.home.copy(z.pos); this.#setState(z, STATE.IDLE); }
+          // v3.0.0: then search – a couple of spots round the noise, a look at each, before giving up (bosses / people: as before)
+          z.lookFor ??= z.cfg.boss || z.cfg.human ? 4 + Math.random() : SENSE.searchLook[0] + Math.random() * (SENSE.searchLook[1] - SENSE.searchLook[0]);
+          if (z.searchT > z.lookFor) {
+            z.searchT = 0; z.lookFor = undefined;
+            z.search ??= z.cfg.boss || z.cfg.human ? [] : searchSpots(z.target);
+            const nx = z.search.shift();
+            if (nx) { z.target = new THREE.Vector3(nx.x, nx.y, nx.z); z.timer = 0; this.#syncAnim(z, 0.3); }
+            else { z.search = undefined; z.home.copy(z.pos); this.#setState(z, STATE.IDLE); }
+          }
         } else {
           z.searchT = 0;
           z.speed = z.rush ? z.cfg.rushSpeed : z.cfg.investigateSpeed;
           if (z.cfg.boss && z.rush && Math.hypot(z.target.x - z.pos.x, z.target.z - z.pos.z) < 14) z.speed = z.cfg.lungeSpeed * 0.8;   // final charge
           this.#steer(z, z.target, dt, z.rush ? 5 : 2.5);
         }
+        break;
+      }
+      case STATE.FEED: {   // v3.0.0: walk to the body, kneel, feed; anything seen or heard ends it
+        if (sees) { this.#endFeed(z); this.#setState(z, STATE.CHASE); break; }
+        if (!z.feeding) {
+          if (this.#arrived(z, z.target, 0.7) || z.timer > 15) { z.feeding = true; z.speed = 0; z.timer = 0; z.yaw = Math.atan2(z.feed.x - z.pos.x, z.feed.z - z.pos.z) || z.yaw; this.#syncAnim(z, 0.5); }
+          else { z.speed = z.cfg.wanderSpeed * 1.2; this.#steer(z, z.target, dt, 2.0); }
+        } else if ((z.feedT -= dt) <= 0) { this.#endFeed(z); z.home.copy(z.pos); this.#setState(z, STATE.IDLE); }
         break;
       }
       case STATE.CHASE: {
@@ -987,7 +1044,29 @@ export class ZombieManager {
     this.#investigate(z, new THREE.Vector3(z.pos.x + (dx / d) * 16, 0, z.pos.z + (dz / d) * 16), true);
   }
 
+  /** v3.0.2: a bloater bursts – a loud wet pop and a toxic cloud (BURST) that hurts the player while inside */
+  #burst(z) {
+    const c = { x: z.pos.x, y: z.pos.y, z: z.pos.z, r: BURST.r, t: BURST.time, age: 0 };
+    (this.clouds ??= []).push(c);
+    this.game.emitNoise?.(z.pos.clone(), BURST.noise, { loudness: 0.6, source: 'burst' });
+    this.onBurst?.(c);
+  }
+  /** v3.0.2: clouds tick (called from update) */
+  #clouds(dt, player) {
+    if (!this.clouds?.length) return;
+    for (let i = this.clouds.length - 1; i >= 0; i--) {
+      const c = this.clouds[i]; c.age += dt; c.t -= dt;
+      if (c.t <= 0) { this.clouds.splice(i, 1); this.onCloudGone?.(c); continue; }
+      if (!this.game.dead && !this.ignorePlayer && inCloud(c, player)) { c.hurt = (c.hurt ?? 0) + BURST.dps * dt; if (c.hurt >= 1) { const n = Math.floor(c.hurt); c.hurt -= n; this.game.damage(n, new THREE.Vector3(c.x, c.y, c.z)); } }
+    }
+  }
+  /** v3.0.0: leave the body (frees its place for another) */
+  #endFeed(z) { if (z.feed) z.feed.n = Math.max(0, (z.feed.n ?? 1) - 1); z.feed = null; z.feeding = false; }
+  /** v3.0.0: a body zombies may feed on – fresh ones (a dead survivor, a raider) draw them for FEED.life seconds */
+  addFeedSpot(x, z, fresh = true) { (this.feedSpots ??= []).push({ x, z, ...(fresh ? { until: (this.clock ?? 0) + FEED.life } : {}) }); if (this.feedSpots.length > 400) this.feedSpots.splice(0, this.feedSpots.length - 400); }
   #investigate(z, pos, rush) {
+    if (z.state === STATE.FEED) this.#endFeed(z);
+    z.search = undefined; z.lookFor = undefined;
     z.target = new THREE.Vector3(pos.x + (Math.random() - 0.5) * 2.5, pos.y ?? 0, pos.z + (Math.random() - 0.5) * 2.5);   // v1.3: keep the floor
     z.rush = rush; z.searchT = 0;
     if (z.state === STATE.INVESTIGATE) { this.#syncAnim(z, 0.3); z.timer = 0; }
@@ -1004,7 +1083,11 @@ export class ZombieManager {
       const dy = e.floors ? Math.abs((e.position.y ?? z.pos.y) - z.pos.y) : 0;
       const d = Math.hypot(e.position.x - z.pos.x, e.position.z - z.pos.z) + Math.max(0, dy - 1.8) * 8;
       const loud = e.loudness >= 0.5 || ['gunshot', 'siren', 'crash', 'firecracker', 'scream', 'npc'].includes(e.source);
-      if (d > e.radius * (z.cfg.hearMul && loud ? z.cfg.hearMul : 1)) continue;   // v1.6: a Juggernaut hears gunfire / sirens from far off
+      const R = e.radius * (z.cfg.hearMul && loud ? z.cfg.hearMul : 1);   // v1.6: a Juggernaut hears gunfire / sirens from far off
+      // v3.0.0: walls / closed doors muffle a sound, night sharpens hearing, a feeding zombie half-ignores footsteps
+      if (d > R * (1 + SENSE.nightHear)) continue;
+      const muffled = d * 1.0 > R / SENSE.wallMuffle && this.nav && !this.nav.lineClear(_hs.set(e.position.x, (e.position.y ?? z.pos.y) + 1.2, e.position.z), _ht.set(z.pos.x, z.pos.y + 1.5, z.pos.z));
+      if (hearDistance(d, { muffled, night: this.night ?? 0, feeding: z.state === STATE.FEED, footsteps: e.source === 'footsteps' }) > R) continue;
       if (z.state === STATE.SLEEP) { if (d < (e.wake ?? CFG.sleeperNoiseDist) && e.source !== 'footsteps') this.wake(z); continue; }
       const rush = e.loudness >= 0.7 || e.source === 'crash' || (z.cfg.boss && loud);
       if (z.cfg.boss && rush) { z.hold = null; this.onBossCharge?.(z, e); }
@@ -1014,13 +1097,14 @@ export class ZombieManager {
 
   #canSee(z, eye, npc = false) {
     if (this.ignorePlayer && !npc) return false;
-    const head = _w.set(z.pos.x, z.pos.y + 1.65 * z.variant * (z.cfg.size ?? 1), z.pos.z);
+    const head = _w.set(z.pos.x, z.pos.y + (z.cfg.crawl ? 0.45 : 1.65 * z.variant * (z.cfg.size ?? 1)), z.pos.z);   // v3.0.2: a crawler looks from the grass
     const to = _v.subVectors(eye, head); const dist = to.length();
     const sneaking = !npc && this.playerCrouched && z.state !== STATE.CHASE && z.state !== STATE.ATTACK;
-    if (dist > z.cfg.sightRange * (sneaking ? 0.4 : 1)) return false;          // v1.6: crouched – ~60 % shorter sight cone
-    if (dist > z.cfg.closeSense * (sneaking ? 0.45 : 1)) {
+    const fd = z.state === STATE.FEED && z.feeding;   // v3.0.0: head down in a meal – half the range, a narrow view
+    if (dist > z.cfg.sightRange * (sneaking ? 0.4 : 1) * (fd ? FEED.sight : 1) * (npc ? 1 : this.sightMul ?? 1)) return false;   // v3.0.3: rain / fog          // v1.6: crouched – ~60 % shorter sight cone
+    if (dist > z.cfg.closeSense * (sneaking ? 0.45 : 1) * (fd ? FEED.close : 1)) {
       const cos = (to.x * Math.sin(z.yaw) + to.z * Math.cos(z.yaw)) / Math.hypot(to.x, to.z);
-      const fov = z.state === STATE.CHASE ? -0.2 : z.cfg.fovCos;   // once chasing, tracks almost all around
+      const fov = z.state === STATE.CHASE ? -0.2 : fd ? Math.max(z.cfg.fovCos, FEED.fovCos) : z.cfg.fovCos;   // once chasing, tracks almost all around
       if (cos < fov) return false;
     }
     if (this.nav && !this.nav.lineClear(head, eye)) return false;     // v1.2: enterable buildings' walls / closed doors (cheap 2D test)
@@ -1038,6 +1122,8 @@ export class ZombieManager {
     this._hitDirty = true;
     z.hold = null;
     this.onKill?.(z);
+    if (z.cfg.burst) this.#burst(z);   // v3.0.2: the bloater goes up
+    z.downT = 0;
     if (z.cfg.boss) this.onBossDown?.(z);
     this.#place(z, z.pos);
   }
@@ -1102,17 +1188,21 @@ export class ZombieManager {
 
   #syncAnim(z, fade) {
     if (z.state === STATE.DEAD || z.flinch > 0) return;
+    if (z.downT > 0 && z.actions.Down) { this.#play(z, 'Down', fade); return; }   // v3.0.2: on the ground
+    if (z.cfg.crawl && z.actions.Crawl) { this.#play(z, 'Crawl', fade); return; }
     let name = 'Idle';
     if (z.state === STATE.ATTACK) name = 'Attack';
     else if (z.state === STATE.SCREAM) name = 'Idle';
     else if (z.state === STATE.CHASE) name = 'Run';
     else if (z.state === STATE.INVESTIGATE) name = z.rush ? 'Run' : 'Shamble';
     else if (z.state === STATE.IDLE) name = z.target ? 'Shamble' : 'Idle';
+    else if (z.state === STATE.FEED) name = z.feeding && z.actions.Feed ? 'Feed' : 'Shamble';
     this.#play(z, name, fade, name === 'Attack');
   }
 
   #syncAnimSpeed(z) {
     const a = z.actions[z.anim]; if (!a) return;
+    if (z.anim === 'Crawl') { a.setEffectiveTimeScale(z.speed > 0.05 ? THREE.MathUtils.clamp(z.speed / 0.8, 0.5, 1.8) : 0.15); return; }   // v3.0.2
     const sz = z.cfg.size ?? 1;   // v1.6: a bigger rig takes longer strides
     if (z.anim === 'Run') a.setEffectiveTimeScale(THREE.MathUtils.clamp(z.speed / (RUN_REF * sz), 0.6, z.cfg.runClamp));
     else if (z.anim === 'Shamble') a.setEffectiveTimeScale(THREE.MathUtils.clamp(z.speed / (SHAMBLE_REF * sz), 0.5, 1.5) * (z.speed > 0 ? 1 : 0.3));

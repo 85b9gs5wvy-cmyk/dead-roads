@@ -46,12 +46,26 @@ export class LandmarkLoader {
    *  toward starts loading ~3 s early (the nearer of now / ahead counts both ways, so a pre-warmed landmark is not dropped again before you arrive) */
   update(x, z, radius, vx = 0, vz = 0) {
     const sp = Math.hypot(vx, vz), look = sp > 4 ? Math.min(3, 220 / sp) : 0, ax = x + vx * look, az = z + vz * look;
+    let swapIn = 0, want = null, wantD = Infinity;
     for (const it of this.items) {
       const dNow = Math.hypot(x - it.x, z - it.z) - 15, d = look ? Math.min(dNow, Math.hypot(ax - it.x, az - it.z) - 15) : dNow;
-      if (it.state === 'in' && d > radius + 40) { this.#unload(it); continue; }   // (d: ahead counts, so nothing thrashes)
+      // v2.9.9: a swap-in building (its shell is instanced far away) loads only within it.near, unloads 30 m further out, and
+      // only the nearest `swapCap` are in at once – the rest stay instanced shells (no extra draw calls on Low)
+      const r = it.swap ? Math.min(radius, it.near ?? radius) : radius, out = it.swap ? r + 30 : radius + 40;
+      if (it.state === 'in' && d > out) { this.#unload(it); continue; }   // (d: ahead counts, so nothing thrashes)
+      if (it.swap) { if (it.state === 'in' || it.state === 'loading') swapIn++; else if (it.state === 'out' && d <= r && dNow < wantD) { want = it; wantD = dNow; } continue; }
       if (it.state === 'out' && d <= radius && !this.busy) this.#load(it);
     }
+    if (want && !this.busy) {
+      if (swapIn < (this.swapCap ?? 3)) this.#load(want);
+      else {   // full: swap out the furthest one if the new one is clearly nearer
+        let far = null, farD = -1; for (const it of this.items) if (it.swap && it.state === 'in') { const dd = Math.hypot(x - it.x, z - it.z) - 15; if (dd > farD) { farD = dd; far = it; } }
+        if (far && farD > wantD + 20) this.#unload(far);
+      }
+    }
   }
+  /** v2.9.9: how many swap-in buildings are loaded right now (perf overlay / tests) */
+  get swapLoaded() { return this.items.filter((i) => i.swap && (i.state === 'in' || i.state === 'loading')).length; }
 
   async #load(it) {
     this.busy = true; it.state = 'loading';

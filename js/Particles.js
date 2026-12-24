@@ -43,6 +43,11 @@ export class Particles {
     this.blood = new Pool(scene, 500, new THREE.PointsMaterial({ map: dot, size: 0.055, color: 0x4a0604, transparent: true, depthWrite: false, opacity: 0.95 }));
     // Phase 5: ejected brass (Low quality passes a smaller scale)
     this.brass = new Pool(scene, 60, new THREE.PointsMaterial({ size: 0.022, color: 0xc9a24a, transparent: true, depthWrite: true }));
+    // v3.0.5: engine steam (a hurt car) and black smoke (a dying one) – hidden whenever nothing is puffing, so no extra
+    // draw calls on a normal drive
+    this.steam = new Pool(scene, 70, new THREE.PointsMaterial({ map: dot, size: 0.9, color: 0xd8d8d4, transparent: true, opacity: 0.32, depthWrite: false }));
+    this.smoke = new Pool(scene, 70, new THREE.PointsMaterial({ map: dot, size: 1.15, color: 0x1c1b1a, transparent: true, opacity: 0.5, depthWrite: false }));
+    this.steam.points.visible = this.smoke.points.visible = false;
     this.sparks = new Pool(scene, 240, new THREE.PointsMaterial({ map: dot, size: 0.035, color: new THREE.Color(6, 3, 1.1), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: true }));
 
     // ground splats: ring buffer of flat quads
@@ -90,7 +95,27 @@ export class Particles {
     this.decals.instanceMatrix.needsUpdate = true;
   }
 
+  /** v3.0.5: one puff from an engine at `p` (heavy = black smoke) drifting up and back with `drift` (x, z m/s) */
+  enginePuff(p, heavy = false, dx = 0, dz = 0) {
+    const pool = heavy ? this.smoke : this.steam;
+    this._v.set(dx + (Math.random() - 0.5) * 0.5, 0.9 + Math.random() * 0.6, dz + (Math.random() - 0.5) * 0.5);
+    pool.spawn(p, this._v, heavy ? 2.2 : 1.4); pool.points.visible = true;
+  }
+
   update(dt) {
+    for (const pool of [this.steam, this.smoke]) {   // v3.0.5: rising puffs, no ground test
+      if (!pool.points.visible) continue;
+      const { pos, vel, life } = pool; let alive = 0;
+      for (let i = 0; i < pool.n; i++) {
+        if (life[i] <= 0) continue;
+        life[i] -= dt; const k = i * 3, d = Math.exp(-1.1 * dt);
+        vel[k] *= d; vel[k + 2] *= d; vel[k + 1] = vel[k + 1] * d + 0.25 * dt;
+        pos[k] += vel[k] * dt; pos[k + 1] += vel[k + 1] * dt; pos[k + 2] += vel[k + 2] * dt;
+        if (life[i] <= 0) pos[k + 1] = -9999; else alive++;
+      }
+      pool.geo.attributes.position.needsUpdate = true;
+      if (!alive) pool.points.visible = false;
+    }
     for (const [pool, grav, drag, ground] of [[this.blood, 9.8, 0.6, true], [this.sparks, 12, 1.8, false], [this.brass, 9.8, 0.3, false]]) {
       const { pos, vel, life } = pool;
       for (let i = 0; i < pool.n; i++) {

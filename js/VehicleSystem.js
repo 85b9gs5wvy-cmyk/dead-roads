@@ -9,6 +9,9 @@
 //   (crafted at the Workshop) to repair it to 100 %.
 import * as THREE from 'three';
 import { WORLD_BOUNDS, surfaceAt, roadQuery } from './CityLayout.js';   // v1.9: the whole map – suburbs, Route 9 North, the farm, Pine Creek
+import { smokeLevel, steerPull, crankTime, sputter } from './TripCosts.js';   // v3.0.5: what a hard trip does to a car
+
+const _pp = new THREE.Vector3();   // v3.0.5: engine puff spot
 
 export const CFG = {
   label: 'Truck', noun: 'bed', id: 'truck',
@@ -59,6 +62,7 @@ export class VehicleSystem extends EventTarget {
     this.fuel = 70; this.health = 100; this.trunk = [];
     this.driving = false; this.lights = false; this.camMode = 'interior';
     this._ePrev = false; this._noiseT = 0; this._spin = 0; this._hitCd = new Map();
+    this._pullDir = Math.random() < 0.5 ? -1 : 1; this._crank = 0; this._cough = 0; this._coughT = 1.5; this._puffT = 0;   // v3.0.5
 
     model.rotation.order = 'YZX';
     this.wheels = ['Wheel_FL', 'Wheel_FR', 'Wheel_RL', 'Wheel_RR'].map((n) => { const w = model.getObjectByName(n); if (w) w.rotation.order = 'YZX'; return w; });
@@ -142,7 +146,9 @@ export class VehicleSystem extends EventTarget {
     this._lookYaw0 = this.controller.yaw;
     this.controller.yaw = 0; this.controller.pitch = 0;
     this.controller.movementLocked = true;
-    if (this.health > 0) this.audio?.engineStart();
+    this._crank = crankTime(this.health);   // v3.0.5: a badly hurt engine has to be cranked first
+    if (this._crank) this.hud.toast('The engine turns over… and over…');
+    else if (this.health > 0) this.audio?.engineStart();
     this.dispatchEvent(new CustomEvent('enter'));
   }
 
@@ -303,8 +309,15 @@ export class VehicleSystem extends EventTarget {
       brake = k.has('Space') ? 1 : 0;
       steerIn = (k.has('KeyA') || k.has('ArrowLeft') ? 1 : 0) - (k.has('KeyD') || k.has('ArrowRight') ? 1 : 0);
       if (!alive || !hasFuel) gas = 0;
+      // v3.0.5: cranking a hurt engine; a nearly dry tank coughs under throttle
+      if (this._crank > 0) { gas = 0; this._crank -= dt; if (this._crank <= 0) { this._crank = 0; if (alive) { this.audio?.engineStart(); this.hud.toast('…it catches'); } } }
+      if (this._cough > 0) { this._cough -= dt; gas = 0; }
+      else if (gas && (this._coughT -= dt) <= 0) {
+        this._coughT = 1.1 + Math.random(); this._cough = sputter(this.fuel);
+        if (this._cough && !this._coughTold) { this._coughTold = true; this.hud.toast('The tank is nearly dry — the engine is coughing', true); }
+      }
     }
-    const engine = this.driving && alive && hasFuel;
+    const engine = this.driving && alive && hasFuel && !(this._crank > 0);
     this.throttle += ((gas || (rev && this.speed < 0.5) ? 1 : 0) - this.throttle) * (1 - Math.exp(-6 * dt));
 
     // longitudinal
@@ -335,7 +348,8 @@ export class VehicleSystem extends EventTarget {
 
     // steering (less lock at speed)
     const lock = this.cfg.maxSteer * (1 - 0.55 * Math.min(1, Math.abs(v) / this.cfg.maxSpeed));
-    this.steer += (steerIn * lock - this.steer) * (1 - Math.exp(-this.cfg.steerRate * 2 * dt));
+    const pull = this._pullDir * steerPull(this.health) * Math.min(1, Math.abs(v) / 6);   // v3.0.5: a beaten-up car pulls to one side
+    this.steer += (steerIn * lock + pull - this.steer) * (1 - Math.exp(-this.cfg.steerRate * 2 * dt));
     this.yaw += (v / this.cfg.wheelbase) * Math.tan(this.steer) * dt;
     const f = this.forward;
     this.pos.x += f.x * v * dt; this.pos.z += f.z * v * dt;
@@ -348,9 +362,22 @@ export class VehicleSystem extends EventTarget {
     if (engine) {
       this.fuel = Math.max(0, this.fuel - (this.cfg.idleBurn + this.cfg.fuelBurn * (gas ? 1 : 0)) * dt);
       if (this.fuel === 0) { this.hud.toast('Out of fuel — the engine coughs and dies', true); this.audio?.engineStop(); }
+      if (this.fuel < 15 && !this._lowTold) { this._lowTold = true; this.hud.toast(`Fuel low — ${Math.round(this.fuel)}% in the tank`, true); }   // v3.0.5
+      else if (this.fuel > 20) { this._lowTold = false; this._coughTold = false; }
       this._noiseT -= dt;
       if (this._noiseT <= 0) { this.game.emitNoise(this.pos, 16 + Math.abs(v) * 1.3, { loudness: 0.55, source: 'engine' }); this._noiseT = 0.6; }
       this.audio?.engineUpdate(Math.abs(v) / this.cfg.maxSpeed, this.throttle);
+    }
+
+    // v3.0.5: a hurt engine steams, a dying one smokes black (driving it, or a wreck close to you)
+    const sm = smokeLevel(this.health);
+    if (sm && this.particles?.enginePuff && this.root.visible && (engine || (this.health <= 0 && Math.hypot(this.pos.x - this.controller.position.x, this.pos.z - this.controller.position.z) < 50))) {
+      if ((this._puffT -= dt) <= 0) {
+        this._puffT = sm === 2 ? 0.09 : 0.16;
+        const fx = Math.cos(this.yaw), fz = -Math.sin(this.yaw), hx = this.cfg.hoodX ?? 1.3;
+        _pp.set(this.pos.x + fx * hx, this.pos.y + (this.cfg.bodyTop ?? 1.7) - 0.45, this.pos.z + fz * hx);
+        this.particles.enginePuff(_pp, sm === 2, -fx * v * 0.6, -fz * v * 0.6);
+      }
     }
 
     // wheels

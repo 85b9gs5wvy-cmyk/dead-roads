@@ -59,7 +59,7 @@ export class CheatMenu {
       <details><summary>Community tests (Phase B)</summary><div class="body"><div class="grid">
         <button class="b" data-act="bRecruit">Recruit card</button><button class="b" data-act="bInjure">Injure me</button><button class="b" data-act="bInfect">Infect me (turning)</button>
         <button class="b" data-act="bSkip">+6 in-game hours</button><button class="b" data-act="bRaid">Raid an outpost</button><button class="b" data-act="bSample">+1 heart sample</button>
-        <button class="b" data-act="bFinish">Finish the build</button></div></div></details>
+        <button class="b" data-act="bFinish">Finish the build</button><button class="b" data-act="cHerd">Call a herd</button></div></div></details>
       <details open><summary>Vehicle spawner</summary><div class="body">
         <div class="grid"><button class="b" data-spawn="pickup">Pickup truck</button><button class="b" data-spawn="cruiser">Police cruiser</button><button class="b" data-spawn="car2">Hatchback</button><button class="b" data-spawn="jeep2">Jeep 4×4</button><button class="b" data-spawn="microbus4">Microbus</button><button class="b" data-spawn="sedan1">Sedan</button><button class="b" data-spawn="sportcar2">Sports car</button></div>
         <div class="row"><button class="b" data-act="clearVehicles">Clear spawned vehicles</button></div>
@@ -74,10 +74,10 @@ export class CheatMenu {
         <div class="lbl">Time of day</div>
         <div class="row"><button class="b" data-time="day">Day</button><button class="b" data-time="dusk">Dusk</button><button class="b" data-time="night">Night</button></div>
         <div class="lbl">Weather</div>
-        <div class="row"><button class="b" data-weather="clear">Clear</button><button class="b" data-weather="rain">Rain</button><button class="b" data-weather="storm">Storm</button></div>
+        <div class="row"><button class="b" data-weather="clear">Clear</button><button class="b" data-weather="rain">Rain</button><button class="b" data-weather="storm">Storm</button><button class="b" data-weather="fog">Fog</button></div>
       </div></details>
       <details><summary>More actions</summary><div class="body">
-        <div class="grid"><button class="b" data-act="addAll">+10 all resources</button><button class="b" data-act="refuel">Refuel every vehicle</button><button class="b" data-act="repairTruck">Repair every vehicle</button><button class="b" data-act="siege">Trigger base siege</button><button class="b" data-act="radio">Trigger radio call</button><button class="b" data-act="worldEvent" title="v2.6 – next world event: roadblock, flare, horde or supply drop">Trigger world event</button><button class="b" data-act="quest">Personal quest call</button><button class="b" data-act="giveGear">Give shotgun &amp; throwables</button><button class="b" data-act="maxFort" title="v1.6 – armoured door, steel window shutters, 10 metal spike barricades, watchtower + guard">Max base fortifications</button></div>
+        <div class="grid"><button class="b" data-act="addAll">+10 all resources</button><button class="b" data-act="refuel">Refuel every vehicle</button><button class="b" data-act="fixGuns" title="v3.0.5: guns back to 100 %, any jam cleared">Clean every gun</button><button class="b" data-act="repairTruck">Repair every vehicle</button><button class="b" data-act="siege">Trigger base siege</button><button class="b" data-act="radio">Trigger radio call</button><button class="b" data-act="worldEvent" title="v2.6 – next world event: roadblock, flare, horde or supply drop">Trigger world event</button><button class="b" data-act="quest">Personal quest call</button><button class="b" data-act="giveGear">Give shotgun &amp; throwables</button><button class="b" data-act="maxFort" title="v1.6 – armoured door, steel window shutters, 10 metal spike barricades, watchtower + guard">Max base fortifications</button></div>
       </div></details>
       <details><summary>More teleports</summary><div class="body">
         <div class="lbl">Teleport</div>

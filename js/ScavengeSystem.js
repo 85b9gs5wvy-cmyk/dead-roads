@@ -4,6 +4,7 @@
 // Phase 3: crates can hold a heavy Rucksack (carry it home to the safehouse locker), and a crash can
 //          trigger an immediate close-range ambush (onCrash hook -> ZombieManager.ambush).
 import * as THREE from 'three';
+import { lockedCrate, LOCK } from './TripCosts.js';   // v3.0.5: padlocked crates
 
 const LOOT_TABLE = [
   { type: 'food', label: 'Food', weight: 40 },
@@ -115,6 +116,19 @@ export class ScavengeSystem {
       return;
     }
 
+    // v3.0.5: padlocked premium / armoury crates – pry the lock off with the crowbar first (loud)
+    if (target.locked === undefined) target.locked = lockedCrate(target.center.x, target.center.z, target);
+    if (target.locked) {
+      if (!holdingE) { this.#cancel(); this.#prompt('<kbd>E</kbd> hold — pry the padlock off', 'Locked · the crowbar will do it, but it is loud', 'crate'); return; }
+      if (this.active !== target || this.mode !== 'pry') { this.active = target; this.progress = 0; this.mode = 'pry'; this._pryNoise = 0; }
+      this.controller.movementLocked = true;
+      this.progress += (dt * (this.searchMul ?? 1)) / LOCK.pry;
+      this.hud.progress(this.progress, true);
+      this.#prompt('Prying the lock…', 'loud — anything close will hear it', 'crate');
+      if ((this._pryNoise -= dt) <= 0) { this._pryNoise = 0.6; this.game.emitNoise?.(target.center, LOCK.noise, { loudness: 0.5, source: 'pry' }); this.onPry?.(); }
+      if (this.progress >= 1) { target.locked = false; this.#cancel(); this.hud.toast('The padlock snaps off'); this.onPried?.(target); }
+      return;
+    }
     const shift = k.has('ShiftLeft') || k.has('ShiftRight');
     if (!holdingE) {
       this.#cancel();

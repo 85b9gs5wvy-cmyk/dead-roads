@@ -78,6 +78,7 @@ export class Districts {
     Object.assign(this, { shadowSplit: false, shadowNear: 25 }, o);
     this.cullables = []; this.colliders = []; this.crates = []; this.lamps = []; this.lampHeads = []; this.drawn = 0;   // v2.5e lampHeads: bulb spots for GridVisuals
     this.lots = CITY.districtLots().filter((l) => !l.enter);
+    this.swap = new Map();   // v2.9.9: swap-in building id → [{ im, i }] – its shell copies in the instanced meshes
   }
 
   async build() {
@@ -92,8 +93,10 @@ export class Districts {
         if (tint) lots.forEach((l, i) => im.setColorAt(i, new THREE.Color(...tint[l.tint % tint.length])));
         im.name = `District_${model}_NoCol`; im.castShadow = !!this.shadows || this.shadowSplit; im.receiveShadow = true;
         this.#addCullable(im);
+        lots.forEach((l, i) => { if (l.swapId) (this.swap.get(l.swapId) ?? this.swap.set(l.swapId, []).get(l.swapId)).push({ im, i }); });
       }
       for (const l of lots) {   // one solid box per building (the awning / porch in front stays walkable)
+        if (l.swapId) continue;   // v2.9.9: a swap-in building's footprint is LandmarkLoader's proxy box (or the real model)
         const F = CITY.FOOT[l.model], z1 = Math.min(F.z1, 0.3), w = F.x1 - F.x0, d = z1 - F.z0;
         const cx = (F.x0 + F.x1) / 2, cz = (F.z0 + z1) / 2, c = Math.cos(l.ry), s = Math.sin(l.ry);
         this.#col(l.x + cx * c + cz * s, this.heightAt(l.x, l.z) + F.h / 2, l.z - cx * s + cz * c, w, F.h, d, l.ry);
@@ -104,6 +107,18 @@ export class Districts {
     return this;
   }
 
+  /** v2.9.9: hide (or bring back) one swap-in building's instanced shell while its full model is loaded. The copy's
+   *  matrix is collapsed in place, so the next cull pass – and its shadow / window-glow twins, which share it – drop it */
+  hideSwap(id, hidden) {
+    for (const { im, i } of this.swap.get(id) ?? []) {
+      const pack = im.userData.cull; if (!pack?.mats[i]) continue;
+      const keep = (pack.keep ??= new Map());
+      const e = pack.mats[i].elements;   // zero scale, same place (w stays 1): the copy draws nothing
+      if (hidden) { if (!keep.has(i)) keep.set(i, Array.from(e)); for (const k of [0, 1, 2, 4, 5, 6, 8, 9, 10]) e[k] = 0; }
+      else if (keep.has(i)) { const o = keep.get(i); for (let k = 0; k < 16; k++) e[k] = o[k]; keep.delete(i); }
+    }
+    this.cullDirty = true;
+  }
   #addCullable(im) {
     packInstances(im); this.scene.add(im); this.cullables.push(im);
     if (this.shadowSplit && im.castShadow) { const tw = makeShadowTwin(im); if (tw) this.scene.add(tw); }

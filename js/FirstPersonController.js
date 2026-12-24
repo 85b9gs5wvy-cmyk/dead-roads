@@ -79,6 +79,7 @@ export class FirstPersonController {
     // head-bob
     this._bobPhase = 0; this._bobWeight = 0; this._eyeY = this.position.y + this.eyeHeight;
     this._landKick = 0; this._prevGrounded = true;
+    this._lean = 0; this._flinchR = 0; this._flinchP = 0; this.motionFx = true;   // v3.0.7: strafe lean, hurt flinch (Settings: Camera lean & flinch)
 
     camera.rotation.order = 'YXZ';
     this.#bind();
@@ -128,6 +129,14 @@ export class FirstPersonController {
   }
   /** 0..1 how far down the crouch is (for HUD / weapon sway) */
   get crouchAmount() { return this._crouchK; }
+
+  /** v3.0.7: a blow from `side` (−1 left … +1 right of where you look), strength 0..1 – the camera rolls away and nods */
+  flinch(side = 0, k = 0.5) {
+    if (!this.motionFx) return;
+    const s = Math.max(-1, Math.min(1, side)), a = Math.max(0, Math.min(1, k));
+    this._flinchR = Math.max(-0.07, Math.min(0.07, this._flinchR + s * 0.05 * a));
+    this._flinchP = Math.min(0.05, this._flinchP + 0.03 * a);
+  }
 
   // ---------------------------------------------------------------------------------
   update(dt) {
@@ -216,9 +225,13 @@ export class FirstPersonController {
     this._eyeY += climb * (1 - Math.exp(-(this.grounded ? (Math.abs(climb) > 0.04 ? 12 : 18) : 60) * dt));
     if (!this.grounded) this._eyeY = eyeTarget;
 
+    // v3.0.7: lean a touch into a strafe (more at a sprint); a hit rolls you away from it and nods you down
+    const leanT = this.motionFx && moving && this.grounded ? -str * (this.sprinting ? 0.022 : 0.012) : 0;
+    this._lean += (leanT - this._lean) * (1 - Math.exp(-6 * dt));
+    this._flinchR *= Math.exp(-7 * dt); this._flinchP *= Math.exp(-9 * dt);
     const cam = this.camera;
     cam.position.set(p.x + cos * bobX, this._eyeY + bobY + breathe - this._landKick, p.z - sin * bobX);
-    cam.rotation.set(this.pitch, this.yaw, Math.cos(this._bobPhase) * 0.006 * this._bobWeight);
+    cam.rotation.set(this.pitch - this._flinchP, this.yaw, Math.cos(this._bobPhase) * 0.006 * this._bobWeight + this._lean + this._flinchR);
     const fov = this.sprinting ? this.sprintFov : this.baseFov;
     cam.fov += (fov - cam.fov) * (1 - Math.exp(-6 * dt));
     cam.updateProjectionMatrix();

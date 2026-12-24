@@ -873,7 +873,7 @@ export class InteriorSystem extends EventTarget {
     const x = p.x + (_w.x / l) * 1.1, z = p.z + (_w.z / l) * 1.1;
     let key = sealedDoor ? sealedDoor.key : null, slot = false;
     if (!key && CITY.insideBuilding(x, z, 0.2)) { key = `s${Math.round(x / 8)},${Math.round(z / 8)}`; slot = true; }
-    else if (!key) { const L = this._lots ??= CITY.districtLots(); const hit = L.find((q) => CITY.inLot(q, x, z, 0.2)); if (hit && !hit.enter) key = `l${hit.x | 0},${hit.z | 0}`; }
+    else if (!key) { const L = this._lots ??= CITY.districtLots(); const hit = L.find((q) => CITY.inLot(q, x, z, 0.2)); if (hit && !hit.enter && !hit.swapId) key = `l${hit.x | 0},${hit.z | 0}`; }
     // never about a building you CAN enter (its door may be round the far side, or not streamed in yet). v2.7.4: only for the
     // old street slots – a lot hit is one known boarded-up building, and the 22 m rule silenced most of dense Harlow
     if (key && slot && (this.buildings.some((b) => Math.hypot(b.root.position.x - x, b.root.position.z - z) < 22) || Object.values(CITY.ENTERABLE ?? {}).some((E) => Math.hypot(E.x - x, E.z - z) < 22))) key = null;

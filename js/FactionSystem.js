@@ -109,6 +109,7 @@ export class FactionSystem extends EventTarget {
 
   // ------------------------------------------------------------------ hooks from ZombieManager
   #shot(z) {
+    if (z.stranger) return;   // v3.0.6: a stranger on the road (WorldEvents) wears a Trader's coat but isn't one of them
     const e = z.fxE ?? (z.cfg.human || z.cfg.boss ? this.#ent(z) : null); if (!e) return;
     this.#sync(e);
     const p = this.controller.position;

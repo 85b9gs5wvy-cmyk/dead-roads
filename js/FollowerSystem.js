@@ -462,6 +462,7 @@ export class FollowerSystem extends EventTarget {
   }
 
   #die(a, s) {
+    this.zombies?.addFeedSpot?.(a.pos.x, a.pos.z);   // v3.0.0: the dead draw the dead
     a.dead = true; a.deadT = 0; a.npc.alive = false; a.speed = 0;
     a.play('Death', 0.1); a.busyT = 99;
     const lost = this.ruck; this.ruck = null;

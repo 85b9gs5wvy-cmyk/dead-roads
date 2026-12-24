@@ -7,6 +7,7 @@
 import * as THREE from 'three';
 import { ARSENAL, ARSENAL_IDS, rollArsenal } from './Arsenal.js';   // v2.1
 import { skinGun } from './GunSkins.js';   // v2.3: shared gun textures
+import { wearPerShot, jamChance, dawnClean } from './TripCosts.js';   // v3.0.5: wear & jams
 
 const ease = {
   out: (t) => 1 - (1 - t) ** 3,
@@ -67,6 +68,7 @@ export class WeaponSystem {
     // ---- Phase 5: firearm state ----------------------------------------------------------
     this.current = 'crowbar';
     this.magSize = 12; this.mag = 12;
+    this.wear = {}; this.jammed = null; this.clearT = 0;   // v3.0.5: gun condition (id → 0..100, missing = 100), the jammed gun, jam-clearing timer
     this.aiming = false; this.aimBlend = 0;
     this.reloadT = 0; this.switchT = 0; this.nextWeapon = null; this.fireCd = 0; this.recoil = 0;
     this.gunDamage = 45; this.headDamage = 150; this.gunNoise = 65;
@@ -182,6 +184,7 @@ export class WeaponSystem {
   fireShotgun() {
     if (this.current !== 'shotgun' || this.game.dead || this.busy() || this.switchT > 0 || this.fireCd > 0 || this.pumpT > 0) return false;
     if (this.shells <= 0) { this.onDry?.(); this.fireCd = 0.3; if (this.shellReserve > 0) this.reload(); else this.toast?.('No shells — each shell takes 3 Ammo'); return false; }
+    if (this.#jam('shotgun', 'shotgun')) return false;   // v3.0.5
     this.loadingShells = false; this.shellLoadT = 0;                          // firing interrupts loading
     if (!this.game.cheats?.infAmmo) this.shells--;
     this.fireCd = 0.2; this.pumpT = 0.75;
@@ -328,6 +331,7 @@ export class WeaponSystem {
     if (d.spinUp && this.spin < d.spinUp) return false;                       // the minigun has to wind up first
     const mag = this.armMags[d.id] ?? 0;
     if (mag <= 0) { this.onDry?.(); this.fireCd = 0.3; this.trigger = false; if (this.armReserve > 0) this.reload(); else this.toast?.(`No ammo — ${d.name} takes ${d.cost} Ammo a round`); return false; }
+    if (this.#jam(d.id, d.cls)) { this.trigger = false; return false; }   // v3.0.5
     this.armLoading = false; this.armReloadT = 0;
     if (!this.game.cheats?.infAmmo) this.armMags[d.id] = mag - 1;
     this.fireCd = d.cd;
@@ -386,11 +390,43 @@ export class WeaponSystem {
 
   get reserve() { return this.game.cheats?.infAmmo ? Infinity : this.game.resources.ammo ?? 0; }
 
+  /** v3.0.5: the gun in hand ('pistol' | 'shotgun' | arsenal id), or null for the crowbar */
+  get gunId() { return this.current === 'arm' ? this.armId : this.current === 'pistol' || this.current === 'shotgun' ? this.current : null; }
+  /** condition 0..100 of a gun (missing = 100) */
+  cond(id = this.gunId) { return id ? this.wear[id] ?? 100 : 100; }
+  /** v3.0.5: one trigger pull – true = it jammed (or is still jammed / being cleared) and nothing fired. Otherwise wears the gun. */
+  #jam(id, cls) {
+    if (this.clearT > 0) return true;
+    if (this.jammed === id) { this.onDry?.(); this.fireCd = 0.3; this.toast?.(`Jammed — ${this.controller.touchMode ? 'RELOAD' : 'R'} to clear it`, true); return true; }
+    const c = this.cond(id);
+    if (!this.game.cheats?.infAmmo && Math.random() < jamChance(c, cls)) {
+      this.jammed = id; this.onDry?.(); this.fireCd = 0.35; this.trigger = false;
+      this.toast?.(`The ${id === 'pistol' ? 'pistol' : id === 'shotgun' ? 'shotgun' : ARSENAL[id]?.name ?? 'gun'} jammed — ${this.controller.touchMode ? 'RELOAD' : 'R'} to clear it`, true);
+      this.onJam?.(id); return true;
+    }
+    if (this.game.cheats?.infAmmo) return false;   // the cheat keeps guns clean too
+    const n = Math.max(0, c - wearPerShot(cls) * (this.wearMul ?? 1));
+    if (n < 100) this.wear[id] = Math.round(n * 100) / 100;
+    if (c >= 60 && n < 60) this.toast?.('Your gun is getting worn — it may jam. The Workshop cleans guns at dawn.');
+    return false;
+  }
+  /** v3.0.5: dawn – the Workshop cleans every gun */
+  cleanAll(workshop = 0) {
+    const add = dawnClean(workshop); let n = 0;
+    for (const id of Object.keys(this.wear)) { const v = Math.min(100, this.wear[id] + add); if (v >= 100) delete this.wear[id]; else this.wear[id] = v; n++; }
+    return n;
+  }
+
   reload() {
+    if (this.jammed && this.jammed === this.gunId) {   // v3.0.5: R clears a jam (no ammo used)
+      if (this.clearT > 0) return false;
+      this.clearT = 0.85 * (this.reloadMul ?? 1); this.aiming = false; this.trigger = false; this.onReload?.();
+      return true;
+    }
     if (this.current === 'arm') {   // v2.1
       const d = this.armDef; if (!d || this.armReloadT > 0 || this.switchT > 0 || (this.armMags[d.id] ?? 0) >= d.mag) return false;
       if (this.armReserve <= 0) { this.toast?.(`No ammo for the ${d.name} (${d.cost} Ammo a round)`); return false; }
-      this.armReloadT = d.reload; this.armLoading = !!d.shellByShell; this.aiming = false; this.trigger = false;
+      this.armReloadT = d.reload * (this.reloadMul ?? 1); this.armLoading = !!d.shellByShell; this.aiming = false; this.trigger = false;   // v3.0.5: × fatigue
       this.onReload?.();
       return true;
     }
@@ -402,7 +438,7 @@ export class WeaponSystem {
     }
     if (this.current !== 'pistol' || this.reloadT > 0 || this.switchT > 0 || this.mag >= this.magSize) return false;
     if (this.reserve <= 0) { this.toast?.('No 9mm ammo — scavenge crates (gas station!)'); return false; }
-    this.reloadT = 1.35; this.aiming = false;
+    this.reloadT = 1.35 * (this.reloadMul ?? 1); this.aiming = false;   // v3.0.5: × fatigue
     this.onReload?.();
     return true;
   }
@@ -417,6 +453,7 @@ export class WeaponSystem {
   fire() {
     if (this.current !== 'pistol' || this.game.dead || this.busy() || this.switchT > 0 || this.reloadT > 0 || this.fireCd > 0) return false;
     if (this.mag <= 0) { this.onDry?.(); this.fireCd = 0.25; if (this.reserve > 0) this.reload(); else this.toast?.('Out of ammo'); return false; }
+    if (this.#jam('pistol', 'pistol')) return false;   // v3.0.5
     if (!this.game.cheats?.infAmmo) this.mag--;
     this.fireCd = 0.17;
     const cam = this.camera;
@@ -562,9 +599,10 @@ export class WeaponSystem {
     this.arm.rotation.set(0.08 * this.recoil + 0.45 * rel, 0.05 * (1 - A), 0.5 * rel);
   }
 
-  serialize() { return { current: this.current, mag: this.mag, shells: this.shells, arm: { owned: [...this.owned], id: this.armId, mags: { ...this.armMags } } }; }
+  serialize() { return { current: this.current, mag: this.mag, shells: this.shells, arm: { owned: [...this.owned], id: this.armId, mags: { ...this.armMags } }, ...(Object.keys(this.wear).length ? { wear: { ...this.wear } } : {}) }; }   // v3.0.5: wear only when a gun is under 100 %
   restore(d) {
     if (!d) return;
+    this.wear = {}; if (d.wear && typeof d.wear === 'object') for (const [k, v] of Object.entries(d.wear)) { const n = Number(v); if (Number.isFinite(n) && n < 100) this.wear[k] = Math.max(0, n); }   // v3.0.5
     if (d.arm) {   // v2.1
       this.owned = new Set((d.arm.owned ?? []).filter((id) => ARSENAL[id]));
       for (const id of this.owned) { this.armMags[id] = Math.max(0, Math.min(ARSENAL[id].mag, d.arm.mags?.[id] ?? ARSENAL[id].mag)); this.#armModel(id); }
@@ -618,6 +656,11 @@ export class WeaponSystem {
     const c = this.controller;
     if (this.trigger && this.blocked?.()) this.trigger = false;   // v2.6: a held trigger is released by getting in a car / opening a menu
     this.#recoverKick(dt);
+    if (this.clearT > 0 && (this.clearT -= dt) <= 0) { this.clearT = 0; this.jammed = null; this.toast?.('Jam cleared'); }   // v3.0.5
+    if ((this.swayMul ?? 1) > 1 && this.isGun && c.enabled) {   // v3.0.5: tired hands – the aim wanders a little
+      const t = performance.now() * 0.001, a = 0.02 * (this.swayMul - 1) * dt;
+      c.yaw += Math.sin(t * 0.83) * a; c.pitch += Math.sin(t * 1.17 + 1.3) * a * 0.6;
+    }
     // --- swing animation ------------------------------------------------------------
     let pose = POSES.rest;
     let P = [0, 0, 0], R = [0, 0, 0];

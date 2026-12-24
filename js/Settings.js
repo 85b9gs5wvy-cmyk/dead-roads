@@ -20,6 +20,7 @@ export const DEFAULTS = {
   controls: 'auto',
   debugHud: false,    // v2.5: the green "DEV · GOD · STAMINA · GHOST" strip – off in normal play (Pause → Display, or ?debug in the URL)
   daySpeed: 1,        // v2.6: day / night cycle speed multiplier (0.25 – 4; 1 = a 10-minute day)
+  motion: true,       // v3.0.7: camera lean when strafing + flinch when hit (turn off if it makes you queasy)
 };
 
 export const DAY_SPEED_MIN = 0.25;

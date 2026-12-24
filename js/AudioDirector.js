@@ -194,8 +194,12 @@ export class AudioDirector {
       // footsteps
       if (z.speed > 0.2) {
         v.stepT -= dt;
-        if (v.stepT <= 0) { this.#step(v.panner, z.speed > 2); v.stepT = z.speed > 2 ? rand(0.27, 0.34) : rand(0.55, 0.75); }
+        if (v.stepT <= 0) {
+          if (z.cfg?.crawl) { this.#drag(v.panner); v.stepT = rand(0.7, 1.0); }   // v3.0.3: a body hauled over the ground
+          else { this.#step(v.panner, z.speed > 2); v.stepT = z.speed > 2 ? rand(0.27, 0.34) : rand(0.55, 0.75); }
+        }
       }
+      if (z.state === 'Feed' && z.feeding) { v.chewT = (v.chewT ?? rand(0, 1)) - dt; if (v.chewT <= 0) { this.#chew(v.panner); v.chewT = rand(0.9, 2.4); } v.vocalT = Math.max(v.vocalT, 2); continue; }   // v3.0.3: wet tearing, no moans
       // vocals by state
       v.vocalT -= dt;
       if (v.vocalT <= 0) {
@@ -203,6 +207,7 @@ export class AudioDirector {
         else if (z.state === 'Chase') { this.#vocal(v.panner, z.type === 'sprinter' ? 'shriek' : 'snarl'); v.vocalT = z.type === 'sprinter' ? rand(0.8, 1.6) : rand(1.3, 2.6); }
         else if (z.state === 'Investigate') { this.#vocal(v.panner, 'moan'); v.vocalT = rand(3, 6); }
         else if (z.state === 'Sleep') { this.#breath(v.panner); v.vocalT = rand(4, 8); }
+        else if (z.cfg?.burst && Math.random() < 0.5) { this.#bubble(v.panner); v.vocalT = rand(3, 7); }   // v3.0.3: the bloater gurgles
         else { this.#vocal(v.panner, 'moan', 0.55); v.vocalT = rand(6, 14); }
       }
     }
@@ -297,6 +302,9 @@ export class AudioDirector {
   }
   /** v1.8: call right before hitFlesh() for a crowbar blow so it rings */
   meleeImpact() { this._melee = true; }
+
+  /** v3.0.7: a kill lands – a dull low thump under a soft click (on top of the flesh hit) */
+  killConfirm() { if (!this.ready) return; this.#tick(220, 0.06, 0.55, 0.02); this.#tick(1100, 0.018, 0.25, 0.0); }
 
   clang() {
     if (!this.ready) return; const ctx = this.ctx, t = ctx.currentTime;
@@ -1259,6 +1267,47 @@ export class AudioDirector {
     this.#noiseHit(dest, t + 1.4, 0.9, 'bandpass', 520, 0.06);
   }
 
+  // ---- v3.0.3: feeding, crawling, bloaters, herds ----------------------------------------------------------------------
+  /** wet tearing and chewing */
+  #chew(dest) {
+    const t = this.ctx.currentTime;
+    this.#noiseHit(dest, t, 0.16, 'bandpass', 900 + Math.random() * 500, 0.35);
+    this.#noiseHit(dest, t + 0.12, 0.1, 'lowpass', 380, 0.4);
+    if (Math.random() < 0.4) this.#noiseHit(dest, t + 0.25, 0.22, 'bandpass', 1800, 0.18);   // a rip
+  }
+  /** a body dragged over the ground */
+  #drag(dest) {
+    const t = this.ctx.currentTime;
+    this.#noiseHit(dest, t, 0.42, 'lowpass', 520, 0.45); this.#noiseHit(dest, t + 0.05, 0.3, 'bandpass', 2200, 0.08);
+  }
+  /** wet bubbling from a bloater */
+  #bubble(dest) {
+    const ctx = this.ctx, t = ctx.currentTime;
+    for (let i = 0; i < 4; i++) { const o = ctx.createOscillator(), g = ctx.createGain(), at = t + i * rand(0.06, 0.14); o.type = 'sine'; o.frequency.setValueAtTime(rand(140, 260), at); o.frequency.exponentialRampToValueAtTime(rand(60, 90), at + 0.12); this.#env(g.gain, at, 0.01, 0.28, 0.14); o.connect(g).connect(dest); o.start(at); o.stop(at + 0.2); }
+  }
+  /** a bloater bursts (distance 0..1: 0 = on top of you) */
+  burst(distance = 0.3) {
+    if (!this.ready) return; const t = this.ctx.currentTime, k = 1 - Math.min(1, distance);
+    this.#noiseHit(this.sfxBus, t, 0.5, 'lowpass', 260, 0.9 * k + 0.1); this.#noiseHit(this.sfxBus, t + 0.02, 0.35, 'bandpass', 1400, 0.35 * k);
+    for (let i = 0; i < 6; i++) this.#noiseHit(this.sfxBus, t + 0.25 + i * rand(0.05, 0.15), 0.08, 'bandpass', rand(600, 1600), 0.12 * k);   // spatter
+  }
+  /** a herd nearby: a low, many-throated groan, louder the closer it is (level 0..1, at: its centre) */
+  herd(level, at) {
+    if (!this.ready) return;
+    const ctx = this.ctx, t = ctx.currentTime;
+    if (!this._herdBed && level > 0.01) {
+      const p = ctx.createPanner(); Object.assign(p, { panningModel: 'HRTF', distanceModel: 'inverse', refDistance: 18, maxDistance: 220, rolloffFactor: 0.8 }); p.connect(this.zBus);
+      const g = ctx.createGain(); g.gain.value = 0; g.connect(p);
+      const f = ctx.createBiquadFilter(); f.type = 'bandpass'; f.frequency.value = 220; f.Q.value = 0.7; f.connect(g);
+      const n = this.#src(this.white); n.loop = true; n.connect(f); n.start();
+      const voices = [72, 81, 95, 103].map((hz) => { const o = ctx.createOscillator(); o.type = 'sawtooth'; o.frequency.value = hz; const og = ctx.createGain(); og.gain.value = 0.05; o.connect(og).connect(f); o.start(); return o; });
+      this._herdBed = { p, g, n, voices };
+    }
+    const B = this._herdBed; if (!B) return;
+    B.g.gain.setTargetAtTime(0.32 * level, t, 1.2);
+    if (at) { if (B.p.positionX) { B.p.positionX.setTargetAtTime(at.x, t, 0.3); B.p.positionY.setTargetAtTime((at.y ?? 0) + 1.5, t, 0.3); B.p.positionZ.setTargetAtTime(at.z, t, 0.3); } else B.p.setPosition(at.x, (at.y ?? 0) + 1.5, at.z); }
+    for (const o of B.voices) o.frequency.setTargetAtTime(o.frequency.value * (0.97 + Math.random() * 0.06), t, 0.8);
+  }
   #gurgle(dest) {
     if (this.#sample('zombie_death', { dest })) return;
     const ctx = this.ctx, t = ctx.currentTime;

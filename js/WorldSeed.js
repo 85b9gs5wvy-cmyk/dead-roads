@@ -8,7 +8,7 @@
 //   1. a saved game being continued: its `seed` (absent → Classic, so every pre-v2.7 save stays Classic)
 //   2. New Game from the main menu: window.__GAME_OPTS.seed (MainMenu.js – null for a Classic world)
 //   3. ?seed=<n> in the URL for a new game (testing / sharing a world), or DR_SEED in node tests
-export const GEN_VERSION = 2;          // bump when WorldGen changes what a seed builds (saves record it as `gen`) · v2.9: 2 – the v2.7.1/v2.7.2 city changes (older Random saves are checked on Continue)
+export const GEN_VERSION = 3;          // bump when WorldGen changes what a seed builds (saves record it as `gen`) · v2.9: 2 – the v2.7.1/v2.7.2 city changes (older Random saves are checked on Continue)
 export const SEED_MAX = 999999;
 
 const SAVE_KEY = 'deadroads.save.v1';   // SaveSystem.js KEY (read here directly – SaveSystem imports three.js-free code only, but this file imports nothing)

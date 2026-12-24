@@ -347,7 +347,7 @@ export class MapSystem {
     const WB = C.WORLD_BOUNDS, V = { x0: Math.max(WB.x0, BOUNDS.x0), x1: Math.min(WB.x1, BOUNDS.x1), z0: Math.max(WB.z0, BOUNDS.z0), z1: Math.min(WB.z1, BOUNDS.z1) };
     const st = Math.max(6, Math.round(Math.max(V.x1 - V.x0, V.z1 - V.z0) / 260));   // v2.0: hill-shaded; v2.1: only what is on the canvas, the step scales with it
     for (let z = V.z0; z < V.z1; z += st) for (let x = V.x0; x < V.x1; x += st) {
-      if (C.inCity(x + 4, z + 4) || C.FLAT_ZONES?.some((Z) => C.inZone(Z, x + st / 2, z + st / 2, -st))) continue;   // v2.1: the level districts are painted over anyway
+      if (C.inCity(x + 4, z + 4) || C.FLAT_ZONES?.some((Z) => C.inZone(Z, x + st / 2, z + st / 2, -st) && (this.oldCity !== false || !C.inOldDowntown?.((Z.x0 + Z.x1) / 2, (Z.z0 + Z.z1) / 2, 4)))) continue;   // v2.1: the level districts are painted over anyway
       const h = this.heightAt(x + st / 2, z + st / 2), sx = (this.heightAt(x + st, z + st / 2) - this.heightAt(x, z + st / 2)) * 8 / st;
       const l = THREE.MathUtils.clamp(36 + h * 0.9 - sx * 3, 16, 72);
       R({ x0: x, x1: x + st + 0.4, z0: z, z1: z + st + 0.4 }, `rgb(${l * 0.82 | 0},${l * 0.9 | 0},${l * 0.6 | 0})`);
@@ -358,7 +358,7 @@ export class MapSystem {
       for (let z = WB.z0; z <= WB.z1; z += 8) { const [px, py] = this.toMap(C.riverX(z), z); if (z === WB.z0) g.moveTo(px, py); else g.lineTo(px, py); }
       g.stroke();
     }
-    for (const Zn of C.FLAT_ZONES ?? []) R(Zn, 'rgba(60,58,54,.92)');
+    for (const Zn of C.FLAT_ZONES ?? []) if (this.oldCity !== false || !C.inOldDowntown?.((Zn.x0 + Zn.x1) / 2, (Zn.z0 + Zn.z1) / 2, 4)) R(Zn, 'rgba(60,58,54,.92)');   // v2.9.9: a Random world's cleared downtown pads are not drawn (they read as "buildings missing")
     for (const Zn of (this.oldCity === false ? [] : C.CITY_DISTRICTS ?? []).filter((d) => d.kind === 'park')) R(Zn, 'rgba(52,74,40,.75)');   // v2.0 Stage D lots; v2.1: + the new districts (under their streets)
     for (const r of C.ROADS ?? []) {
       const styles = r.dirt ? [['#4a3a28', (r.half + r.shoulder) * 2], ['#8a7050', r.half * 2]] : r.city ? [['#7d786d', (r.half + r.shoulder) * 2], ['#56534d', r.half * 2]] : [['#2a2925', (r.half + r.shoulder) * 2], ['#56534d', r.half * 2]];   // v2.1: dirt tracks brown, city streets with sidewalks
@@ -706,6 +706,17 @@ export class MapSystem {
       }
     }
     // v1.6: Juggernauts – a bone-white skull on a dark violet badge; red ring while it hunts. Stash = a small gold crate.
+    // v3.0.1: herds you have spotted – where you last saw them, which way they were heading, how many
+    for (const h of this.herds?.markers?.() ?? []) {
+      const [x, y] = this.toMap(h.x, h.z); if (offFrame(x, y)) continue;
+      const al = h.fresh ? 1 : Math.max(0.35, 1 - h.age / 1200), [hx, hy] = this.toMap(h.x + Math.sin(h.dir) * 10, h.z + Math.cos(h.dir) * 10), hl = Math.hypot(hx - x, hy - y) || 1, ax = (hx - x) / hl, ay = (hy - y) / hl;   // heading, through the map's own transform
+      g.globalAlpha = al;
+      g.strokeStyle = '#ff6a4a'; g.lineWidth = 2 * s; g.beginPath(); g.moveTo(x, y); g.lineTo(x + ax * 18 * s, y + ay * 18 * s); g.stroke();
+      g.fillStyle = '#ff6a4a'; g.beginPath(); g.moveTo(x + ax * 22 * s, y + ay * 22 * s); g.lineTo(x + (ax * 15 - ay * 4) * s, y + (ay * 15 + ax * 4) * s); g.lineTo(x + (ax * 15 + ay * 4) * s, y + (ay * 15 - ax * 4) * s); g.closePath(); g.fill();
+      for (const [ox, oy] of [[-3.5, 1.5], [3.5, 1.5], [0, -3]]) dot(x + ox * s, y + oy * s, 3.2 * s, '#4a1410', '#ff6a4a');
+      g.globalAlpha = 1;
+      occupy(x, y, 8 * s); label(`Herd · ${h.n}${h.fresh ? '' : ' (last seen)'}`, x, y, '#ffb09a', 8, 9 * s, 'above');
+    }
     for (const b of this.bosses?.markers?.() ?? []) {
       const [x, y] = this.toMap(b.x, b.z); if (offFrame(x, y)) continue;
       if (b.dead) { g.fillStyle = '#d9b456'; g.strokeStyle = 'rgba(0,0,0,.8)'; g.lineWidth = 1.2 * s; g.fillRect(x - 4 * s, y - 3 * s, 8 * s, 6 * s); g.strokeRect(x - 4 * s, y - 3 * s, 8 * s, 6 * s); occupy(x, y, 4 * s); label('stash', x, y, '#e8cf8a', 4, 4 * s); continue; }
@@ -959,6 +970,7 @@ export class MapSystem {
       if (m.kind === 'camp') { if (e && m.state !== 'traitor' && m.state !== 'hostile') continue; dot(x, y, 4 * s, m.fcol, m.col); }
       else if (!e) dot(x, y, 3.6 * s, '#1a1016', m.col);
     }
+    for (const h of this.herds?.markers?.() ?? []) { const [x, y] = pin(h.x, h.z); dot(x, y, 4.5 * s, '#4a1410', h.fresh ? '#ff6a4a' : 'rgba(255,106,74,.5)'); }   // v3.0.1 herds
     for (const b of this.bosses?.markers?.() ?? []) { if (b.dead) continue; const [x, y] = pin(b.x, b.z); dot(x, y, 5 * s, '#2b1236', b.hunting ? '#ff5a3c' : '#c9a0ff'); g.fillStyle = '#efe7d6'; g.beginPath(); g.arc(x, y - 0.6 * s, 2.6 * s, 0, 6.283); g.fill(); }
     for (const v of this.vehicle?.list ?? []) { if (v.driving) continue; const [x, y, e] = pin(v.pos.x, v.pos.z); if (!e) { g.fillStyle = v.cfg?.siren ? '#e8e8e4' : COL.truck; g.fillRect(x - 1.8 * s, y - 1.8 * s, 3.6 * s, 3.6 * s); } }
     for (const m of this.contracts?.mapPins?.() ?? []) {   // v2.4: contacts (in range) and contract diamonds (pinned to the rim)

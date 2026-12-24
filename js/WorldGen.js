@@ -77,7 +77,10 @@ export function planWorld(seed, sites) {
   // ---- 1. power station (with the city it will feed) ---------------------------------------------------------------
   const R1 = rngFor(seed, 'station');
   const SIDES = { E: { ry: -Math.PI / 2, dir: [1, 0] }, W: { ry: Math.PI / 2, dir: [-1, 0] }, N: { ry: Math.PI, dir: [0, 1] }, S: { ry: 0, dir: [0, -1] } };
-  let found = null;
+  // v2.9.9 (gen 3): the city goes where the old downtown stood, so a Random world starts with streets and buildings
+  // around you (gen 2 built it 1.1–1.8 km out, around a far power station). Only if no downtown spot fits: the old search.
+  let found = GEN_VERSION >= 3 ? downtownSite(R1, plant, pdoor, SIDES) : null;
+  if (found) plan.downtown = true;
   for (let tries = 0; tries < 600 && !found; tries++) {
     const a = R1() * Math.PI * 2, d = 700 + R1() * 900, cx = Math.round(Math.cos(a) * d), cz = Math.round(215 + Math.sin(a) * d * 1.15);
     const side = 'EWNS'[Math.floor(R1() * 4)], streetZ = R1() < 0.5 ? -ROW_Z : ROW_Z;
@@ -101,6 +104,7 @@ export function planWorld(seed, sites) {
   // north–south: West End, Centre Street (runs on to the station when it sits north / south), East End
   const ns = (x, id, name) => { let z0 = cz - ROW_Z, z1 = cz + ROW_Z; if ((side === 'N' || side === 'S') && x === cx) { if (side === 'N') z1 = ST.gate[1]; else z0 = ST.gate[1]; } return mk(id, name, [[x, z0], [x, z1]], { city: true }); };
   plan.roads.push(ns(cx - HX, 'west', 'West End'), ns(cx, 'centre', 'Centre Street'), ns(cx + HX, 'east', 'East End'));
+  if (plan.downtown) plan.stubs = trimStubs(plan, cityR, mk);   // v2.9.9: old county stubs now run into the new streets
   // the connector: from the city side that faces the county, to the nearest existing road
   const R2 = rngFor(seed, 'roads');
   const toCounty = [0 - cx, 215 - cz], L = Math.hypot(...toCounty);
@@ -121,7 +125,7 @@ export function planWorld(seed, sites) {
   for (const ks of order) {
     const [ex, ez] = exits[ks], od = outDir[ks];
     const start = [ex, ez], lead = [ex + od[0] * (CITY_HALF.x - HX + ext), ez + od[1] * (CITY_HALF.z - ROW_Z + ext)];
-    const target = nearestRoadPoint(lead[0], lead[1]); if (!target) continue;
+    const target = nearestRoadPoint(lead[0], lead[1], plan.downtown); if (!target) continue;
     let pts = [start, lead, ...wiggle(lead, [target.x, target.z]), [target.x, target.z]];
     if (!clearPath(pts.slice(1))) {
       // bend round the city corner nearest the target, 40 m out
@@ -207,7 +211,7 @@ export function planWorld(seed, sites) {
     const x = side < 2 ? cx + t * CITY_HALF.x : cx + (side === 2 ? 1 : -1) * (CITY_HALF.x + out), z = side < 2 ? cz + (side === 0 ? 1 : -1) * (CITY_HALF.z + out) : cz + t * CITY_HALF.z;
     const r = { x0: x - 10, x1: x + 10, z0: z - 10, z1: z + 10 };
     if (taken.some((T) => inRect(T, x, z, 30)) || plan.roads.some((rd) => rd.pts.some((p2, i) => i && segDist(rd.pts[i - 1], p2, x, z) < 20))) continue;
-    if (!landOk(r, 10) || plan.hearts.some((h) => Math.hypot(h.x - x, h.z - z) < 120)) continue;
+    if (!(plan.downtown ? townOk(r, 6) : landOk(r, 10)) || plan.hearts.some((h) => Math.hypot(h.x - x, h.z - z) < 120)) continue;   // v2.9.9: a downtown city's outskirts are inside the county
     plan.hearts.push({ x: Math.round(x), z: Math.round(z) });
   }
   // two of the parked cars that waited in the old downtown wait on Main and Second Street instead
@@ -220,6 +224,7 @@ export function planWorld(seed, sites) {
   plan.doorPaths = doorPaths;
   plan.scatter = planScatter(plan, cx, cz, ST, rngFor(seed, 'scatter'));   // v2.7.2: the collapsed-city layer (CityScatter.js)
   plan.paving = { bays: plan.scatter.bays ?? [], lots: plan.scatter.lots ?? [] };   // v2.9.7: kerb bays + parking lots (CityScatter)
+  plan.story = planStory(plan, rngFor(seed, 'story'));   // v3.0.4: set-pieces, painted messages, notes (own rng – the rest of the seed is unchanged)
   return plan;
 }
 
@@ -249,7 +254,11 @@ function infillLots(cx, cz, rects, R, stRect) {
         const r = worldRect(px, z, row.ry, F, 1);
         if (!overlap(r, stRect, 2) && !rects.some((q) => overlap(q, r, 1)) && !out.some((q) => overlap(q.rect, r, 1))) {
           const house = /house/.test(model), enter = out.filter((q) => q.enter).length < 6 && (INFILL_ENTER.has(model) || (house && houses++ % 3 === 0));   // ≤ 6 more interiors to stream
-          out.push({ id: `nc_i${n++}`, model, name: enter ? INFILL_NAMES[model] : undefined, x: px, z, ry: row.ry, enter, tint: Math.floor(R() * 4), rect: r });
+          // v2.9.9: every infill building with an interior template is enterable now – the first 6 stream as before (enter);
+          // the rest (swap) keep their instanced shell and swap the full building in only when you are close
+          const swap = !enter && SWAP_MODELS.has(model), street = row.s < 0 ? 'Main Street' : 'Second Street';
+          const num = 2 * Math.max(1, Math.round((px - (cx - HX)) / 6)) + (row.ry === 0 ? 0 : 1);
+          out.push({ id: `nc_i${n++}`, model, name: enter || swap ? infillName(model, num, street, out.filter((q) => q.model === model).length) : undefined, x: px, z, ry: row.ry, enter, ...(swap ? { swap: true } : {}), tint: Math.floor(R() * 4), rect: r });
         }
         at += w + 2 + R() * 3;
       }
@@ -258,6 +267,15 @@ function infillLots(cx, cz, rects, R, stRect) {
   return out;
 }
 const INFILL_NAMES = { corner_store: 'Harlow Corner Grocer', diner_cafe: 'Night Owl Cafe', hardware_store: 'Westside Tool & Supply', apartment_2story: 'Linden Court Flats', suburban_house: 'A Harlow house', house_2story: 'A Harlow house' };
+/** v2.9.9: models with an interior template (InteriorSystem spec via CityLayout.SPEC_OF) – storefront.glb is a solid,
+ *  boarded shell and stays sealed until it has a hollow version */
+export const SWAP_MODELS = new Set(['corner_store', 'diner_cafe', 'hardware_store', 'apartment_2story', 'suburban_house', 'house_2story']);
+const SHOP_NAMES = { corner_store: ['Harlow Corner Grocer', 'Second Street Market', 'Main Street Foods', 'Pantry Plus'], diner_cafe: ['Night Owl Cafe', 'Blue Plate Diner', 'Harlow Grill'], hardware_store: ['Westside Tool & Supply', 'Harlow Hardware', 'Main Street Hardware'], apartment_2story: ['Linden Court Flats', 'Harlow Terrace', 'Second Street Flats', 'Mercer Court'] };
+/** a unique-ish name per building: houses get a street number, shops a name from their pool (the n-th of that kind) */
+function infillName(model, num, street, n) {
+  if (/house/.test(model)) return `${num} ${street}`;
+  const pool = SHOP_NAMES[model] ?? [INFILL_NAMES[model]]; return pool[n % pool.length];
+}
 
 /**
  * The collapsed-city scatter: a pure, seeded list of { k: kind, x, z, ry, s (scale), t (tilt), v (variant) }.
@@ -351,6 +369,84 @@ function planScatter(plan, cx, cz, ST, R) {
   keep.bays = bays; keep.lots = lots;   // v2.9.7 (array props – the scatter list itself stays the same shape)
   return keep;
 }
+/**
+ * v3.0.4 (Phase C1): the story a Random city tells without words. Appends props to plan.scatter and returns
+ * { pieces: [{ kind, x, z }], paint: [{ text, x, z, ry, w, col }], pins: [lore pins] }.
+ *  - an evacuation checkpoint where the road from home meets the city: sandbags, tents, body bags, a cruiser, one lane
+ *    barricaded (the other stays open), "EVACUATION POINT — CLOSED" painted on the road, a clipboard note;
+ *  - a pile-up on another road in: cars nose to tail across one lane and the shoulder, one burned out, luggage, blood;
+ *  - a last stand at one enterable house: barricades and a tipped sofa beside the porch (the door stays clear), blood,
+ *    a message painted on the street out front, a note nailed to the door;
+ *  - three more messages sprayed on the streets.
+ * Pure and seeded; roads stay drivable (nothing in the open lane), doors stay clear.
+ */
+export function planStory(plan, R) {
+  const out = { pieces: [], paint: [], pins: [] }, sc = plan.scatter, RS = STREET.half + STREET.shoulder, RH = STREET.half;
+  if (!sc || !plan.roads?.length) return out;
+  const put = (k, x, z, o = {}) => sc.push({ k, x: Math.round(x * 100) / 100, z: Math.round(z * 100) / 100, ry: Math.round((o.ry ?? R() * 6.283) * 1000) / 1000, s: o.s ?? 1, t: o.t ?? 0, v: o.v ?? 0, story: true });
+  const bad = (x, z, rad) => (plan.rects ?? []).some((r) => inRect(r, x, z, rad + 0.6)) || (plan.station && inRect(plan.station.rect, x, z, rad + 3)) || (plan.doorPaths ?? []).some(([a, b]) => segDist(a, b, x, z) < 2.6);
+  const at = (road, f) => {   // a point f (0..1) along a road + its direction and left normal
+    const P = road.pts; let L = 0; for (let i = 1; i < P.length; i++) L += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]);
+    let want = f * L; for (let i = 1; i < P.length; i++) { const [ax, az] = P[i - 1], [bx, bz] = P[i], l = Math.hypot(bx - ax, bz - az); if (want <= l || i === P.length - 1) { const t = Math.min(1, want / (l || 1)), ux = (bx - ax) / (l || 1), uz = (bz - az) / (l || 1); return { x: ax + (bx - ax) * t, z: az + (bz - az) * t, ux, uz, nx: -uz, nz: ux, ry: Math.atan2(ux, uz), L }; } want -= l; }
+    return null;
+  };
+  const off = (p, along, side) => ({ x: p.x + p.ux * along + p.nx * side, z: p.z + p.uz * along + p.nz * side });
+  const pin = (k, x, z, title, note) => out.pins.push({ id: `story_${plan.seed}_${k}`, x: Math.round(x), z: Math.round(z), r: 10, title, sector: plan.name ?? 'The city', note });
+  const roadsIn = ['nc_s_southlink', 'nc_link', 'nc_s_west', 'nc_s_east', 'nc_s_south'].map((id) => plan.roads.find((r) => r.id === id)).filter(Boolean);
+
+  // 1. the evacuation checkpoint – where the first road in meets the city
+  const r1 = roadsIn[0];
+  if (r1) {
+    const fromCity = r1.id === 'nc_s_southlink' ? 0.18 : 0.3, p = at(r1, r1.pts[0][1] > r1.pts[r1.pts.length - 1][1] ? fromCity : 1 - fromCity);
+    if (p && p.L > 40) {
+      out.pieces.push({ kind: 'checkpoint', x: p.x, z: p.z });
+      for (const a of [-3.2, 0, 3.2]) { const q = off(p, a, RH * 0.5); put('barricade', q.x, q.z, { ry: p.ry + Math.PI / 2 }); }   // one lane shut, the other open
+      for (const side of [-1, 1]) for (let a = -7; a <= 7; a += 2.5) { const q = off(p, a, side * (RS + 1.3)); if (!bad(q.x, q.z, 0.6)) put('sandbag', q.x, q.z, { ry: p.ry }); }
+      for (const [a, sd] of [[-4, -(RS + 9)], [4, -(RS + 9)]]) { const q = off(p, a, sd); if (!bad(q.x, q.z, 2)) put('tent', q.x, q.z, { ry: p.ry + Math.PI / 4 }); }
+      for (let i = 0; i < 4; i++) { const q = off(p, -6 + i * 1.3, RS + 5); if (!bad(q.x, q.z, 0.6)) put('bodybag', q.x, q.z, { ry: p.ry + Math.PI / 2 + (R() - 0.5) * 0.2 }); }
+      { const q = off(p, 9, RS + 3.2); if (!bad(q.x, q.z, 2.2)) put('car', q.x, q.z, { ry: p.ry + 0.1, v: 5 }); }   // the cruiser
+      for (let i = 0; i < 3; i++) { const q = off(p, -2 + i * 1.1, -(RS + 4.5)); if (!bad(q.x, q.z, 0.5)) put(i === 2 ? 'barrel' : 'crate', q.x, q.z); }
+      { const q = off(p, -9, -RH * 0.5); out.paint.push({ text: 'EVACUATION POINT — CLOSED', x: q.x, z: q.z, ry: p.ry, w: 6.5, col: '#e8e2d0' }); }
+      { const q = off(p, 0, -(RS + 6)); pin('evac', q.x, q.z, 'Evacuation checkpoint', 'Clipboard on a folding table: "Day 3. No more buses. Told the line to wait for the next one. They waited." The last forty names have no tick beside them.'); }
+    }
+  }
+  // 2. the pile-up – on the next road in (or further along the first)
+  const r2 = roadsIn[1] ?? r1;
+  if (r2) {
+    const p = at(r2, r2 === r1 ? 0.65 : 0.55);
+    if (p && p.L > 60) {
+      out.pieces.push({ kind: 'pileup', x: p.x, z: p.z });
+      for (let i = 0; i < 5; i++) { const q = off(p, -10 + i * 4.6 + (R() - 0.5) * 1.2, RH * 0.55 + R() * 2.2); put('car', q.x, q.z, { ry: p.ry + (R() - 0.5) * 1.6, v: Math.floor(R() * 5) + (i === 2 ? 100 : 0) }); }
+      for (let i = 0; i < 3; i++) { const q = off(p, -8 + R() * 16, RS + 1 + R() * 2); put('luggage', q.x, q.z); }
+      for (let i = 0; i < 3; i++) { const q = off(p, -6 + R() * 12, RH * 0.3 + R() * 1.5); put('blood', q.x, q.z, { s: 0.8 + R() * 0.6 }); }
+      pin('pileup', p.x + p.nx * (RS + 2), p.z + p.nz * (RS + 2), 'The pile-up', 'Every car is pointed out of the city. Keys still in most of them. One windshield has a child\'s drawing taped inside: a house, a sun, four stick people.');
+    }
+  }
+  // 3. the last stand – an enterable house near the middle
+  const houses = (plan.infill ?? []).filter((l) => (l.enter || l.swap) && /house/.test(l.model)).sort((a, b) => Math.hypot(a.x - plan.city.x, a.z - plan.city.z) - Math.hypot(b.x - plan.city.x, b.z - plan.city.z));
+  const H = houses[Math.floor(R() * Math.min(3, houses.length))];
+  const door = H && (plan.doorPaths ?? []).map(([a, b]) => ({ a, b, d: Math.hypot(a[0] - H.x, a[1] - H.z) })).sort((u, v) => u.d - v.d)[0];
+  if (door && door.d < 14) {
+    const [ax, az] = door.a, dx = door.b[0] - ax, dz = door.b[1] - az, l = Math.hypot(dx, dz) || 1, ux = dx / l, uz = dz / l, nx = -uz, nz = ux;
+    out.pieces.push({ kind: 'laststand', x: ax, z: az, id: H.id });
+    for (const sd of [-1, 1]) put('barricade', ax + ux * 1.6 + nx * sd * 3.2, az + uz * 1.6 + nz * sd * 3.2, { ry: Math.atan2(ux, uz) + Math.PI / 2 });
+    put('sofa', ax + ux * 2.2 + nx * 4.8, az + uz * 2.2 + nz * 4.8, { ry: Math.atan2(ux, uz) + 0.4 });
+    for (let i = 0; i < 2; i++) put('crate', ax + ux * 1.2 - nx * (4.2 + i * 0.9), az + uz * 1.2 - nz * (4.2 + i * 0.9));
+    for (let i = 0; i < 3; i++) put('blood', ax + ux * (2 + R() * 3) + nx * (R() - 0.5) * 5, az + uz * (2 + R() * 3) + nz * (R() - 0.5) * 5, { s: 0.6 + R() * 0.6 });
+    // the message on the street in front (the street is past the walkway)
+    const sx = ax + ux * (l - 1.5), sz = az + uz * (l - 1.5);
+    out.paint.push({ text: '3 OF US INSIDE — STILL HERE', x: sx, z: sz, ry: Math.atan2(nx, nz), w: 6, col: '#d24a3a' });
+    pin('laststand', ax + ux * 0.8, az + uz * 0.8, `Note on the door of ${H.name ?? 'a house'}`, 'Nailed to the door: "Day 6. Out of shells. Marla\'s fever broke this morning. If you\'re reading this we\'re still in here. Knock twice." The ink has run in the rain.');
+  }
+  // 4. three more messages on the streets
+  const streets = plan.roads.filter((r) => r.city), words = [['WE WENT NORTH', '#e8e2d0'], ['DON\'T TRUST THE RADIO', '#e8e2d0'], ['HOSPITAL OVERRUN — STAY AWAY', '#d24a3a'], ['NO MORE ROOM', '#e8e2d0'], ['GOD ISN\'T HERE', '#d24a3a']];
+  for (let i = 0; i < 3 && streets.length; i++) {
+    const r = streets[Math.floor(R() * streets.length)], p = at(r, 0.2 + R() * 0.6), [text, col] = words.splice(Math.floor(R() * words.length), 1)[0];
+    if (p && !out.paint.some((q) => Math.hypot(q.x - p.x, q.z - p.z) < 25)) out.paint.push({ text, x: p.x, z: p.z, ry: p.ry, w: 5.5, col });
+  }
+  return out;
+}
+
 const TIPS = new Set(['barrel', 'crate', 'cart', 'chair', 'trash', 'luggage']);   // v2.9.7: what may lie on its side
 function segDist(a, b, x, z) { const dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (z - a[1]) * dz) / L2)); return Math.hypot(x - a[0] - dx * t, z - a[1] - dz * t); }
 
@@ -358,6 +454,80 @@ function segDist(a, b, x, z) { const dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx
 function plantDoorX() { return 0; }   // the plant's forecourt opens at its front centre (Dead Harvest rect z1 = the forecourt edge)
 
 /** station centre for a city at (cx, cz): its gate faces the city across the GAP, on the street line */
+/** v2.9.9: county roads a Random world keeps (initWorld removes the old downtown's city / lot / cul-de-sac streets) */
+const KEPT = (r) => !r.gen && !(r.city || r.lots || r.bulb);
+/** spots the downtown city must leave alone: the Route 9 Garage (the starter job) and the safehouse yard */
+const DOWNTOWN_KEEP = [{ x: 16, z: -72, r: 36 }, { x: -33, z: -378, r: 70 }];
+/** is R (a world rect) free for the downtown city / its station? Old-downtown buildings, pins and streets don't count –
+ *  they are cleared – but the kept county roads, the rivers, outer places and the keep spots do. Inside the county is fine. */
+/** county stubs that only fed the old downtown streets – the downtown city may sit over their inner ends (they are
+ *  trimmed to run into its streets: trimStubs) */
+const DOWNTOWN_STUBS = new Set(['south', 'east', 'west']);
+function townOk(R, m, stubsOk = false) {
+  const W = CITY.WORLD_BOUNDS;
+  if (R.x0 < W.x0 + 60 || R.x1 > W.x1 - 60 || R.z0 < W.z0 + 60 || R.z1 > W.z1 - 60) return false;
+  for (const k of DOWNTOWN_KEEP) if (inRect(R, k.x, k.z, k.r)) return false;
+  for (const P of CITY.POIS) if (!CITY.inOldDowntown(P.x, P.z, 4) && inRect(R, P.x, P.z, m + 30)) return false;
+  for (const L of CITY.OUTER_LANDMARKS) if (!(L.dist && L.dist !== 'nc') && !CITY.inOldDowntown(L.x, L.z, 4) && inRect(R, L.x, L.z, m + 24)) return false;
+  for (const c of CAMPS) if (inRect(R, c.x, c.z, m + CAMP_R + 40)) return false;
+  for (const r of CITY.ROADS) { if (!KEPT(r) || !r.samples || (stubsOk && DOWNTOWN_STUBS.has(r.id))) continue; const w = r.half + r.shoulder + m; for (const [x, z] of r.samples) if (inRect(R, x, z, w)) return false; }
+  for (let x = R.x0 - m; x <= R.x1 + m; x += 24) for (let z = R.z0 - m; z <= R.z1 + m; z += 24) {
+    if (Math.abs(z - CITY.ashZ(x)) < CITY.ASH_RIVER.half + 70 || z < CITY.ashZ(x)) return false;
+    if (Math.abs(x - CITY.riverX(z)) < CITY.RIVER.half + 40) return false;
+    if (CITY.inMillbrook(x, z, 30) || CITY.inOakridge(x, z, 30) || CITY.inTown(x, z, 30)) return false;
+  }
+  return true;
+}
+/** v2.9.9: the downtown site – every city centre on a 12 m grid over the old downtown whose rect is mostly old downtown
+ *  (≥ 60 %) and free (townOk), with a station side that fits too; the seed picks among the best-covering ones */
+function downtownSite(R, plant, pdoor, SIDES) {
+  const all = [...CITY.ZONES, ...CITY.CITY_DISTRICTS];
+  const B = { x0: Math.min(...all.map((z) => z.x0)), x1: Math.max(...all.map((z) => z.x1)), z0: Math.min(...all.map((z) => z.z0)), z1: Math.max(...all.map((z) => z.z1)) };
+  const cover = (r) => { let n = 0, k = 0; for (let x = r.x0 + 12; x < r.x1; x += 24) for (let z = r.z0 + 12; z < r.z1; z += 24) { n++; if (CITY.inOldDowntown(x, z)) k++; } return k / n; };
+  const cands = [];
+  for (let cx = B.x0; cx <= B.x1; cx += 12) for (let cz = B.z0; cz <= B.z1; cz += 12) {
+    const cityR = { x0: cx - CITY_HALF.x, x1: cx + CITY_HALF.x, z0: cz - CITY_HALF.z, z1: cz + CITY_HALF.z }, c = cover(cityR);
+    if (c < 0.6 || !townOk(cityR, 10, true)) continue;
+    for (const side of 'NWES') for (const streetZ of [-ROW_Z, ROW_Z]) {
+      if ((side === 'N' || side === 'S') && streetZ === ROW_Z) continue;   // streetZ only matters for an east / west station
+      const S = stationAt(cx, cz, side, streetZ, plant, pdoor, SIDES);
+      if (townOk(S.rect, 8)) cands.push({ cx, cz, side, streetZ, S, cityR, c });
+    }
+  }
+  if (!cands.length) return null;
+  const best = Math.max(...cands.map((q) => q.c)), pool = cands.filter((q) => q.c >= best - 0.06);
+  return pool[Math.floor(R() * pool.length) % pool.length];
+}
+
+/** v2.9.9: each downtown stub the city now covers keeps only its outer run, joined to the nearest point of the new
+ *  streets – it becomes another way into the city (a generated road `nc_s_<id>`; initWorld removes the original) */
+function trimStubs(plan, cityR, mk) {
+  const out = [], g = { x0: cityR.x0 - 6, x1: cityR.x1 + 6, z0: cityR.z0 - 6, z1: cityR.z1 + 6 };
+  const streets = plan.roads.filter((r) => r.city);
+  for (const r of CITY.ROADS) {
+    if (!DOWNTOWN_STUBS.has(r.id) || !r.samples?.some(([x, z]) => inRect(g, x, z))) continue;
+    const S = r.samples, ins = S.map(([x, z]) => inRect(g, x, z));
+    let a = 0, b = S.length - 1;   // the outer run: from the last inside sample to the far end (stubs run downtown → out)
+    const lastIn = ins.lastIndexOf(true), firstIn = ins.indexOf(true);
+    if (lastIn < S.length - 1 && (firstIn > 0 ? S.length - 1 - lastIn >= firstIn : true)) a = lastIn + 1; else b = firstIn - 1;
+    if (b - a < 4) { out.push({ id: r.id, gone: true }); continue; }
+    const run = S.slice(a, b + 1), end = a > 0 ? run[0] : run[run.length - 1];
+    let best = null; for (const q of streets) for (let i = 1; i < q.pts.length; i++) { const [ax, az] = q.pts[i - 1], [bx, bz] = q.pts[i], dx = bx - ax, dz = bz - az, L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((end[0] - ax) * dx + (end[1] - az) * dz) / L2)), px = ax + dx * t, pz = az + dz * t, d = Math.hypot(px - end[0], pz - end[1]); if (!best || d < best.d) best = { d, p: [px, pz] }; }
+    const pts = (a > 0 ? [best.p, ...run] : [...run, best.p]).filter((p, i, A) => i % 3 === 0 || i === A.length - 1);   // every 3rd sample (they are 2 m apart)
+    plan.roads.push(mk(`s_${r.id}`, r.name, pts, { stub: r.id }));
+    out.push({ id: r.id, gone: false });
+  }
+  // the south stub (from the safehouse's highway) stopped at the old downtown's edge: carry it on to the nearer city
+  // corner on Main Street, down the outside of the plot grid – the road from home now leads straight into the city
+  const so = CITY.ROADS.find((r) => r.id === 'south' && !out.some((q) => q.id === 'south'));
+  if (so) {
+    const end = so.pts[0], cz = (cityR.z0 + cityR.z1) / 2, HX = CITY_HALF.x - 11, cx = (cityR.x0 + cityR.x1) / 2;
+    const corner = [[cx - HX, cz - ROW_Z], [cx + HX, cz - ROW_Z]].sort((p1, p2) => Math.hypot(p1[0] - end[0], p1[1] - end[1]) - Math.hypot(p2[0] - end[0], p2[1] - end[1]))[0];
+    if (end[1] < cityR.z0) plan.roads.push(mk('s_southlink', `${CITY_NAME} South Road`, [corner, [corner[0], cityR.z0 - 8], [end[0], end[1]]]));
+  }
+  return out;
+}
+
 function stationAt(cx, cz, side, streetZ, plant, doorX, SIDES) {
   const { ry, dir } = SIDES[side], r = plant.rect;
   const gateW = side === 'E' || side === 'W' ? [cx + dir[0] * (CITY_HALF.x + GAP), cz + streetZ] : [cx, cz + dir[1] * (CITY_HALF.z + GAP)];
@@ -366,11 +536,11 @@ function stationAt(cx, cz, side, streetZ, plant, doorX, SIDES) {
   return { x, z, ry, gate: gateW, rect: worldRect(x, z, ry, r) };
 }
 
-/** nearest point on an existing (non-generated) road */
-function nearestRoadPoint(x, z) {
+/** nearest point on an existing (non-generated) road · kept = only the county roads a Random world keeps (gen 3) */
+function nearestRoadPoint(x, z, kept = false) {
   let best = null;
   for (const r of CITY.ROADS) {
-    if (r.gen || !r.samples) continue;
+    if (r.gen || !r.samples || (kept && !KEPT(r))) continue;
     for (let i = 0; i < r.samples.length; i += 4) { const [sx, sz] = r.samples[i], d = (sx - x) ** 2 + (sz - z) ** 2; if (!best || d < best.d) best = { d, x: sx, z: sz, road: r }; }
   }
   return best;
@@ -419,13 +589,17 @@ export function initWorld(sites) {
   // v2.7: only the new city remains – the old downtown's streets, district lots (their streamed enterables and filler
   // blocks), lore pins and parked cars go; its hand-placed buildings, props and street meshes are taken out after boot
   // (main.js clearOldDowntown). The county towns, the rail yard, the strip, the safehouse and the Route 9 Garage stay.
-  plan.removed = { roads: CITY.removeRoads((r) => !r.gen && (r.city || r.lots || r.bulb)) };
+  plan.removed = { roads: CITY.removeRoads((r) => !r.gen && (r.city || r.lots || r.bulb || plan.stubs?.some((q) => q.id === r.id))) };   // v2.9.9: + the trimmed stubs
   const lots = CITY.districtLots(); for (let i = lots.length - 1; i >= 0; i--) if (lots[i].dist !== 'nc') lots.splice(i, 1);
   const L = CITY.OUTER_LANDMARKS; for (let i = L.length - 1; i >= 0; i--) if (L[i].dist && L[i].dist !== 'nc') L.splice(i, 1);
   for (let i = LORE_PINS.length - 1; i >= 0; i--) if (CITY.inOldDowntown(LORE_PINS[i].x, LORE_PINS[i].z, 4)) LORE_PINS.splice(i, 1);
+  for (const p of plan.story?.pins ?? []) LORE_PINS.push(p);   // v3.0.4: the city's notes (checkpoint, pile-up, last stand)
   Object.assign(CITY.STYLIZED_SPOTS, plan.parking);
   CITY.addRoads(plan.roads);
   CITY.addCityLots(plan.lots);
+  // v2.9.9: a downtown city levels its ground like the old districts did – a flat zone over the city and the station
+  // (main.js then skips the wide round pad an outlying city needs, which would sink Oakridge's shelf)
+  if (plan.downtown) for (const [id, r] of [['nc_city', plan.city.rect], ['nc_station', plan.station.rect]]) CITY.FLAT_ZONES.push({ id, name: id === 'nc_city' ? plan.city.name : 'Riverside Power Station', x0: r.x0 - 4, x1: r.x1 + 4, z0: r.z0 - 4, z1: r.z1 + 4, blend: 24, gen: true });
   WORLD = plan;
   return WORLD;
 }

@@ -71,6 +71,7 @@ export class SettingsMenu {
     if (w) w.baseSens = mouse; else c.sensitivity = mouse;
     if (this.mobile) this.mobile.sens = BASE_TOUCH * s.sensitivity;
     c.invertY = !!s.invertY;
+    c.motionFx = s.motion !== false;   // v3.0.7
     document.body.classList.toggle('debug-hud', debugHudOn(s));   // v2.5: gates the DEV cheat strip
     if (w) w.baseFov = s.fov; c.baseFov = s.fov;
     if ('sprintFov' in c) c.sprintFov = s.fov + 8;
@@ -107,6 +108,7 @@ export class SettingsMenu {
       <h4>Controls</h4>
       ${slider('sensitivity', this.touch ? 'Touch look speed' : 'Mouse sensitivity', 0.3, 2.5, 0.05, (v) => `${Number(v).toFixed(2)}×`)}
       <div class="tog ${s.invertY ? 'on' : ''}" data-tog="invertY"><span>Invert Y-axis</span><div class="sw"></div></div>
+      <div class="tog ${s.motion !== false ? 'on' : ''}" data-tog="motion"><span>Camera lean &amp; flinch</span><div class="sw"></div></div>
       <h4>Display</h4>
       ${slider('fov', 'Field of view', 60, 90, 1, (v) => `${v}°`)}
       ${slider('renderDistance', 'Render distance', RENDER_MIN, RENDER_MAX, 10, (v) => `${v}m`)}
@@ -129,7 +131,8 @@ export class SettingsMenu {
       if (k === 'sfx' || k === 'master') this.audio?.click?.();
     }));
     this.el.querySelectorAll('[data-tog]').forEach((t) => t.addEventListener('click', async () => {
-      if (t.dataset.tog === 'invertY') { this.s = saveSettings({ invertY: !this.s.invertY }); this.apply(); t.classList.toggle('on', this.s.invertY); }
+      if (t.dataset.tog === 'motion') { this.s = saveSettings({ motion: this.s.motion === false }); this.apply(); t.classList.toggle('on', this.s.motion !== false); }   // v3.0.7
+      else if (t.dataset.tog === 'invertY') { this.s = saveSettings({ invertY: !this.s.invertY }); this.apply(); t.classList.toggle('on', this.s.invertY); }
       else if (t.dataset.tog === 'debugHud') { this.s = saveSettings({ debugHud: !this.s.debugHud }); this.apply(); t.classList.toggle('on', this.s.debugHud); }
       else {
         try { if (document.fullscreenElement) await document.exitFullscreen(); else await document.documentElement.requestFullscreen({ navigationUI: 'hide' }); } catch { /* not allowed */ }

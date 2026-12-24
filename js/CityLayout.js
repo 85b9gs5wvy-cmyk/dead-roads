@@ -514,6 +514,7 @@ export function surfaceAt(x, z) {
 
 /** extra height above the base terrain for the walkable surface */
 export function surfaceLift(x, z) {
+  if (FLAT_ZONES.length > 0 && FLAT_ZONES[FLAT_ZONES.length - 1].gen && FLAT_ZONES.some((Z) => Z.gen && inZone(Z, x, z))) return 0;   // v2.9.9: the new city on the old downtown – no old kerbs under it
   const s = surfaceAt(x, z);
   return s === 'sidewalk' ? CURB : s === 'street' || s === 'alley' ? ROAD_LIFT : 0;
 }
@@ -982,9 +983,19 @@ export function removeRoads(pred) {
 export function inOldDowntown(x, z, m = 0) { return ZONES.some((Z) => inZone(Z, x, z, m)) || CITY_DISTRICTS.some((D) => inZone(D, x, z, m)); }
 /** v2.7: WorldGen's city lots – enterable Dead Roads buildings stream like the district ones (an OUTER_LANDMARKS entry
  *  with their interior spec), filler towers join districtLots() so Districts.js instances them with a solid box. */
+/** v2.9.9: a swap-in building's full model + interior load within this many metres (LandmarkLoader: + its 15 m slack) */
+export const SWAP_NEAR = 60;
 export function addCityLots(list) {
   const lots = districtLots();
   for (const L of list) {
+    if (L.swap && SPEC_OF[L.model]) {   // v2.9.9: enterable, but its shell stays an instanced district lot until you come close
+      OUTER_LANDMARKS.push({ id: L.id, model: L.model, name: L.name, dist: 'nc', spec: SPEC_OF[L.model], swap: true, near: SWAP_NEAR, keep: true, x: L.x, z: L.z, ry: L.ry,
+        body: BODY_OF[L.model] ?? [{ x0: FOOT[L.model].x0 + 0.3, x1: FOOT[L.model].x1 - 0.3, z0: FOOT[L.model].z0 + 0.3, z1: Math.min(0, FOOT[L.model].z1), h: FOOT[L.model].h }] });
+      const c = lotCorners(L), F = FOOT[L.model];
+      lots.push({ model: L.model, x: L.x, z: L.z, ry: L.ry, dist: 'nc', enter: false, swapId: L.id, tint: L.tint ?? 0, id: L.id,
+        cx: (c[0][0] + c[2][0]) / 2, cz: (c[0][1] + c[2][1]) / 2, rad: Math.hypot(F.x1 - F.x0, F.z1 - F.z0) / 2, corners: c });
+      continue;
+    }
     if (L.enter) {
       OUTER_LANDMARKS.push({ id: L.id, model: L.model, name: L.name, dist: 'nc', spec: SPEC_OF[L.model], keep: KEEP_MODELS.has(L.model) || undefined, x: L.x, z: L.z, ry: L.ry,
         body: BODY_OF[L.model] ?? [{ x0: FOOT[L.model].x0 + 0.3, x1: FOOT[L.model].x1 - 0.3, z0: FOOT[L.model].z0 + 0.3, z1: Math.min(0, FOOT[L.model].z1), h: FOOT[L.model].h }] });

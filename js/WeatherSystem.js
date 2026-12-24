@@ -8,13 +8,21 @@
 import * as THREE from 'three';
 
 const PRESETS = {
-  clear:    { cloud: 0.0, rain: 0.0, storm: 0.0 },
-  overcast: { cloud: 0.55, rain: 0.0, storm: 0.0 },
-  rain:     { cloud: 0.75, rain: 0.7, storm: 0.0 },
-  storm:    { cloud: 0.95, rain: 1.0, storm: 1.0 },
+  clear:    { cloud: 0.0, rain: 0.0, storm: 0.0, fog: 0 },
+  overcast: { cloud: 0.55, rain: 0.0, storm: 0.0, fog: 0 },
+  rain:     { cloud: 0.75, rain: 0.7, storm: 0.0, fog: 0 },
+  storm:    { cloud: 0.95, rain: 1.0, storm: 1.0, fog: 0 },
+  fog:      { cloud: 0.45, rain: 0.0, storm: 0.0, fog: 1 },   // v3.0.3: thick ground fog – they are on you before you see them
 };
-const NEXT = { clear: ['overcast'], overcast: ['clear', 'rain', 'rain'], rain: ['overcast', 'storm'], storm: ['rain', 'overcast'] };
-export const WEATHER_LABEL = { clear: 'Clear', overcast: 'Overcast', rain: 'Rain', storm: 'Storm' };
+const NEXT = { clear: ['overcast', 'fog'], overcast: ['clear', 'rain', 'rain', 'fog'], rain: ['overcast', 'storm'], storm: ['rain', 'overcast'], fog: ['clear', 'overcast'] };
+export const WEATHER_LABEL = { clear: 'Clear', overcast: 'Overcast', rain: 'Rain', storm: 'Storm', fog: 'Fog' };
+/** v3.0.3: how far zombies see in this weather (rain and fog cut it) and how far sounds carry (rain masks a little,
+ *  a thunderclap masks a lot for 3 s) – pure, so it can be tuned and tested */
+export function weatherSense(cur, maskT = 0) {
+  const sight = 1 - 0.25 * (cur.rain ?? 0) - 0.45 * (cur.fog ?? 0);
+  const noise = (1 - 0.2 * (cur.rain ?? 0)) * (maskT > 0 ? 0.5 : 1);
+  return { sight: Math.max(0.35, sight), noise };
+}
 
 function rainMesh(count) {
   const BX = 22, BY = 14;
@@ -114,7 +122,7 @@ export class WeatherSystem extends EventTarget {
     // auto cycle
     if (this.auto) { this.timer -= dt; if (this.timer <= 0) { const opts = NEXT[this.state]; this.set(opts[(Math.random() * opts.length) | 0]); } }
     const target = PRESETS[this.state], k = Math.min(1, dt * this.blendRate * 3);
-    for (const key of ['cloud', 'rain', 'storm']) this.cur[key] += (target[key] - this.cur[key]) * k;
+    for (const key of ['cloud', 'rain', 'storm', 'fog']) this.cur[key] = (this.cur[key] ?? 0) + ((target[key] ?? 0) - (this.cur[key] ?? 0)) * k;   // v3.0.3: + fog
 
     // rain streaks
     const u = this.rain.material.uniforms, day = this.dayNight.daylight;
@@ -123,7 +131,8 @@ export class WeatherSystem extends EventTarget {
     u.uSpeed.value = 14 + 6 * this.cur.storm;
     this.rain.visible = this.cur.rain > 0.02;
     this.audio?.setRain(this.cur.rain);
-    this.game.noiseMul = 1 - 0.2 * this.cur.rain;
+    this.maskT = Math.max(0, (this.maskT ?? 0) - dt);
+    const ws = weatherSense(this.cur, this.maskT); this.game.noiseMul = ws.noise; this.sightMul = ws.sight;   // v3.0.3: thunder masks you, rain / fog blind them
 
     // wet surfaces
     const wet = Math.min(1, this.cur.rain * 1.2);
@@ -146,6 +155,7 @@ export class WeatherSystem extends EventTarget {
 
   /** Lightning strike: 2-4 flickering pulses, thunder after a distance-based delay. */
   strike() {
+    this.maskT = 3;   // v3.0.3: the thunder that follows covers your noise for a moment
     const n = 2 + ((Math.random() * 3) | 0);
     let at = 0;
     for (let i = 0; i < n; i++) { this._pulses.push({ t: at, len: 0.07 + Math.random() * 0.12, amp: i === 0 ? 1 : 0.4 + Math.random() * 0.6 }); at += 0.05 + Math.random() * 0.12; }
@@ -163,7 +173,7 @@ export class WeatherSystem extends EventTarget {
     dn.sun.intensity *= 1 - 0.7 * c;
     dn.hemi.intensity = dn.hemi.intensity * (1 - 0.3 * c) + f * 3.2;
     const fog = dn.scene.fog;
-    fog.density *= 1 + 0.9 * r + 0.25 * c;
+    fog.density *= (1 + 0.9 * r + 0.25 * c) * (1 + 1.6 * (this.cur.fog ?? 0));   // v3.0.3: + thick fog
     fog.color.lerp(this._grey.clone().multiplyScalar(0.15 + 0.85 * dn.daylight), 0.35 * c);
     if (f > 0) fog.color.lerp(this._flashCol, Math.min(0.75, f * 0.6));
     const u = dn.sky.material.uniforms;

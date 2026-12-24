@@ -58,6 +58,10 @@ function builders() {
     deadtree: parts([[m.dead, C(0.1, 0.17, 3.8), 0, 1.9, 0], [m.dead, C(0.04, 0.07, 1.6), 0.45, 3.2, 0, 0, 0, -0.9], [m.dead, C(0.04, 0.06, 1.3), -0.4, 2.8, 0.2, 0.3, 0, 0.8], [m.dead, C(0.03, 0.05, 1.1), 0, 3.6, -0.4, -0.8, 0, 0]]),
     fallen: parts([[m.bark, C(0.18, 0.26, 7), 0, 0.26, 0, 0, 0, Math.PI / 2], [m.leaf, I(1.3), 3.9, 0.9, 0], [m.dead, C(0.05, 0.08, 1.2), -2, 0.6, 0.4, 0.7, 0, 0]]),
     bush: parts([[m.leaf2, I(0.8), 0, 0.45, 0], [m.leaf, I(0.55), 0.45, 0.4, 0.2]]),
+    // v3.0.4 story set-pieces: an army tent, a sandbag run, a body bag
+    tent: parts([[m.tent ??= new THREE.MeshStandardMaterial({ color: 0x4f5a3a, roughness: 0.95 }), new THREE.ConeGeometry(2.4, 2.3, 4), 0, 1.15, 0], [m.tent, B(3.3, 0.06, 3.3), 0, 0.03, 0]]),
+    sandbag: parts([[m.sand ??= new THREE.MeshStandardMaterial({ color: 0x8c7a56, roughness: 1 }), B(2.3, 0.38, 0.62), 0, 0.19, 0], [m.sand, B(2.1, 0.36, 0.58), 0.08, 0.56, 0], [m.sand, B(1.8, 0.32, 0.54), -0.05, 0.9, 0]]),
+    bodybag: parts([[m.bag ??= new THREE.MeshStandardMaterial({ color: 0x1d2024, roughness: 0.55 }), C(0.26, 0.24, 1.85, 8), 0, 0.2, 0, 0, 0, Math.PI / 2], [m.bag, I(0.24), 0.95, 0.22, 0]]),
     grass: parts([[m.grass, quad(1.3, 0.75), 0, 0.37, 0], [m.grass, quad(1.3, 0.75), 0, 0.37, 0, 0, Math.PI / 2, 0]]),
     weed: parts([[m.weed, quad(0.7, 0.5), 0, 0.25, 0], [m.weed, quad(0.7, 0.5), 0, 0.25, 0, 0, Math.PI / 2, 0]]),
     rubble: parts([[m.stone, B(0.7, 0.35, 0.5), 0, 0.17, 0, 0, 0.4, 0.1], [m.stone, B(0.45, 0.3, 0.4), 0.5, 0.15, 0.3], [m.stone, B(0.35, 0.25, 0.3), -0.4, 0.12, -0.2, 0.2, 0.9, 0]]),
@@ -119,6 +123,7 @@ export class CityScatter {
       if (k === 'tree' || k === 'fallen') for (const o of list) if (o.s >= 1 || k === 'fallen') addCol(o.x, this.heightAt(o.x, o.z), o.z, k === 'fallen' ? 7 * o.s : 0.4, k === 'fallen' ? 0.5 : 3, 0.4, o.ry);
     }
     this.#paving();   // v2.9.7
+    this.#paint();    // v3.0.4
     this.scene.add(this.group); cols.updateMatrixWorld(true);
     this.controller?.addColliders?.(cols, 'cityscatter'); this.cols = cols;
     return this;
@@ -155,6 +160,34 @@ export class CityScatter {
       packInstances(im); this.group.add(im); this.meshes.push(im);
     }
     this.counts[kind] = (this.counts[kind] ?? 0) + list.length;
+  }
+
+  /** v3.0.4: messages sprayed on the streets (plan.story.paint) – every message is one row of a shared canvas texture,
+   *  every quad lies flat on the road reading along it – ONE mesh, one draw call, whatever the count */
+  #paint() {
+    const list = this.plan.story?.paint ?? []; if (!list.length || typeof document === 'undefined') return;
+    const rowH = 96, W = 1024, cv = document.createElement('canvas'); cv.width = W; cv.height = rowH * list.length;
+    const g = cv.getContext?.('2d'); if (!g) return;
+    g.clearRect(0, 0, W, cv.height); g.textAlign = 'center'; g.textBaseline = 'middle';
+    list.forEach((m, i) => {
+      g.font = `900 ${Math.min(78, Math.floor(1700 / Math.max(8, m.text.length)))}px Impact, "Arial Black", sans-serif`;
+      g.fillStyle = m.col ?? '#e8e2d0'; g.globalAlpha = 0.9; g.fillText(m.text, W / 2, i * rowH + rowH / 2);
+      g.globalAlpha = 0.35; for (let k = 0; k < 40; k++) g.fillRect(W / 2 + (Math.random() - 0.5) * 900, i * rowH + rowH / 2 + 26 + Math.random() * 14, 2, 4 + Math.random() * 14);   // drips
+    });
+    g.globalAlpha = 1;
+    const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
+    const pos = [], uv = [], n = list.length;
+    list.forEach((m, i) => {
+      const w = m.w ?? 6, h = w * rowH / W * 1.6, c = Math.cos(m.ry), sn = Math.sin(m.ry);
+      // reading along the road: the text's x axis is the road direction (ry), its y axis points across it
+      const corner = (u, v) => { const x = m.x + sn * u + c * v, z = m.z + c * u - sn * v; return [x, this.heightAt(x, z) + 0.07, z]; };
+      const P = [corner(-w / 2, -h / 2), corner(w / 2, -h / 2), corner(w / 2, h / 2), corner(-w / 2, h / 2)];
+      const v0 = 1 - (i + 1) / n, v1 = 1 - i / n, T = [[0, v0], [1, v0], [1, v1], [0, v1]];
+      for (const k of [0, 1, 2, 0, 2, 3]) { pos.push(...P[k]); uv.push(...T[k]); }
+    });
+    const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); geo.computeVertexNormals?.();
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: tex, transparent: true, depthWrite: false, roughness: 0.9, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3, side: THREE.DoubleSide }));
+    mesh.name = 'StreetPaint_NoCol'; mesh.renderOrder = 2; mesh.receiveShadow = true; this.group.add(mesh); this.paint = mesh; this.counts.paint = n;
   }
 
   /** v2.9.7: sidewalks along both sides of every city street, a walkway from each building's door to its sidewalk, the
