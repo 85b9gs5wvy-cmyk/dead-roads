@@ -1555,7 +1555,9 @@ async function boot() {
   }
   // ---- v2.1 Stage B: furniture + basement / utility props, power, cellars --------------------------------------------
   utility = new UtilitySystem({ camera, controller, game, hud, audio, zombies, scavenge, quests });
-  furnishing = new Furnishing({ loader: models, controller, scavenge, utility });
+  furnishing = new Furnishing({ loader: models, controller, scavenge, utility, interior });   // v3.0.7b: interior → props snap to the real floor
+  interior.debugDoors = /[?&#]debug\b/.test(location.search + location.hash);   // v3.0.7b: [door] lines in the console
+  window.drDoors = () => { const a = interior.auditDoors(); console.table(a.map((d) => ({ ...d, issues: d.issues.join('; ') || 'ok' }))); return a; };   // v3.0.7b: door self-check
   utility.onForced = (pos) => risk?.addHeat(12, pos);   // v2.9.5: a smashed padlock heats the area
   // v2.9.9: every enterable Harlow building (Random worlds) is on its own breaker: a knife switch on its back wall, left
   // corner (clear of the stairs, which sit on the right in the two-storey templates). UtilitySystem registers it, GridSystem

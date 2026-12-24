@@ -49,7 +49,7 @@ const QUALITY_INFO = {
 };
 
 // v2.7.3: the version on the title screen (bump with the ?v= cache key in index.html)
-export const GAME_VERSION = 'v3.0.7';
+export const GAME_VERSION = 'v3.0.8';
 
 const CSS = `
 #mainmenu .ver { margin: -6px 0 14px; font: 600 11px "Segoe UI", system-ui, sans-serif; letter-spacing: .3em; color: rgba(233,225,210,.45); }

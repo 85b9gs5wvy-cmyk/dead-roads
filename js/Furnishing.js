@@ -43,12 +43,20 @@ export class Furnishing {
       const holder = new THREE.Group(); holder.name = `Furn_${r.m}_NoCol`;
       const m = inst.scene; m.scale.setScalar(r.s); if (r.up) m.rotation.x = Math.PI / 2;
       m.updateMatrixWorld(true); const bb = new THREE.Box3().setFromObject(m); m.position.y -= bb.min.y;   // sits on its base
-      holder.add(m); holder.position.set(r.x, r.y, r.z); holder.rotation.y = r.ry;
+      // v3.0.7b: a floor-standing piece stands on the building's REAL floor (its measured Col_floor slab), inside the room and
+      // clear of walls – the solver's heights were for one model and drift on others (floating bathtubs, chairs, crates)
+      let px = r.x, py = r.y, pz = r.z;
+      if (this.interior && r.col && (STANDS.test(r.m) && !/^upper_/.test(r.m)) && (!r.use || r.use === 'generator')) {
+        const cx = r.cx ?? 0, cz = r.cz ?? 0, fy = this.interior.floorY(id, r.x + cx, r.z + cz, r.y);
+        const q = this.interior.fitInside(id, r.x + cx, r.z + cz, r.col[0] / 2, r.col[2] / 2, fy ?? r.y, r.col[1]);
+        px = q.x - cx; pz = q.z - cz; py = q.y;
+      }
+      holder.add(m); holder.position.set(px, py, pz); holder.rotation.y = r.ry;
       holder.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; o.name = `${o.name || 'furn'}_NoCol`; } });
       root.add(holder); holder.updateMatrixWorld(true);
       if (!r.nocol) {   // an axis-aligned blocker in building space (the solver's rotated footprint)
         const c = new THREE.Mesh(new THREE.BoxGeometry(r.col[0], r.col[1], r.col[2]), new THREE.MeshBasicMaterial());
-        c.visible = false; c.name = 'FurnCollider'; c.position.set(r.x + r.cx, r.y + r.col[1] / 2, r.z + r.cz);
+        c.visible = false; c.name = 'FurnCollider'; c.position.set(px + (r.cx ?? 0), py + r.col[1] / 2, pz + (r.cz ?? 0));   // v3.0.7b: follows the snapped spot
         root.add(c); c.updateMatrixWorld(true); this.controller.addColliders(c, id);
       }
       if (r.loot) this.scavenge?.addKeyed(`${id}:furn${i}`, holder, { bias: r.loot, label: LABEL[r.m] ?? 'the furniture' });
@@ -69,6 +77,9 @@ export class Furnishing {
   }
   unfurnish(id) { this.done.set(id, (this.done.get(id) ?? 0) + 1); this.utility?.unregister(id); }
 }
+/** v3.0.7b: furniture that stands on the floor (snapped to it); wall-mounted things (upper cabinets, switches, fuse boxes,
+ *  phones, monitors on desks) keep the solver's height */
+const STANDS = /^(chair|sofa|bed|bathtub|table|desk|shelf|bookshelf|wardrobe|dresser|fridge|stove|toilet|cabinet|supply_crate|crate|box|barrel|generator|lockers?)/;
 const LABEL = { upper_cabinet_90deg: 'the cupboards', bed_1: 'under the mattress', bed_2: 'under the mattress' };
 
 const CODE_DIGITS = () => String(1000 + Math.floor(Math.random() * 9000));

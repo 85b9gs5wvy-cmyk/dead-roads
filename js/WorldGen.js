@@ -220,7 +220,7 @@ export function planWorld(seed, sites) {
   // every building's door path: from the middle of its front edge straight out to its street (kept clear of solid scatter)
   const doorPaths = [];
   for (const [id, at] of Object.entries(plan.place)) { if (!sites[id] || ['h9', 'cemetery', 'fort'].includes(id)) continue; const [fx, fz] = rot(at.ry, 0, sites[id].rect.z1), [dx, dz] = rot(at.ry, 0, SETBACK + 2); doorPaths.push([[at.x + fx, at.z + fz], [at.x + fx + dx, at.z + fz + dz]]); }
-  for (const L of plan.lots) { const F = CITY.FOOT[L.model], [fx, fz] = rot(L.ry, (F.x0 + F.x1) / 2, F.z1), [dx, dz] = rot(L.ry, 0, SETBACK + 2); doorPaths.push([[L.x + fx, L.z + fz], [L.x + fx + dx, L.z + fz + dz]]); }
+  for (const L of plan.lots) { const F = CITY.FOOT[L.model], [fx, fz] = rot(L.ry, CITY.DOOR_X[L.model] ?? (F.x0 + F.x1) / 2, F.z1),   /* v3.0.7b: the real door, not the middle of the front */ [dx, dz] = rot(L.ry, 0, SETBACK + 2); doorPaths.push([[L.x + fx, L.z + fz], [L.x + fx + dx, L.z + fz + dz]]); }
   plan.doorPaths = doorPaths;
   plan.scatter = planScatter(plan, cx, cz, ST, rngFor(seed, 'scatter'));   // v2.7.2: the collapsed-city layer (CityScatter.js)
   plan.paving = { bays: plan.scatter.bays ?? [], lots: plan.scatter.lots ?? [] };   // v2.9.7: kerb bays + parking lots (CityScatter)
@@ -359,13 +359,27 @@ function planScatter(plan, cx, cz, ST, R) {
         if (!plan.roads.some((q2) => q2 !== r && q2.pts.some((p2, j) => j && segDist(q2.pts[j - 1], p2, x, z) < RS + 10))) put('blood', x, z, { s: sc });
         continue;
       }
-      const off = RS + 1.0 + R() * 2.5, x = ax + ux * t - uz * off * side, z = az + uz * t + ux * off * side;
-      if (blocked(x, z, 0.8) || roadD(x, z) < RS + 0.6) continue;
+      const off = RS + 3.0 + R() * 1.6, x = ax + ux * t - uz * off * side, z = az + uz * t + ux * off * side;   // v3.0.7b: the yard strip past the sidewalk (was RS + 1–3.5: on it)
+      if (blocked(x, z, 0.8) || roadD(x, z) < RS + 2.8) continue;
       const k = q < 0.25 ? 'barricade' : q < 0.4 ? 'luggage' : q < 0.5 ? 'cart' : q < 0.6 ? 'sofa' : q < 0.7 ? 'chair' : q < 0.8 ? 'dumpster' : 'trash';
       put(k, x, z, { ry: Math.atan2(ux, uz) + (R() - 0.5) * 1.2, t: TIPS.has(k) && R() < 0.25 ? 1.57 : 0 });   // v2.9.7: only small things lie on their side
     }
   }
-  const keep = out.filter((o) => o.k === 'grass' || o.k === 'weed' || o.k === 'blood' || !atDoor(o.x, o.z));
+  // v3.0.7b: nothing solid on a sidewalk (RS + 0.2 … RS + 2.0 of a city street) or in a parking lot / its driveway, and a
+  // clear path to every door (atDoor – now aimed at the real doorway)
+  const RAD = { sofa: 1.1, dumpster: 1.3, barricade: 1.3, cart: 0.7, fallen: 3, tree: 0.6, deadtree: 0.6, bush: 0.7, campfire: 1, tarp: 1.5, car: 2.2 };
+  const streetD = (x, z) => { let d = Infinity; for (const r of streets) for (let i = 1; i < r.pts.length; i++) d = Math.min(d, segDist(r.pts[i - 1], r.pts[i], x, z)); return d; };
+  const onWalk = (o) => { const d = streetD(o.x, o.z), rad = RAD[o.k] ?? 0.5; return d > RS - 0.3 - rad && d < RS + 2.2 + rad; };
+  const lotBoxes = lots.map((L) => {   // a lot's pad + the 4 m driveway from its street-side edge to the street
+    let best = null; for (const r of streets) for (let i = 1; i < r.pts.length; i++) { const a = r.pts[i - 1], b = r.pts[i], dx = b[0] - a[0], dz = b[1] - a[1], L2 = dx * dx + dz * dz || 1, t = Math.max(0, Math.min(1, ((L.x - a[0]) * dx + (L.z - a[1]) * dz) / L2)), px = a[0] + dx * t, pz = a[1] + dz * t, d = Math.hypot(L.x - px, L.z - pz); if (!best || d < best.d) best = { d, px, pz }; }
+    return { L, drive: best && best.d < 40 ? [[L.x, L.z], [best.px, best.pz]] : null };
+  });
+  const inLot = (o) => lotBoxes.some(({ L, drive }) => {
+    const cs = Math.cos(L.ry), sn = Math.sin(L.ry), dx = o.x - L.x, dz = o.z - L.z, u = dx * sn + dz * cs, w = dx * cs - dz * sn, m = (RAD[o.k] ?? 0.5) + 0.4;
+    return (Math.abs(u) < L.w / 2 + m && Math.abs(w) < L.d / 2 + m) || (drive && segDist(drive[0], drive[1], o.x, o.z) < 2 + m);
+  });
+  const flat = (k) => k === 'grass' || k === 'weed' || k === 'blood';
+  const keep = out.filter((o) => (flat(o.k) && !(o.k !== 'blood' && inLot(o))) || (o.k === 'car' ? !atDoor(o.x, o.z) : !atDoor(o.x, o.z) && !onWalk(o) && !inLot(o)));
   keep.bays = bays; keep.lots = lots;   // v2.9.7 (array props – the scatter list itself stays the same shape)
   return keep;
 }

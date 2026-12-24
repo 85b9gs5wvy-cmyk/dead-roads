@@ -499,6 +499,65 @@ export class InteriorSystem extends EventTarget {
   #local(b, p, out = { x: 0, z: 0 }) { _v.set(p.x, p.y ?? 0, p.z).applyMatrix4(b.inv); out.x = _v.x; out.z = _v.z; return out; }
   #toWorld(b, x, z, y = 0) { return b.root.localToWorld(new THREE.Vector3(x, y, z)); }
 
+  /** v3.0.7b: the real floor (local y) under local (x, z) in building `id` – the walkable slab (Col_floor/deck) whose
+   *  top is nearest `near` (a floor above it by more than 0.6 m is never chosen). null when no slab is under the point. */
+  floorY(id, x, z, near = 0, half = 0) {
+    const b = typeof id === 'string' ? this.buildings.find((q) => q.id === id) : id; if (!b) return null;
+    let best = null, bd = Infinity;
+    for (const r of b.walk) {
+      if (r.y1 - r.y0 > 1.2) continue;   // ramps / stairs are not a floor to set things on
+      if (x < r.x0 + half * 0.5 || x > r.x1 - half * 0.5 || z < r.z0 + half * 0.5 || z > r.z1 - half * 0.5) continue;
+      if (r.y1 > near + 0.6) continue;
+      const d = Math.abs(r.y1 - near); if (d < bd) { bd = d; best = r.y1; }
+    }
+    return best;
+  }
+
+  /** v3.0.7b: move a footprint (local centre x, z, half extents hx, hz, from y up h) so it stands on a slab of its floor and
+   *  out of the building's walls / fixed furniture boxes. Returns { x, z, y } (local). Never moves a thing more than 2.5 m. */
+  fitInside(id, x, z, hx, hz, y, h = 1) {
+    const b = typeof id === 'string' ? this.buildings.find((q) => q.id === id) : id; if (!b) return { x, z, y };
+    const x0 = x, z0 = z;
+    // the slab this floor is on (the one under the centre, else the nearest one at this height)
+    let slab = b.walk.find((r) => r.y1 - r.y0 <= 1.2 && Math.abs(r.y1 - y) < 0.7 && x >= r.x0 && x <= r.x1 && z >= r.z0 && z <= r.z1);
+    if (!slab) { let bd = Infinity; for (const r of b.walk) { if (r.y1 - r.y0 > 1.2 || Math.abs(r.y1 - y) > 0.7) continue; const dx = Math.max(r.x0 - x, 0, x - r.x1), dz = Math.max(r.z0 - z, 0, z - r.z1), d = Math.hypot(dx, dz); if (d < bd) { bd = d; slab = r; } } }
+    if (slab) { y = slab.y1; const m = 0.12; x = Math.min(Math.max(x, slab.x0 + hx + m), slab.x1 - hx - m); z = Math.min(Math.max(z, slab.z0 + hz + m), slab.z1 - hz - m); }
+    if (b.spec.inner) { const I = b.spec.inner, m = 0.1; if (I.x1 - I.x0 > 2 * hx + 2 * m) x = Math.min(Math.max(x, I.x0 + hx + m), I.x1 - hx - m); if (I.z1 - I.z0 > 2 * hz + 2 * m) z = Math.min(Math.max(z, I.z0 + hz + m), I.z1 - hz - m); }
+    for (let it = 0; it < 4; it++) {   // push out of walls / counters that stand between the floor and the thing's top
+      let moved = false;
+      for (const r of b.raw) {
+        if (r.y1 <= y + 0.05 || r.y0 >= y + h) continue;
+        const ox = Math.min(x + hx, r.x1) - Math.max(x - hx, r.x0), oz = Math.min(z + hz, r.z1) - Math.max(z - hz, r.z0);
+        if (ox <= 0 || oz <= 0) continue;
+        if (ox < oz) x += (x < (r.x0 + r.x1) / 2 ? -1 : 1) * (ox + 0.02); else z += (z < (r.z0 + r.z1) / 2 ? -1 : 1) * (oz + 0.02);
+        moved = true;
+      }
+      if (!moved) break;
+    }
+    if (Math.hypot(x - x0, z - z0) > 2.5) { x = x0; z = z0; }   // the layout knew better than a 2.5 m shove
+    return { x, z, y };
+  }
+
+  /** v3.0.7b: is the building's model really in the scene and drawn? (a door of a hidden / dropped root is a ghost) */
+  #live(b) { for (let o = b.root; o; o = o.parent) { if (!o.visible) return false; if (o.isScene) return true; } return false; }
+
+  /** v3.0.7b: door self-check (console: drDoors()) – every door of every loaded building: problems that stop E working */
+  auditDoors() {
+    const out = [];
+    for (const d of this.doors) {
+      const issues = [];
+      if (!d.meshes.length) issues.push('no leaf mesh under Door_Hinge');
+      if (!this.#live(d.b)) issues.push('building model not in the scene / hidden');
+      if (d.meshes.length && d.meshes.every((m) => { for (let o = m; o; o = o.parent) if (!o.visible) return true; return false; })) issues.push('leaf hidden');
+      if (!this.buildings.includes(d.b)) issues.push('building no longer registered (ghost door)');
+      const twin = this.doors.find((q) => q !== d && Math.hypot(q.world.x - d.world.x, q.world.z - d.world.z) < 1.5);
+      if (twin) issues.push(`another door ${twin.id} within 1.5 m`);
+      if (!this.controller.colliders.includes(d.col)) issues.push('no door collider (closed door will not block)');
+      out.push({ id: d.id, name: d.b.name, at: [Math.round(d.world.x), Math.round(d.world.z)], target: d.target, angle: +d.angle.toFixed(2), jam: Math.ceil(d.jamT), issues });
+    }
+    return out;
+  }
+
   /** building whose hull contains world point p (or null) */
   buildingAt(p) {
     for (const b of this.buildings) { const l = this.#local(b, p); if (inRect(b.hull, l.x, l.z)) return b; }
@@ -806,7 +865,7 @@ export class InteriorSystem extends EventTarget {
     if (!this.doors.length) return null;
     const meshes = [], near = [];
     const p = this.controller.position;
-    for (const d of this.doors) if (Math.hypot(d.world.x - p.x, d.world.z - p.z) < 4) { meshes.push(...d.meshes); near.push(d); }
+    for (const d of this.doors) if (Math.hypot(d.world.x - p.x, d.world.z - p.z) < 4 && this.buildings.includes(d.b) && this.#live(d.b)) { meshes.push(...d.meshes); near.push(d); }   // v3.0.7b: never a ghost door (dropped / hidden building)
     if (!near.length) return null;
     this.camera.getWorldPosition(_v); this.camera.getWorldDirection(_w);
     // v2.9.8: start the ray 0.45 m behind the eye – nose to the door the camera sits on (or in) the leaf and a ray from
@@ -906,6 +965,10 @@ export class InteriorSystem extends EventTarget {
         if (d.target === 0 && d.angle <= 0.001) { d.angle = 0; this.audio?.doorShut?.(this.#hearDist(d)); }
         this.#syncCollider(d);
       }
+      if (d._pressT > 0 && (d._pressT -= dt) <= 0 && d.target > 0 && Math.abs(d.angle - d._pressA) < 0.2 && d.jamT <= 0) {   // v3.0.7b: opened but the leaf never moved
+        console.warn('[door] stuck after E – forcing it open', d.id, d.b.name, { target: d.target, angle: d.angle, speed: d.speed });
+        d.angle = d.target; this.#syncCollider(d);
+      }
       if (d.shakeT > 0) { d.shakeT -= dt; d.hinge.rotation.y = d.angle + Math.sin(d.shakeT * 90) * 0.03 * Math.max(0, d.shakeT / 0.25); d.hinge.updateMatrixWorld(true); }
       d.quietT += dt;
       if (d.quietT > 12 && d.angle < 0.05 && d.hp < d.maxHp && d.jamT <= 0) d.hp = Math.min(d.maxHp, d.hp + dt * 2);
@@ -941,7 +1004,8 @@ export class InteriorSystem extends EventTarget {
               const busy = this.#doorwayBusy(d);
               if (busy) this.hud.toast(busy === 'player' ? 'Step out of the doorway first' : busy === 'npc' ? 'Someone is in the doorway' : 'Something is in the way!', busy === 'zombie');
               else this.#setOpen(d, false, 'player');
-            } else this.#setOpen(d, true, 'player');
+            } else { this.#setOpen(d, true, 'player'); d._pressT = 0.6; d._pressA = d.angle; }   // v3.0.7b: watched – see the stuck-door check in update()
+            if (this.debugDoors) console.info('[door]', d.id, d.b.name, { target: d.target, angle: d.angle, leaf: d.meshes.length, live: this.#live(d.b) });
           }
         }
       }
@@ -1125,7 +1189,7 @@ export class InteriorSystem extends EventTarget {
   /** v1.3: supply-crate spots inside building `id` (world pos + yaw) – main.js drops supply_crate.glb there */
   crateSpots(id) {
     const b = this.buildings.find((x) => x.id === id); if (!b) return [];
-    return (b.spec.crates ?? []).map((c) => ({ pos: this.#toWorld(b, c.x, c.z, b.floors[c.f ?? 0] ?? 0), yaw: b.root.rotation.y + (c.ry ?? 0) }));
+    return (b.spec.crates ?? []).map((c) => { const f = b.floors[c.f ?? 0] ?? 0, q = this.fitInside(b, c.x, c.z, 0.45, 0.45, this.floorY(b, c.x, c.z, f) ?? f, 0.9); return { pos: this.#toWorld(b, q.x, q.z, q.y), yaw: b.root.rotation.y + (c.ry ?? 0) }; });   // v3.0.7b: on the real floor, inside the room
   }
 
   /** cheat teleport: just outside the front door, facing it (controller yaw: forward = (−sin, −cos)) */

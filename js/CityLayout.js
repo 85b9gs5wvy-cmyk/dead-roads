@@ -860,6 +860,9 @@ export const FOOT = {
   hardware_store: { x0: -8.2, x1: 8.2, z0: -14.2, z1: 1.9, h: 6.2 },
 };
 const SPEC_OF = { corner_store: 'store', clinic_interior: 'clinic', apartment_2story: 'apartment', house_2story: 'house2', suburban_house: 'suburban', diner_cafe: 'diner', hardware_store: 'hardware', gas_station: 'gas', mill_warehouse: 'mill' };
+/** v3.0.7b: where each enterable model's front door is (local x of the doorway centre – InteriorSystem spec door.c[0]);
+ *  WorldGen aims each building's clear door path and walkway at it (they used the middle of the front) */
+export const DOOR_X = { corner_store: 3.1, clinic_interior: 0, apartment_2story: -1.2, house_2story: 1.4, suburban_house: 2.0, diner_cafe: 2.1, hardware_store: -0.5, gas_station: 3.05, mill_warehouse: -0.6 };
 const KEEP_MODELS = new Set(['corner_store', 'clinic_interior', 'apartment_2story', 'house_2story', 'suburban_house']);   // resident since boot
 const BODY_OF = {
   gas_station: [{ x0: -4.5, x1: 4.5, z0: -7.2, z1: -0.8, h: 4 }],
