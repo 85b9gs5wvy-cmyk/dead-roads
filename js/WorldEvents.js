@@ -238,11 +238,12 @@ export class WorldEvents extends EventTarget {
     let z = this.raiders.find((q) => q.pooled && !q.root.visible && q.type === 'raider_trade');
     if (z) this.zombies.deploy(z, P, P); else { z = await this.zombies.addSpecial('raider_trade', P); this.raiders.push(z); }
     z.gun = null; z.calm = true; z.fxCamp = null; z.stranger = true; z.weEvent = e; e.zs.push(z); e.man = z;
+    this.zombies.march?.(z, P.x, P.z, true);   // v3.0.8b: stand on the spot and wait for you (no wandering off, no deploy rush)
     e.bait = this.rng() < STRANGER.bait; e.ask = strangerAsk(this.rng); e.talked = false;
   }
   #trap(e) {
     if (e.sprung) return; e.sprung = true; e.trap = true;
-    const m = e.man; if (m) { m.calm = false; m.gun = 'smg'; m.stranger = false; }
+    const m = e.man; if (m) { m.calm = false; m.gun = 'smg'; m.stranger = false; this.zombies.march?.(m, null); }
     this.hud.subtitle('Stranger', STRANGER.trap[(this.rng() * STRANGER.trap.length) | 0], 4); this.hud.toast('It\'s a trap!', true);
     const p = this.controller.position, n = 3, s = Math.sin(e.yaw), c = Math.cos(e.yaw);
     (async () => {
@@ -281,7 +282,7 @@ export class WorldEvents extends EventTarget {
       const m = e.man;
       if (!e.seen && d < 110) { e.seen = true; this.hud.toast('Someone is standing by the road ahead, waving', false); }
       if (m && m.state !== 'Dead' && !e.sprung && m.hp < m.cfg.health) {   // shot at: they fight back (and it's no longer a talk)
-        m.calm = false; m.gun = 'pump'; m.stranger = false; e.sprung = true; this.hud.subtitle('Stranger', '“You son of a—!”', 3);
+        m.calm = false; m.gun = 'pump'; m.stranger = false; e.sprung = true; this.zombies.march?.(m, null); this.hud.subtitle('Stranger', '“You son of a—!”', 3);
       }
       if (m && m.state !== 'Dead' && !e.sprung) {   // face you while you're close
         if (d < 30) m.yaw = Math.atan2(p.x - m.pos.x, p.z - m.pos.z);
@@ -319,8 +320,12 @@ export class WorldEvents extends EventTarget {
   }
   /** v3.0.6: the conversation – E to talk, then E to hand over what they ask (walk away to refuse) */
   #talk(e, pressed) {
-    const p = this.controller.position, m = e.man.pos;
-    if (Math.hypot(p.x - m.x, p.z - m.z) > 3.2 || (this.hud.promptKind && !this._said)) { if (this._said) { this.hud.prompt(null); this._said = false; } return; }
+    const p = this.controller.position, m = e.man.pos, d = Math.hypot(p.x - m.x, p.z - m.z);
+    // v3.0.8b: right beside them and facing them, the talk wins over any other prompt (a car, a crate, a door) – it used
+    // to give way to whatever else was showing, so the prompt often never appeared
+    const h = this.#heading(), facing = d < 0.3 || ((m.x - p.x) * Math.sin(h) - (m.z - p.z) * Math.cos(h)) / d > 0.45;
+    const mine = d <= 3.6 && (facing || d < 2.4);   // right beside them counts whichever way you face
+    if (!mine || (this.hud.promptKind && !this._said && !(facing && d < 3))) { if (this._said) { this.hud.prompt(null); this._said = false; } return; }
     const ask = askText(e.ask), ok = canGive(e.ask, this.game.resources ?? this.game.res ?? {});
     if (!e.talked) {
       this.hud.prompt('<kbd>E</kbd> — talk to the stranger', 'They look tired and hungry', 'interact'); this._said = true;

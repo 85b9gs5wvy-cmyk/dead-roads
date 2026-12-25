@@ -8,7 +8,9 @@ import * as THREE from 'three';
 export const HERD = {
   count: { ultra: 1, low: 2, high: 2 },     // herds in the world by quality
   size: { ultra: 8, low: 12, high: 16 },    // members each
-  speed: 0.45,                              // m/s the centre walks (members shamble after it)
+  speed: 0.7,                               // m/s the centre walks – v3.0.8b: was 0.45 (members march with it, see ZombieManager.march)
+  lead: 3,                                  // members aim this far ahead of their place, so the crowd visibly walks
+  hunt: 150,                                // a called herd keeps re-aiming at you for this long (s)
   spread: 11,                               // members deploy within this radius of the centre
   near: 130, far: 190,                      // materialise within 130 m, dissolve beyond 190 m
   spot: { day: 95, night: 50 },             // you notice a herd this close
@@ -65,7 +67,8 @@ export class HerdSystem {
     const night = this.night?.() ?? 0, spotR = THREE.MathUtils.lerp(HERD.spot.day, HERD.spot.night, night);
     for (const h of this.herds) {
       if (h.alive <= 0) continue;
-      if (stepHerd(h, dt)) h.goal = nextLeg(h, this.bounds, this.home?.(), this.rand);
+      if (h.huntT > 0) { h.huntT -= dt; h.goal = { x: player.x, z: player.z }; }   // v3.0.8b: a called herd follows you for a while
+      if (stepHerd(h, dt) && !(h.huntT > 0)) h.goal = nextLeg(h, this.bounds, this.home?.(), this.rand);
       const d = Math.hypot(player.x - h.x, player.z - h.z);
       if (!h.live && d < HERD.near) this.#materialise(h);
       else if (h.live && d > HERD.far) this.#dissolve(h);
@@ -80,8 +83,8 @@ export class HerdSystem {
       const z = h.pool[i], a = this.rand() * Math.PI * 2, r = Math.sqrt(this.rand()) * HERD.spread;
       const p = new THREE.Vector3(h.x + Math.cos(a) * r, 0, h.z + Math.sin(a) * r); p.y = this.heightAt?.(p.x, p.z) ?? 0;
       this.zombies.deploy(z, p, p);                 // in place…
-      this.zombies.sendTo(z, p, false);             // …shambling, not charging (a short look round, then it follows the herd)
       z.herdOff = { x: p.x - h.x, z: p.z - h.z };
+      this.zombies.march?.(z, p.x, p.z, true);       // …v3.0.8b: and walking with the herd at once (no deploy rush, no scatter)
       h.members.push(z);
     }
   }
@@ -89,7 +92,7 @@ export class HerdSystem {
   #dissolve(h) {
     h.live = false;
     let alive = 0;
-    for (const z of h.members) { if (z.state !== 'Dead') { alive++; this.zombies.retire(z); } }
+    for (const z of h.members) { this.zombies.march?.(z, null); if (z.state !== 'Dead') { alive++; this.zombies.retire(z); } }
     h.alive = alive;   // killed members stay dead
     h.members = [];
   }
@@ -100,7 +103,9 @@ export class HerdSystem {
     for (const z of h.members) {
       if (z.state === 'Dead') continue;
       alive++;
-      if (z.state === 'Idle' || z.state === 'Feed') { z.home.x = h.x + z.herdOff.x; z.home.z = h.z + z.herdOff.z; }
+      z.home.x = h.x + z.herdOff.x; z.home.z = h.z + z.herdOff.z;
+      const lx = Math.sin(h.dir) * HERD.lead, lz = Math.cos(h.dir) * HERD.lead;   // v3.0.8b: march to my place, a step ahead
+      if (this.zombies.march) this.zombies.march(z, z.home.x + lx, z.home.z + lz);
     }
     h.alive = alive;
   }
@@ -121,7 +126,8 @@ export class HerdSystem {
   callNear(player) {
     const h = this.herds.find((q) => q.alive > 0); if (!h || !player) return null;
     if (h.live) this.#dissolve(h);
-    const a = this.rand() * Math.PI * 2; h.x = player.x + Math.cos(a) * 150; h.z = player.z + Math.sin(a) * 150; h.goal = { x: player.x, z: player.z };
+    const a = this.rand() * Math.PI * 2; h.x = player.x + Math.cos(a) * 110; h.z = player.z + Math.sin(a) * 110; h.goal = { x: player.x, z: player.z };   // v3.0.8b: 110 m (inside HERD.near: it appears at once and you see it come)
+    h.dir = Math.atan2(player.x - h.x, player.z - h.z); h.huntT = HERD.hunt;
     return h;
   }
 }

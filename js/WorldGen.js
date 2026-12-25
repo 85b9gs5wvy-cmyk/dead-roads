@@ -397,7 +397,17 @@ function planScatter(plan, cx, cz, ST, R) {
 export function planStory(plan, R) {
   const out = { pieces: [], paint: [], pins: [] }, sc = plan.scatter, RS = STREET.half + STREET.shoulder, RH = STREET.half;
   if (!sc || !plan.roads?.length) return out;
-  const put = (k, x, z, o = {}) => sc.push({ k, x: Math.round(x * 100) / 100, z: Math.round(z * 100) / 100, ry: Math.round((o.ry ?? R() * 6.283) * 1000) / 1000, s: o.s ?? 1, t: o.t ?? 0, v: o.v ?? 0, story: true });
+  // v3.0.8b: a story prop clears the ordinary clutter it would overlap (bushes, junk, parked cars) – the scene wins
+  const SR = { tent: 2.4, sandbag: 1.25, bodybag: 1.0, car: 2.4, crate: 0.5, barrel: 0.45, luggage: 0.45, barricade: 1.4, sofa: 1.1, blood: 0 };
+  const OR = { tree: 0.9, deadtree: 0.8, bush: 0.8, car: 2.3, dumpster: 1.3, sofa: 1.1, barricade: 1.3, cart: 0.7, fallen: 3, tarp: 1.5, campfire: 1 };
+  const walks = plan.roads.filter((r) => r.city || r.id === 'nc_link' || /^nc_s_/.test(r.id));
+  const onWalk = (x, z, rad) => { for (const r of walks) for (let i = 1; i < r.pts.length; i++) { const d = segDist(r.pts[i - 1], r.pts[i], x, z); if (d > RS - 0.3 - rad && d < RS + 2.2 + rad) return true; } return false; };
+  const put = (k, x, z, o = {}) => {
+    const r = SR[k] ?? 0.5;
+    if (!['car', 'barricade', 'blood', 'luggage'].includes(k) && onWalk(x, z, r * 0.6)) return;   // v3.0.8b: never on any sidewalk (a checkpoint by a junction met the cross street's)
+    if (r > 0) for (let i = sc.length - 1; i >= 0; i--) { const q = sc[i]; if (q.story || q.k === 'grass' || q.k === 'weed' || q.k === 'blood') continue; if (Math.hypot(q.x - x, q.z - z) < r + (OR[q.k] ?? 0.5)) sc.splice(i, 1); }
+    sc.push({ k, x: Math.round(x * 100) / 100, z: Math.round(z * 100) / 100, ry: Math.round((o.ry ?? R() * 6.283) * 1000) / 1000, s: o.s ?? 1, t: o.t ?? 0, v: o.v ?? 0, story: true });
+  };
   const bad = (x, z, rad) => (plan.rects ?? []).some((r) => inRect(r, x, z, rad + 0.6)) || (plan.station && inRect(plan.station.rect, x, z, rad + 3)) || (plan.doorPaths ?? []).some(([a, b]) => segDist(a, b, x, z) < 2.6);
   const at = (road, f) => {   // a point f (0..1) along a road + its direction and left normal
     const P = road.pts; let L = 0; for (let i = 1; i < P.length; i++) L += Math.hypot(P[i][0] - P[i - 1][0], P[i][1] - P[i - 1][1]);
@@ -415,7 +425,7 @@ export function planStory(plan, R) {
     if (p && p.L > 40) {
       out.pieces.push({ kind: 'checkpoint', x: p.x, z: p.z });
       for (const a of [-3.2, 0, 3.2]) { const q = off(p, a, RH * 0.5); put('barricade', q.x, q.z, { ry: p.ry + Math.PI / 2 }); }   // one lane shut, the other open
-      for (const side of [-1, 1]) for (let a = -7; a <= 7; a += 2.5) { const q = off(p, a, side * (RS + 1.3)); if (!bad(q.x, q.z, 0.6)) put('sandbag', q.x, q.z, { ry: p.ry }); }
+      for (const side of [-1, 1]) for (let a = -7; a <= 7; a += 2.5) { const q = off(p, a, side * (RS + 2.7)); if (!bad(q.x, q.z, 0.6)) put('sandbag', q.x, q.z, { ry: p.ry }); }   // v3.0.8b: just past the sidewalk (was RS + 1.3: on it)
       for (const [a, sd] of [[-4, -(RS + 9)], [4, -(RS + 9)]]) { const q = off(p, a, sd); if (!bad(q.x, q.z, 2)) put('tent', q.x, q.z, { ry: p.ry + Math.PI / 4 }); }
       for (let i = 0; i < 4; i++) { const q = off(p, -6 + i * 1.3, RS + 5); if (!bad(q.x, q.z, 0.6)) put('bodybag', q.x, q.z, { ry: p.ry + Math.PI / 2 + (R() - 0.5) * 0.2 }); }
       { const q = off(p, 9, RS + 3.2); if (!bad(q.x, q.z, 2.2)) put('car', q.x, q.z, { ry: p.ry + 0.1, v: 5 }); }   // the cruiser
@@ -430,8 +440,8 @@ export function planStory(plan, R) {
     const p = at(r2, r2 === r1 ? 0.65 : 0.55);
     if (p && p.L > 60) {
       out.pieces.push({ kind: 'pileup', x: p.x, z: p.z });
-      for (let i = 0; i < 5; i++) { const q = off(p, -10 + i * 4.6 + (R() - 0.5) * 1.2, RH * 0.55 + R() * 2.2); put('car', q.x, q.z, { ry: p.ry + (R() - 0.5) * 1.6, v: Math.floor(R() * 5) + (i === 2 ? 100 : 0) }); }
-      for (let i = 0; i < 3; i++) { const q = off(p, -8 + R() * 16, RS + 1 + R() * 2); put('luggage', q.x, q.z); }
+      for (let i = 0; i < 5; i++) { const q = off(p, -12 + i * 6 + (R() - 0.5) * 0.8, RH * 0.55 + R() * 1.6); put('car', q.x, q.z, { ry: p.ry + (R() - 0.5) * 0.9, v: Math.floor(R() * 5) + (i === 2 ? 100 : 0) }); }   // v3.0.8b: 6 m apart, less twist – no two cars inside each other
+      for (let i = 0; i < 3; i++) { const q = off(p, -9 + i * 6 + (R() - 0.5), RH * 0.25 + R() * RH * 0.5); put('luggage', q.x, q.z); }   // v3.0.8b: spilled on the road between the cars (was on the sidewalk)
       for (let i = 0; i < 3; i++) { const q = off(p, -6 + R() * 12, RH * 0.3 + R() * 1.5); put('blood', q.x, q.z, { s: 0.8 + R() * 0.6 }); }
       pin('pileup', p.x + p.nx * (RS + 2), p.z + p.nz * (RS + 2), 'The pile-up', 'Every car is pointed out of the city. Keys still in most of them. One windshield has a child\'s drawing taped inside: a house, a sun, four stick people.');
     }

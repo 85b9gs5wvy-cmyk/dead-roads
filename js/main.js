@@ -10,7 +10,7 @@ import { ElevatorSystem } from './ElevatorSystem.js';
 
 import { ModelLoader } from './ModelLoader.js';
 import { FirstPersonController } from './FirstPersonController.js';
-import { Environment, terrainHeight, groundHeight, addFlatPad, townY, millY, oakY, levelHere } from './Environment.js';
+import { Environment, terrainHeight, groundHeight, addFlatPad, addFootPad, townY, millY, oakY, levelHere } from './Environment.js';
 import { GameState } from './GameState.js';
 import { HUD } from './HUD.js';
 import { Particles } from './Particles.js';
@@ -46,6 +46,9 @@ import { collectMeshes, LandmarkStreamer } from './Culling.js';
 import { TEX_KEYS } from './ModelLoader.js';
 import { FortificationSystem } from './FortificationSystem.js';   // v1.6
 import { BossSystem, relocateRoute } from './BossSystem.js';
+import { Landscape } from './Landscape.js';
+import { planRoadside, Roadside } from './Roadside.js';
+import { planCityDetail, citySigns } from './CityDetail.js';   // v3.1.3: rooftops, shopfronts, a park, a plaza, construction sites, overgrown lots   // v3.1.1: farmsteads, a church, a trailer park, a junkyard, a rest stop, billboards   // v3.1.0: hedgerows, woods, field parcels, boulders, reeds (Random worlds)
 import { HerdSystem } from './HerdSystem.js';   // v3.0.1: herds that cross the map                     // v1.6
 import { Chatter, CHAT } from './Chatter.js';   // v3.0.6: the people with you talk
 import { FeelFX, markFor, relAngle } from './FeelFX.js';   // v3.0.7: hit markers, hurt arcs (lean / flinch live in the controller)
@@ -418,6 +421,22 @@ for (const P of CITY.POIS) {
   if (P.kind !== 'roadblock') addFlatPad(P.x, P.z, P.kind === 'farm' ? 54 : 16, P.kind === 'farm' ? 78 : 30, levelHere(P.x, P.z));
   ZOMBIE_SPAWNS.push([P.x + 16, P.z + 10]);
 }
+// v3.1.1: roadside places (Random worlds) – planned before the terrain pads so their yards are levelled; the farmhouses and
+// barns join OUTER_LANDMARKS (streamed, enterable, map pins, level footprints below)
+const ROADSIDE = WORLD ? planRoadside({ seed: WORLD.seed ?? 1, heightAt: groundHeight }) : null;
+if (ROADSIDE) { CITY.OUTER_LANDMARKS.push(...ROADSIDE.landmarks); for (const P of ROADSIDE.pads) addFlatPad(P.x, P.z, P.r0, P.r1, levelHere(P.x, P.z)); }
+// v3.1.3: the new city's open ground, rooftops and shopfronts – planned now, before CityScatter builds (it drops the street
+// clutter that stood where a park / plaza / site goes)
+const CITYDETAIL = WORLD ? planCityDetail(WORLD) : null;
+// v3.0.8b: every roadside landmark's footprint is kept level at the height LandmarkLoader sets it to (Environment.addFootPad,
+// applied after the road blend) – on a slope by a highway the gas stations floated up to 1.25 m over their forecourt.
+// The Random city's lots ('nc') sit in its flat zone already.
+for (const L of CITY.OUTER_LANDMARKS) {
+  const F = CITY.FOOT?.[L.model] ?? (L.body?.length ? { x0: Math.min(...L.body.map((b) => b.x0)), x1: Math.max(...L.body.map((b) => b.x1)), z0: Math.min(...L.body.map((b) => b.z0)), z1: Math.max(...L.body.map((b) => b.z1)) } : null);   // v3.1.1: no FOOT → its collision body (farmhouse, barn)
+  if (!F || L.dist === 'nc') continue;
+  const s = Math.sin(L.ry ?? 0), c = Math.cos(L.ry ?? 0);
+  addFootPad(L.x, L.z, L.ry ?? 0, F, groundHeight(L.x - s * 4, L.z - c * 4));
+}
 ZOMBIE_SPAWNS.push(...[[60, -232], [150, -262], [130, 30], [170, -45], [100, -246]].slice(0, Q.extraZombies ? 5 : 3));   // v2.0 industrial yard + strip
 ZOMBIE_SPAWNS.push(...[[-330, 100], [-376, 150], [-310, 140], [-348, 176]].slice(0, Q.extraZombies ? 4 : 3));   // v2.0 Oakridge
 ZOMBIE_SPAWNS.push(...[[268, -90], [300, -50], [262, -45], [330, -86]].slice(0, Q.extraZombies ? 4 : 3));   // v2.0 Millbrook
@@ -448,6 +467,9 @@ let streamer = null;              // v1.7: landmark GPU streaming
 let contracts = null;   // v2.4
 let country = null, outer = null, quests = null, roads = null, towns = null, far = null, pois = null, districts = null, cityScatter = null, cityLamps = null;   // v2.9.7 cityLamps   // v2.7.2 cityScatter
 let farmYards = null;   // v2.5
+let landscape = null;   // v3.1.0
+let roadside = null;   // v3.1.1
+let citydetail = null;   // v3.1.3
 let grassField = null;  // v2.5c
 let gridVis = null;     // v2.5e
 let heroes = null, sideQuests = null;   // v2.5f
@@ -654,6 +676,19 @@ async function placeModels() {
   if (WORLD) { setStatus('Wrecking the new city…', 0.891); cityScatter = await new CityScatter({ scene, loader: models, heightAt: groundHeight, controller, quality: Q, plan: WORLD }).build(); cityLamps = new StreetLamps({ scene, heightAt: groundHeight, poles: WORLD.poles, env }).build(); }   // v2.7.2 · v2.9.7 lamps
   farmYards = new FarmYards({ scene, loader: models, heightAt: groundHeight, addCollider: (m, tag) => controller.addColliders(m, tag), shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();   // v2.5: paddocks, hay yards, gardens, the mill's grain yard
   far = new FarTerrain({ scene, material: env.groundMat, controller, quality: Q, shadows: Q.shadow >= 2048 && !IS_MOBILE });
+  if (WORLD) {   // v3.1.0: the county and the land along every road – hedgerows, woods, parcels, boulders, reeds
+    setStatus?.('Growing the county…', 0.88);
+    const tier = Q.post === false && (Q.grass ?? Infinity) <= 1800 ? 'ultra' : IS_MOBILE || Q.post === false ? 'low' : 'high';
+    landscape = new Landscape({ scene, controller, heightAt: groundHeight, seed: WORLD.seed ?? 1, tier, shadows: Q.shadow >= 2048 && !IS_MOBILE, keep: ROADSIDE?.places ?? [] }).build();
+    roadside = await new Roadside({ scene, plan: ROADSIDE, heightAt: groundHeight, controller, loader: models, shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();   // v3.1.1
+    console.info(`v3.1.1 roadside: ${ROADSIDE.places.map((p) => p.name).join(', ')} · ${ROADSIDE.boards.length} billboards`);
+    if (CITYDETAIL) {   // v3.1.3: Roadside's builder draws the city areas (one mesh each) and the rooftop / awning quarters
+      citydetail = await new Roadside({ scene, plan: { places: CITYDETAIL.places, boards: [], smoke: [] }, heightAt: groundHeight, controller, loader: models, shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();
+      citySigns(scene, CITYDETAIL.signs, groundHeight);
+      console.info(`v3.1.3 city detail: ${CITYDETAIL.places.map((p) => p.type).join(', ')} · ${CITYDETAIL.signs.length} signs · ${CITYDETAIL.removed} street props moved out of the way`);
+    }
+    console.info(`v3.1.0 landscape: ${landscape.count} plants / rocks / fences (${tier}), ${landscape.cols} colliders, ${landscape.ms} ms`);
+  }
   country = await new Countryside({ scene, env, quality: Q, heightAt: groundHeight, townY: townY(), addCollider: (m) => controller.addColliders(m), loader: models, shadows: Q.shadow >= 2048 && !IS_MOBILE }).build();
   // v2.7: a Random world keeps only the new city – the old downtown's buildings, props, crates, cruisers and street meshes go
   const gone = WORLD ? clearOldDowntown({ crates, gasCrates, indoorCrates, suburbCrates, precinctCrates }, cruisers) : new Set();
@@ -1036,6 +1071,8 @@ async function boot() {
   for (const c of suburbCrates) scavenge.add(c, { premium: true });
   // v1.7 countryside crates + the streamed outer landmarks (all saved by key, so the index list above never shifts)
   for (const c of country?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);
+  for (const c of roadside?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);   // v3.1.1: a crate at every roadside place
+  for (const c of citydetail?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);   // v3.1.3: the construction site office
   for (const c of towns?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);
   for (const c of districts?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);   // v2.1 Stage D street crates
   for (const c of pois?.crates ?? []) scavenge.addKeyed(c.key, c.obj, c.opts);    // v2.1 countryside POI crates (by key)   // v2.0: industrial yard + strip crates (saved by key)
@@ -1259,7 +1296,7 @@ async function boot() {
       bRaid: () => { const r = duty?.testRaid(); hud.toast(r ?? 'No staffed outpost to raid — station someone first'); },
       bSample: () => { risk?.onHeartDestroyed(); },
       bFinish: () => { if (base.build) base._finishBuild(); else hud.toast('Nothing is being built'); },
-      cHerd: () => { const h = herds?.callNear(controller.position); hud.toast(h ? `A herd of ${h.alive} is 150 m away, coming your way` : 'No herd left'); },   // v3.0.1   // v2.9.7: done at once, even with the menu open (the game clock is paused)
+      cHerd: () => { const h = herds?.callNear(controller.position); hud.toast(h ? `A herd of ${h.alive} is 110 m away, coming your way` : 'No herd left'); },   // v3.0.1   // v2.9.7: done at once, even with the menu open (the game clock is paused)
       refuel: () => { if (vehicle) { for (const v of vehicle.list ?? [vehicle]) v.fuel = 100; hud.toast('Every vehicle refuelled'); } },
       fixGuns: () => { weapon.wear = {}; weapon.jammed = null; weapon.clearT = 0; hud.toast('Every gun cleaned — 100%'); },   // v3.0.5
       killNearby: () => hud.toast(`Killed ${zombies.killNearby(controller.position, 40)} zombies`),
@@ -1311,6 +1348,8 @@ async function boot() {
   }
   // v1.7 countryside: the farm (streamed – markers stay), the lookout, the fields, the woods
   for (const L of CITY.OUTER_LANDMARKS) mapPois.push({ gen: L.dist === 'nc' || undefined, name: L.name, kind: L.dist && /suburban|house_2/.test(L.model) ? 'house' : 'enter', x: L.x + Math.sin(L.ry) * 4, z: L.z + Math.cos(L.ry) * 4 });
+  for (const P of ROADSIDE?.places ?? []) if (P.type !== 'farm' && (!P.trace || P.type === 'camp')) mapPois.push({ name: P.name, kind: 'area', x: P.x, z: P.z });
+  for (const P of CITYDETAIL?.places ?? []) if (P.name) mapPois.push({ name: P.name, kind: 'area', x: P.x, z: P.z });   // v3.1.3: the park, plaza, construction sites   // (crashes / roadblocks / poles: no pin – you find them)   // v3.1.1: the church, trailer park, junkyard, rest stop (the farms' buildings are pinned above)
   // v2.1 Stage D: district names; v2.1: the countryside points of interest (rural sheds are bases once claimed)
   for (const D of CITY.CITY_DISTRICTS) mapPois.push({ name: D.name, kind: 'area', x: (D.x0 + D.x1) / 2, z: D.id === 'park' ? 30 : (D.z0 + D.z1) / 2 });
   mapPois.push({ name: CITY.QUAY.name, kind: 'area', x: 206, z: -226 });
@@ -1442,8 +1481,13 @@ async function boot() {
     if (WORLD) {
       const front = (id) => { const S = HERO_SITES[id]; if (!S?.rect) return null; const w = heroToWorld(S, 0, S.rect.z1 + 0.5); return { x: w.x, z: w.z, ry: S.ry, name: S.name }; };
       for (const [old, now] of [['precinct', 'police'], ['pharmacy', 'hospital'], ['aptA', 'apartments']]) if (!anchors[old] || CITY.inOldDowntown(anchors[old].x, anchors[old].z, 2)) { const a = front(now); if (a) anchors[old] = a; }   // v2.9.8: also when still pointing into the cleared ground
-      const C = WORLD.city ?? { x: 0, z: 0 }, gas = CITY.OUTER_LANDMARKS.filter((l) => l.kind === 'gas').sort((a, b) => Math.hypot(a.x - C.x, a.z - C.z) - Math.hypot(b.x - C.x, b.z - C.z))[0];
-      if (gas && CITY.inOldDowntown(GAS.x, GAS.z, 2)) anchors.gas = { x: gas.x, z: gas.z, ry: gas.ry, name: gas.name };
+      // v3.0.8b: Gas Station jobs go to the city's own station (Harlow Fuel – a generated 'nc' gas_station lot), else the
+      // nearest highway station; with neither they're hidden (no anchor → ContractSystem offers no gas fetch / fuse job).
+      // (The v2.9.7 filter looked for l.kind === 'gas', which no landmark has – so the jobs never moved.)
+      const C = WORLD.city ?? { x: 0, z: 0 }, isGas = (l) => l.model === 'gas_station' || l.spec === 'gas' || l.kind === 'gas';
+      const gas = CITY.OUTER_LANDMARKS.filter(isGas).sort((a, b) => (b.dist === 'nc') - (a.dist === 'nc') || Math.hypot(a.x - C.x, a.z - C.z) - Math.hypot(b.x - C.x, b.z - C.z))[0];
+      if (gas) anchors.gas = { x: gas.x, z: gas.z, ry: gas.ry, name: gas.name };   // the building's origin, like the Classic GAS anchor (the fetch crate / fuse spots are offsets from it)
+      else delete anchors.gas;
     }
     const conSt = {};
     contracts = new ContractSystem({ scene, loader: models, zombies, scavenge, community, game, base, hud, audio, map, controller, camera, weapon, interior,
@@ -1582,7 +1626,7 @@ async function boot() {
   saves.grid = gridSys;
   saves.seed = WORLD ? { seed: WORLD.seed, gen: WORLD.gen } : null;   // v2.7: a Random world's seed goes into every save (WorldSeed reads it back on Continue)
   // v2.5f Step 4: the Dead Harvest hero plots (The Rusty Anchor on Route 9, Riverside Power Station on Highway 12)
-  heroes = new HeroPlotSystem({ scene, loader: models, controller, utility, scavenge, audio, heightAt: groundHeight, quality: { ...Q, mobile: IS_MOBILE }, onSealed: (sd) => interior.addSealedDoors([sd]), porch }).build();   // v2.7: utility – each city building's breaker + fuse box
+  heroes = new HeroPlotSystem({ scene, loader: models, controller, utility, scavenge, audio, heightAt: groundHeight, quality: { ...Q, mobile: IS_MOBILE }, onSealed: (sd) => interior.addSealedDoors([sd]), porch, avoidPoles: WORLD?.poles ?? null }).build();   // v2.7: utility – each city building's breaker + fuse box
   gridSys.insideOf = (id) => { const p = controller.position; return heroes.isInside(id, p.x, p.y, p.z) || interior.inside?.id === id; };   // v2.7: breaker cue
   const dhPowered = (id) => !!porch.stateOf(`porch:${id.slice(5)}`);   // v2.8: 'hero:<site>' → its porch (= its windows) is lit
   interior.extraIndoor = (p) => { const id = heroes.insideId(p.x, p.y, p.z); return id ? (dhPowered(id) ? 0.6 : 1) : 0; };   // v2.8: only while it really has power (was: breaker closed)
@@ -2067,6 +2111,9 @@ function updateCulling(dt, force = false) {
   const props = cityProps.cull(_cam.x, _cam.z, view);
   const envDrawn = env.cullView(_cam.x, _cam.z, { view, indoor });
   country?.cull(_cam.x, _cam.z, view);   // v1.7
+  landscape?.cull(_cam.x, _cam.z, view, indoor);   // v3.1.0
+  roadside?.cull(_cam.x, _cam.z, view, indoor);    // v3.1.1
+  citydetail?.cull(_cam.x, _cam.z, view, indoor);  // v3.1.3
   roads?.cull(_cam.x, _cam.z, view);     // v2.0
   towns?.cull(_cam.x, _cam.z, view);
   pois?.cull(_cam.x, _cam.z, view);       // v2.1
@@ -2143,6 +2190,7 @@ function loop() {
     community.env.night = dayNight.night; community.env.morale = quests?.morale ?? 50;   // v2.9: quirks + morale bands
     scavenge.searchMul = community.mods().search ?? 1;                                     // v2.9: Wits
     feel?.update(dt, controller.position, controller.yaw);   // v3.0.7
+    roadside?.update(dt);   // v3.1.2: smoke columns
     { const fx = fatigueFx(game.cheats?.infStamina ? 0 : community.active?.fatigue ?? 0); weapon.swayMul = fx.sway; weapon.reloadMul = fx.reload; tiredBlink(fx.blink, dt); }   // v3.0.5: tired hands, heavy eyes
     if (followers) {   // v3.0.6: chatter – the follower (close by), or someone at base when you come home
       chatter ??= new Chatter({ hud });

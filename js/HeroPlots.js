@@ -71,7 +71,7 @@ export class HeroPlotSystem {
     const horses = [], poles = [];
     for (const P of this.plots) {
       for (const [lx, lz, r] of P.S.dress.sawhorse) { const w = heroToWorld(P.S, lx, lz); horses.push({ x: w.x, y: this.heightAt?.(w.x, w.z) ?? P.y, z: w.z, ry: P.S.ry + r }); }
-      for (const [lx, lz, r] of P.S.dress.pole) { const w = heroToWorld(P.S, lx, lz); poles.push({ x: w.x, y: this.heightAt?.(w.x, w.z) ?? P.y, z: w.z, ry: P.S.ry + r }); }
+      for (const [lx, lz, r] of P.S.dress.pole) { const w = heroToWorld(P.S, lx, lz); if (this.avoidPoles?.some((q) => Math.hypot(q.x - w.x, q.z - w.z) < 10)) continue;   /* v3.0.8b: a Random city's own lamp pole stands here – no second pole beside it */ poles.push({ x: w.x, y: this.heightAt?.(w.x, w.z) ?? P.y, z: w.z, ry: P.S.ry + r }); }
     }
     if (WORLD) for (const q of WORLD.poles) poles.push({ x: q.x, y: this.heightAt?.(q.x, q.z) ?? 0, z: q.z, ry: q.ry });   // v2.7: the new city's power line
     for (const set of [instanceProps(sawhorseParts(), horses, 'DHSawhorse'), instanceProps(servicePoleParts(), poles, 'DHServicePole')]) { this.group.add(set.group); this.dress.push(...set.meshes); }
@@ -139,7 +139,7 @@ export class HeroPlotSystem {
       o.position.set(P.S.x, P.y, P.S.z); o.rotation.y = P.S.ry;
       this.#tint(o);
       const d = Math.hypot(P.S.x - this.cam.x, P.S.z - this.cam.z);   // drawn only once you are close (cull keeps it in step)
-      o.visible = d < Math.min(this.cam.far + 60, P.S.view + 60, INSIDE.show);
+      o.visible = !!P.obj?.visible && d < Math.min(this.cam.far + 60, P.S.view + 60, INSIDE.show);   // v3.0.8b: never before its shell
       this.group.add(o); o.updateMatrixWorld(true); P.inObj = o;
     } catch (e) { console.warn(`HeroPlots: ${P.S.inside} failed`, e); }
     P.inLoading = false;
@@ -304,9 +304,12 @@ export class HeroPlotSystem {
       if (P.S.inside && d < INSIDE.load) this.#loadInside(P);   // v2.7 step 2
       if (P.cols && !P.colsOn && d < ENTER.on) this.#walls(P, true);   // v2.7 step 5: walk in …
       else if (P.colsOn && d > ENTER.off) this.#walls(P, false);       // … and the hull box back once you are well away
-      if (P.loot) { const v = d < INSIDE.show; if (P.loot[0].visible !== v) for (const b of P.loot) b.visible = v; }
-      if (P.doorG) { const v = d < INSIDE.show; if (P.doorG.visible !== v) P.doorG.visible = v; }   // v2.9.8: the swing runs per frame (swingDoors)
-      if (P.inObj) { const v = d < Math.min(far, INSIDE.show); if (P.inObj.visible !== v) P.inObj.visible = v; }
+      // v3.0.8b: the inside, its doors and loot are drawn only while the SHELL is loaded and shown – an inside that loaded
+      // first (or whose shell failed / was freed) left its window panes and door leaves floating in the fog with no building
+      const shell = !!P.obj?.visible;
+      if (P.loot) { const v = shell && d < INSIDE.show; if (P.loot[0].visible !== v) for (const b of P.loot) b.visible = v; }
+      if (P.doorG) { const v = shell && d < INSIDE.show; if (P.doorG.visible !== v) P.doorG.visible = v; }   // v2.9.8: the swing runs per frame (swingDoors)
+      if (P.inObj) { const v = shell && d < Math.min(far, INSIDE.show); if (P.inObj.visible !== v) P.inObj.visible = v; }
       if (P.inObj && d > INSIDE.unload) this.#free(P, 'inObj', P.S.inside);           // v2.7.4: free the GPU data of insides …
       if (P.obj && d > far + 400) this.#free(P, 'obj', P.S.model);                       // … and of shells well out of sight
     }

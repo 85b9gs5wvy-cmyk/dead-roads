@@ -22,6 +22,11 @@ const { fbm2D, smoothstep, rng } = PT;
 // -------------------------------------------------------------------------------------
 const pads = []; // flattened building pads {x, z, r0, r1}
 export function addFlatPad(x, z, r0, r1, y = 0) { pads.push({ x, z, r0, r1, y }); }   // v1.7: y = level to flatten to
+/** v3.0.8b: a building's exact footprint (local rect F, rotated ry, +0.5 m) kept level at y, blending out over `blend` m.
+ *  Applied AFTER the road cut / fill in terrainHeight – a round pad was re-sloped by the road blend within 18 m of a road,
+ *  so a gas station's forecourt corners hung up to 1.25 m over the falling ground. */
+const footPads = [];
+export function addFootPad(x, z, ry, F, y, blend = 3) { footPads.push({ x, z, c: Math.cos(ry), s: Math.sin(ry), x0: F.x0 - 0.5, x1: F.x1 + 0.5, z0: F.z0 - 0.5, z1: F.z1 + 0.5, y, b: blend, R: Math.hypot(Math.max(-F.x0, F.x1), Math.max(-F.z0, F.z1)) + blend + 1 }); }
 
 // v1.7 countryside: rolling hills north of downtown, the valley under the lookout, gentler fields, and Route 9 graded
 // into the slopes (a smoothed height profile along the centre line, blended out over ~14 m either side)
@@ -227,6 +232,12 @@ export function terrainHeight(x, z) {
   if (q && q.d < 18 && !inSpan(q, -1)) {
     const w = 1 - smoothstep(q.road.half + q.road.shoulder, 18, q.d);
     if (w > 0) h = h * (1 - w) + roadQueryHeight(q) * w;
+  }
+  for (const P of footPads) {   // v3.0.8b: building footprints stay level, after the road blend
+    const dx = x - P.x, dz = z - P.z; if (Math.abs(dx) > P.R || Math.abs(dz) > P.R) continue;
+    const lx = P.c * dx - P.s * dz, lz = P.s * dx + P.c * dz;
+    const d = Math.hypot(Math.max(P.x0 - lx, 0, lx - P.x1), Math.max(P.z0 - lz, 0, lz - P.z1));
+    if (d < P.b) h = P.y + (h - P.y) * smoothstep(0, P.b, d);
   }
   return h;
 }

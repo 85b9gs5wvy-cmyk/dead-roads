@@ -739,6 +739,7 @@ export class ZombieManager {
     let best = null, bd = 1.9;
     for (const z of this.zombies) {
       if (z.state === STATE.DEAD || z.cfg.boss || (z.pooled && !z.root.visible) || z.culled) continue;
+      if (z.calm || z.stranger) continue;   // v3.0.8b: a calm person (a stranger, a peaceful camp) is someone to talk to, not a takedown
       if (Math.abs(pos.y - z.pos.y) > 1.0) continue;
       const dx = pos.x - z.pos.x, dz = pos.z - z.pos.z, d = Math.hypot(dx, dz);
       if (d > bd || d < 0.05) continue;
@@ -764,6 +765,15 @@ export class ZombieManager {
 
   /** v1.6 siege: walk / rush a living zombie to `pos` (no hp reset, unlike deploy). */
   sendTo(z, pos, rush = true) { if (z.state !== STATE.DEAD && z.state !== STATE.SLEEP) this.#investigate(z, pos, rush); }
+
+  /** v3.0.8b: a herd member walks with its herd – (x, zz) is its place in the moving crowd (HerdSystem sets it every
+   *  frame). Idle members march there instead of milling about; chasing / investigating ones rejoin when done.
+   *  start = just deployed: drop the deploy rush and start walking at once. null x = back to normal wandering. */
+  march(z, x, zz, start = false) {
+    if (x == null) { z.march = null; return; }
+    (z.march ??= { x: 0, z: 0 }); z.march.x = x; z.march.z = zz;
+    if (start && z.state === STATE.INVESTIGATE) { z.state = STATE.IDLE; z.rush = false; z.search = null; z.target = null; z.timer = 0; }
+  }
 
     /** Siege: move a zombie through a broken window (no collision push on the way). */
   warp(z, pos) { z.pos.copy(pos); z._nav = null; z.hold = null; z.banging = null; this.#place(z, z.pos); }
@@ -884,6 +894,13 @@ export class ZombieManager {
     switch (z.state) {
       case STATE.IDLE: {
         if (sees) { this.#setState(z, STATE.CHASE); break; }
+        if (z.march) {   // v3.0.8b: a herd on the move – walk to my place in the crowd, hurry if I've fallen behind
+          z.target ??= new THREE.Vector3(); z.target.set(z.march.x, z.home.y, z.march.z);
+          const lag = Math.hypot(z.march.x - z.pos.x, z.march.z - z.pos.z);
+          z.speed = lag < 0.8 ? 0 : lag > 8 ? z.cfg.investigateSpeed : z.cfg.wanderSpeed * 1.35;
+          if (z.speed) this.#steer(z, z.target, dt, 2.0);
+          break;
+        }
         // v3.0.0: a body nearby – sometimes they go and feed (and stop watching the street)
         if (!z.patrol?.length && !z.cfg.boss && !z.cfg.human && !z.pooled && z.actions.Feed && this.feedSpots?.length && (z.feedCheck = (z.feedCheck ?? Math.random() * FEED.checkEvery) - dt) <= 0) {
           z.feedCheck = FEED.checkEvery;

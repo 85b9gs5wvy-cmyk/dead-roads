@@ -232,6 +232,20 @@ export class ContractSystem extends EventTarget {
   }
 
   // ================================================================== geometry helpers
+  /** v3.0.8b: what to call a job's place – the anchor's own name when it was moved to another building (a Random world's
+   *  Harlow Fuel), else the job's default ('the Gas Station') */
+  #placeName(id, fallback) {
+    const a = this.anchors?.[id]?.name; if (!a) return fallback;
+    return /^the /i.test(fallback) && !/^the /i.test(a) && a.toLowerCase() !== fallback.slice(4).toLowerCase() ? a : fallback;
+  }
+  /** v3.0.8b: a saved fetch / power job whose building has moved (or gone) – re-aim it at the current anchor, or drop it */
+  #reanchor(c) {
+    const id = c.kind === 'fetch' ? c.bld : c.kind === 'power' ? POWER[c.pi]?.anchor : null; if (!id) return true;
+    if (!this.anchors?.[id]) return false;
+    const P = c.kind === 'power' ? POWER[c.pi] : null, p = P ? this.#W(id, P.spot[0], P.spot[1]) : this.#W(id, 0, -4);
+    if (p && Math.hypot(p.x - c.x, p.z - c.z) > 20) { c.x = p.x; c.z = p.z; }
+    return true;
+  }
   #W(anchorId, lx, lz) {
     const a = this.anchors?.[anchorId]; if (!a) return null;
     const c = Math.cos(a.ry ?? 0), s = Math.sin(a.ry ?? 0);
@@ -317,8 +331,8 @@ export class ContractSystem extends EventTarget {
     const rew = (trust, extra) => ({ trust, materials: rint(2, 4) + T * 2, ammo: rint(4, 8) + T * 4, ...extra });
     if (kind === 'fetch') {
       const ids = (d.fetch ?? Object.keys(FETCH)).filter((id) => this.anchors?.[id]); if (!ids.length) return null;
-      const id = ids[Math.floor(r() * ids.length)], F = FETCH[id], p = this.#W(id, 0, -4);
-      return { ...base, bld: id, x: p.x, z: p.z, title: `Bring ${F.item} from ${F.name}`, text: `There's ${F.item} somewhere inside ${F.name}. I've marked the crate — search it and bring it to me.`, reward: rew(8, { meds: d.id === 'imani' ? 2 : 0, food: d.id === 'ruth' ? 3 : 0 }) };
+      const id = ids[Math.floor(r() * ids.length)], F = FETCH[id], p = this.#W(id, 0, -4), nm = this.#placeName(id, F.name);   // v3.0.8b: the real building's name (Harlow Fuel, not 'the Gas Station')
+      return { ...base, bld: id, x: p.x, z: p.z, title: `Bring ${F.item} from ${nm}`, text: `There's ${F.item} somewhere inside ${nm}. I've marked the crate — search it and bring it to me.`, reward: rew(8, { meds: d.id === 'imani' ? 2 : 0, food: d.id === 'ruth' ? 3 : 0 }) };
     }
     if (kind === 'clear') {
       const ids = (d.clear ?? Object.keys(CLEAR)).filter((id) => CLEAR[id].x !== undefined || this.anchors?.[id]); if (!ids.length) return null;
@@ -334,8 +348,8 @@ export class ContractSystem extends EventTarget {
     }
     if (kind === 'power') {
       const opts = POWER.filter((P) => this.anchors?.[P.anchor] && !this.active.some((c) => c.kind === 'power' && c.site === P.anchor + P.device)); if (!opts.length) return null;
-      const P = opts[Math.floor(r() * opts.length)], p = this.#W(P.anchor, P.spot[0], P.spot[1]);
-      return { ...base, site: P.anchor + P.device, pi: POWER.indexOf(P), x: p.x, z: p.z, title: `Power-up: ${P.verb} at ${P.name}`, text: `I need the ${P.device === 'keypad' ? 'relay' : P.device} at ${P.name} back on line. ${fmt(P.cost) === 'free' ? 'It\'ll be loud — expect company.' : `Bring ${fmt(P.cost)}.`}`, reward: rew(10, { fuel: P.device === 'generator' ? 0 : 1 }) };
+      const P = opts[Math.floor(r() * opts.length)], p = this.#W(P.anchor, P.spot[0], P.spot[1]), nm = this.#placeName(P.anchor, P.name);   // v3.0.8b
+      return { ...base, site: P.anchor + P.device, pi: POWER.indexOf(P), x: p.x, z: p.z, title: `Power-up: ${P.verb} at ${nm}`, text: `I need the ${P.device === 'keypad' ? 'relay' : P.device} at ${nm} back on line. ${fmt(P.cost) === 'free' ? 'It\'ll be loud — expect company.' : `Bring ${fmt(P.cost)}.`}`, reward: rew(10, { fuel: P.device === 'generator' ? 0 : 1 }) };
     }
     if (kind === 'rescue') {
       const sites = RESCUE.filter((S) => this.anchors?.[S.anchor] && !this.active.some((c) => c.kind === 'rescue' && c.site === S.anchor)); if (!sites.length) return null;
@@ -881,7 +895,8 @@ export class ContractSystem extends EventTarget {
       for (const [k, v] of Object.entries(d.offers ?? {})) if (NPC[k] && Array.isArray(v)) this.offers[k] = v.filter((c) => c && KIND_LABEL[c.kind]);
       for (const [k, v] of Object.entries(d.stock ?? {})) if (NPC[k] && v) this.stock[k] = { guns: (v.guns ?? []).filter((g) => ARSENAL[g]), left: NPC[k].trades.map((_, i) => v.left?.[i] ?? 3) };
       for (const [k, v] of Object.entries(d.stations ?? {})) { const S = this.stations.find((s) => s.d.id === k); if (S && Array.isArray(v)) { S.pos = this.#stationSpot(S); if (S.pos) { S.pos.x = v[0]; S.pos.z = v[1]; S.pos.fixed = true; } } }
-      this.active = (d.active ?? []).filter((c) => c && KIND_LABEL[c.kind] && NPC[c.npc]).slice(0, MAX_ACTIVE).map((c) => ({ ...c }));
+      this.active = (d.active ?? []).filter((c) => c && KIND_LABEL[c.kind] && NPC[c.npc]).slice(0, MAX_ACTIVE).map((c) => ({ ...c })).filter((c) => this.#reanchor(c));   // v3.0.8b: moved buildings
+      for (const [k, v] of Object.entries(this.offers)) this.offers[k] = v.filter((c) => this.#reanchor(c));
       // v2.5c: saves from before the starter existed – anyone who has taken a contract is past it
       this.starter = [0, 1, 2].includes(d.starter) ? d.starter : this.done > 0 || this.active.length || this.trust > 0 ? 2 : 0;
       for (const c of this.active) this.#begin(c);
